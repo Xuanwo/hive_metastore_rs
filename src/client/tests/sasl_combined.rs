@@ -20,9 +20,9 @@ use tokio::sync::Notify;
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::client::connection::{BoxFuture, ConnectionKind};
-use crate::client::connector::{Connector, authenticated_sasl};
+use crate::client::connector::{Connector, SaslConnector, authenticated_sasl};
 use crate::client::{ClientBuilder, Endpoint, RpcSemantics};
-use crate::error::Error;
+use crate::error::{ConfigError, Error};
 use crate::sasl::{LinkSecurity, PlainMechanism, SaslConfig, SaslLimits, SaslTransport};
 use crate::transport::{AuthMode, TransportConfig};
 use crate::wire::{MessageType, ThriftValue, WireConfig, encode_message, read_request_payload};
@@ -595,4 +595,37 @@ async fn sasl_io_started_send_failure_is_uncertain_and_never_replays() {
 
     assert_eq!(secondary.accepts(), 0);
     assert_eq!(secondary.write_calls(), 0);
+}
+
+#[test]
+fn public_sasl_builder_rejects_ugi() {
+    let error = sasl_client(&["thrift://localhost:9083"])
+        .ugi("alice", Vec::<String>::new())
+        .build()
+        .expect_err("set_ugi with public SASL configuration must be rejected");
+    assert!(matches!(error, Error::Config(ConfigError::UgiWithSasl)));
+}
+
+#[test]
+fn sasl_pool_identity_includes_directional_and_handshake_caps() {
+    let transport = TransportConfig::builder()
+        .auth(AuthMode::Sasl)
+        .build()
+        .expect("SASL transport");
+    let normal = SaslConfig::new(
+        PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+    );
+    let limited = SaslConfig::new(
+        PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+    )
+    .with_limits(SaslLimits::new(1, 2, 3, 4))
+    .with_max_handshake_payload(5);
+
+    let normal = SaslConnector::new(transport.clone(), normal);
+    let limited = SaslConnector::new(transport, limited);
+    assert_ne!(normal.identity(), limited.identity());
+
+    let identity = limited.identity().to_string();
+    assert!(identity.contains("limits=out-plaintext=1 out-protected=2 in-wire=3 in-plaintext=4"));
+    assert!(identity.ends_with("handshake=5"));
 }

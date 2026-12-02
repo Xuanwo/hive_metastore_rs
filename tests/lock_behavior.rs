@@ -110,6 +110,10 @@ async fn lock_contention_renewal_and_release_against_real_hms() {
         .unlock(&UnlockRequest::new(first.lock_id))
         .await
         .expect("release client A lock");
+    client_a
+        .unlock(&UnlockRequest::new(first.lock_id))
+        .await
+        .expect("repeated standalone unlock must be idempotent");
 
     let acquired = client_b
         .check_lock(&CheckLockRequest::builder(second.lock_id).build())
@@ -148,20 +152,53 @@ async fn lock_contention_renewal_and_release_against_real_hms() {
         .await
         .expect("acquire renewal lock");
     assert_eq!(renewal.state, LockState::ACQUIRED);
+    let renewal_waiter = client_b
+        .lock(&request_b)
+        .await
+        .expect("queue renewal waiter");
+    assert_eq!(renewal_waiter.state, LockState::WAITING);
+
     tokio::time::sleep(Duration::from_secs(timeout_secs * 3 / 4)).await;
     client_a
         .heartbeat(&HeartbeatRequest::for_lock(renewal.lock_id))
         .await
         .expect("first renewal heartbeat");
+    client_b
+        .check_lock(&CheckLockRequest::builder(renewal_waiter.lock_id).build())
+        .await
+        .expect("keep the waiting lock alive");
+
     tokio::time::sleep(Duration::from_secs(timeout_secs * 3 / 4)).await;
     client_a
         .heartbeat(&HeartbeatRequest::for_lock(renewal.lock_id))
         .await
         .expect("heartbeat after the original deadline must succeed after renewal");
-    tokio::time::sleep(Duration::from_secs(timeout_secs * 3 / 2)).await;
+    let still_waiting = client_b
+        .check_lock(&CheckLockRequest::builder(renewal_waiter.lock_id).build())
+        .await
+        .expect("check renewed waiting lock");
+    assert_eq!(still_waiting.state, LockState::WAITING);
+
+    tokio::time::sleep(Duration::from_secs(timeout_secs * 3 / 4)).await;
+    let still_waiting = client_b
+        .check_lock(&CheckLockRequest::builder(renewal_waiter.lock_id).build())
+        .await
+        .expect("keep the second waiting lock alive");
+    assert_eq!(still_waiting.state, LockState::WAITING);
+
+    tokio::time::sleep(Duration::from_secs(timeout_secs * 3 / 4)).await;
     let error = client_a
         .heartbeat(&HeartbeatRequest::for_lock(renewal.lock_id))
         .await
         .expect_err("lock must expire after the renewed deadline");
     assert_no_such_lock(&error);
+    let handed_over = client_b
+        .check_lock(&CheckLockRequest::builder(renewal_waiter.lock_id).build())
+        .await
+        .expect("acquire after the holder expired");
+    assert_eq!(handed_over.state, LockState::ACQUIRED);
+    client_b
+        .unlock(&UnlockRequest::new(handed_over.lock_id))
+        .await
+        .expect("release handed-over lock");
 }

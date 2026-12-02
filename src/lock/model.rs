@@ -30,14 +30,20 @@ thrift_enum! {
         #[default]
         ACQUIRED = 1,
         /// The lock is queued behind another requester. Poll `check_lock`.
+        ///
+        /// A Hive 4 zero-wait request does not queue; it returns
+        /// [`LockState::NOT_ACQUIRED`] instead.
         WAITING = 2,
         /// The lock was aborted, usually because its heartbeat expired.
         ABORT = 3,
         /// The lock was not available and was not queued.
         ///
-        /// Hive only returns this for a lock request made with `lockNoWait`,
-        /// which this client does not issue. It is still preserved when a
-        /// server returns it.
+        /// Hive 4 returns this for a blocked `zero_wait_read_enabled` request
+        /// (a [`LockType::SHARED_READ`] component with a valid transaction) or
+        /// a blocked `exclusive_ctas` request. The server deletes the pending
+        /// lock row, so no lock exists to pass to `check_lock`; retry `lock`
+        /// later or stop. Older servers produce this state only for lock
+        /// requests made with `lockNoWait`.
         NOT_ACQUIRED = 4,
     }
 }
@@ -107,9 +113,11 @@ thrift_struct! {
     ///
     /// `db_name` is always required. `table_name` is required for
     /// [`LockLevel::TABLE`] and [`LockLevel::PARTITION`]; `partition_name` is
-    /// required for [`LockLevel::PARTITION`]. The server validates that
-    /// combination, so the client does not reject a partially specified
-    /// component locally.
+    /// required for [`LockLevel::PARTITION`]. [`crate::Client::lock`] rejects an
+    /// incomplete component with
+    /// [`crate::error::ConfigError::InvalidLockRequest`] before opening a
+    /// connection, because Hive derives the actual scope from the level and
+    /// these names.
     #[derive(Default)]
     #[non_exhaustive]
     pub struct LockComponent {
@@ -131,8 +139,16 @@ thrift_struct! {
     /// transactions; pass the ID returned by `open_txn` when the lock belongs
     /// to a transaction, or leave it unset for a standalone lock.
     ///
+    /// A transactional lock is governed by the transaction timeout. Heartbeat
+    /// the transaction ID to keep it alive, and commit or abort the transaction
+    /// to release acquired locks. `unlock` on an acquired transactional lock
+    /// while the transaction is open returns `TxnOpenException`; it can only
+    /// withdraw a waiting transactional lock.
+    ///
     /// Fields 6 through 8 exist only in Hive 4. Leave them unset when talking
     /// to Hive 2.3 or 3.x; absent optional fields are not encoded.
+    /// `zero_wait_read_enabled` and `exclusive_ctas` can return
+    /// [`LockState::NOT_ACQUIRED`] without queueing a lock.
     #[derive(Default)]
     #[non_exhaustive]
     pub struct LockRequest {
@@ -150,8 +166,9 @@ thrift_struct! {
 thrift_struct! {
     /// Result of `lock` and `check_lock`.
     ///
-    /// `error_message` is populated by Hive 4 when a lock is not acquired. A
-    /// Hive 2.3 or 3.x server leaves it unset.
+    /// `error_message` is populated by Hive 4, including when a zero-wait
+    /// request returns [`LockState::NOT_ACQUIRED`]. A Hive 2.3 or 3.x server
+    /// leaves it unset.
     #[derive(Default)]
     #[non_exhaustive]
     pub struct LockResponse {
@@ -201,6 +218,10 @@ thrift_struct! {
     /// A heartbeat may renew a lock, a transaction, or both. At least one of
     /// `lock_id` and `transaction_id` should be set; sending neither is a
     /// no-op on the server.
+    ///
+    /// For a lock associated with a transaction, the transaction timeout
+    /// governs expiry: heartbeat `transaction_id` (and `lock_id` while it is
+    /// tracked). A standalone lock only needs `lock_id`.
     #[derive(Default)]
     #[non_exhaustive]
     pub struct HeartbeatRequest {
@@ -318,12 +339,20 @@ impl LockRequestBuilder {
     }
 
     /// Sets the Hive 4 `zeroWaitReadEnabled` field.
+    ///
+    /// With a [`LockType::SHARED_READ`] component and a valid transaction, a
+    /// blocked request returns [`LockState::NOT_ACQUIRED`] without queueing.
+    /// Do not call `check_lock` for that response.
     pub fn zero_wait_read_enabled(mut self, enabled: bool) -> Self {
         self.request.zero_wait_read_enabled = Some(enabled);
         self
     }
 
     /// Sets the Hive 4 `exclusiveCTAS` field.
+    ///
+    /// With a valid transaction, a blocked request returns
+    /// [`LockState::NOT_ACQUIRED`] without queueing. Do not call `check_lock`
+    /// for that response.
     pub fn exclusive_ctas(mut self, enabled: bool) -> Self {
         self.request.exclusive_ctas = Some(enabled);
         self

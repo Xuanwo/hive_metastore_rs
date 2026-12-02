@@ -3,8 +3,8 @@
 //! The error model keeps the failure categories that callers must handle
 //! differently apart:
 //!
-//! - [`Error::Config`]: an invalid client or transport configuration that was
-//!   rejected before any connection was attempted.
+//! - [`Error::Config`]: an invalid client, transport, or caller-supplied
+//!   request that was rejected before any connection was attempted.
 //! - [`Error::Transport`]: byte-level I/O failures on a connection.
 //! - [`Error::Timeout`]: a deadline expired while an operation was in flight.
 //! - [`Error::Protocol`]: a wire or RPC envelope violation.
@@ -31,7 +31,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
-    /// The client or transport configuration is invalid.
+    /// The client, transport, or caller-supplied request is invalid.
     Config(ConfigError),
     /// A byte-level transport operation failed.
     Transport(TransportError),
@@ -94,7 +94,7 @@ impl StdError for Error {
     }
 }
 
-/// An invalid client or transport configuration.
+/// An invalid client, transport, or caller-supplied request configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ConfigError {
@@ -131,6 +131,15 @@ pub enum ConfigError {
     TimeoutTooLarge { field: &'static str },
     /// The non-secure `set_ugi` identity is invalid.
     InvalidUgi { reason: String },
+    /// A lock request is internally inconsistent and was rejected before
+    /// connecting.
+    ///
+    /// Hive derives the actual lock scope from the level plus the supplied
+    /// object names. A `TABLE` lock without a table name or a `PARTITION` lock
+    /// without both the table and partition names cannot be validated safely,
+    /// so the client rejects it locally instead of asking the server to lock a
+    /// wider or unintended scope.
+    InvalidLockRequest { reason: String },
     /// `set_ugi` was combined with SASL authentication.
     UgiWithSasl,
 }
@@ -178,6 +187,9 @@ impl fmt::Display for ConfigError {
             }
             Self::InvalidUgi { reason } => {
                 write!(f, "invalid set_ugi identity: {reason}")
+            }
+            Self::InvalidLockRequest { reason } => {
+                write!(f, "invalid lock request: {reason}")
             }
             Self::UgiWithSasl => write!(
                 f,

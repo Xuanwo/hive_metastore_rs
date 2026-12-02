@@ -8,7 +8,7 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::client::Client;
-use crate::error::{Error, ServerError};
+use crate::error::{ConfigError, Error, ServerError};
 use crate::lock::{
     CheckLockError, CheckLockRequest, LockComponent, LockLevel, LockResponse, LockState, LockType,
     UnlockRequest,
@@ -75,6 +75,31 @@ async fn lock_request_round_trip_preserves_every_field() {
     assert_eq!(header.method, "lock");
     assert_eq!(header.seqid, 7);
     assert_eq!(decoded.request, request);
+}
+
+#[tokio::test]
+async fn zero_wait_not_acquired_response_round_trips() {
+    let response = LockResponse {
+        lock_id: 9,
+        state: LockState::NOT_ACQUIRED,
+        error_message: Some("blocked by lock 3".to_owned()),
+        unknown_fields: Default::default(),
+    };
+    let encoded = encode_message(
+        server_config(),
+        "lock",
+        MessageType::Reply,
+        4,
+        &LockResult::success(response.clone()),
+    )
+    .unwrap();
+    let reply = read_response_payload::<LockResult>(&encoded, server_config(), "lock", 4)
+        .await
+        .unwrap();
+    let Reply::Success(decoded) = reply else {
+        panic!("expected a successful lock reply");
+    };
+    assert_eq!(decoded, response);
 }
 
 #[tokio::test]
@@ -173,7 +198,7 @@ async fn lock_response_preserves_optional_presence_and_unknown_fields() {
 async fn declared_lock_exceptions_decode_as_typed_replies() {
     let reply =
         super::CheckLockResult::declared(CheckLockError::NoSuchLock(super::NoSuchLockException {
-            message: "lock 7 expired".to_owned(),
+            message: Some("lock 7 expired".to_owned()),
             unknown_fields: Default::default(),
         }));
     let encoded =
@@ -184,7 +209,7 @@ async fn declared_lock_exceptions_decode_as_typed_replies() {
             .unwrap();
     match decoded {
         Reply::Declared(CheckLockError::NoSuchLock(error)) => {
-            assert_eq!(error.message, "lock 7 expired");
+            assert_eq!(error.message.as_deref(), Some("lock 7 expired"));
         }
         _ => panic!("expected the declared NoSuchLockException"),
     }
@@ -201,6 +226,101 @@ fn encoded_response(response: &LockResponse) -> Vec<u8> {
     .unwrap()
 }
 
+#[tokio::test]
+async fn omitted_exception_messages_still_map_to_typed_server_errors() {
+    // These replies are built byte by byte, not with the generated exception
+    // codec. Each declares the exception but omits its Thrift-default
+    // `message` field, which must still become a typed ServerError.
+    let payload = raw_declared_reply("lock", 1, 1);
+    let reply = read_response_payload::<super::LockResult>(&payload, server_config(), "lock", 1)
+        .await
+        .unwrap();
+    let Reply::Declared(error) = reply else {
+        panic!("expected a declared lock exception");
+    };
+    assert!(
+        matches!(
+            super::map_lock_error(error),
+            Error::Server(ServerError::NoSuchTxnException { message }) if message.is_empty()
+        ),
+        "NoSuchTxnException without a message must stay typed"
+    );
+
+    let payload = raw_declared_reply("check_lock", 2, 2);
+    let reply =
+        read_response_payload::<super::CheckLockResult>(&payload, server_config(), "check_lock", 2)
+            .await
+            .unwrap();
+    let Reply::Declared(error) = reply else {
+        panic!("expected a declared check_lock exception");
+    };
+    assert!(
+        matches!(
+            super::map_check_lock_error(error),
+            Error::Server(ServerError::TxnAbortedException { message }) if message.is_empty()
+        ),
+        "TxnAbortedException without a message must stay typed"
+    );
+
+    let payload = raw_declared_reply("unlock", 3, 2);
+    let reply =
+        read_response_payload::<super::UnlockResult>(&payload, server_config(), "unlock", 3)
+            .await
+            .unwrap();
+    let Reply::Declared(error) = reply else {
+        panic!("expected a declared unlock exception");
+    };
+    assert!(
+        matches!(
+            super::map_unlock_error(error),
+            Error::Server(ServerError::TxnOpenException { message }) if message.is_empty()
+        ),
+        "TxnOpenException without a message must stay typed"
+    );
+
+    let payload = raw_declared_reply("heartbeat", 4, 1);
+    let reply =
+        read_response_payload::<super::HeartbeatResult>(&payload, server_config(), "heartbeat", 4)
+            .await
+            .unwrap();
+    let Reply::Declared(error) = reply else {
+        panic!("expected a declared heartbeat exception");
+    };
+    assert!(
+        matches!(
+            super::map_heartbeat_error(error),
+            Error::Server(ServerError::NoSuchLockException { message }) if message.is_empty()
+        ),
+        "NoSuchLockException without a message must stay typed"
+    );
+}
+
+/// Builds one unframed Thrift REPLY payload for a declared exception whose
+/// exception struct is empty.
+fn raw_declared_reply(method: &str, seqid: i32, result_field_id: i16) -> Vec<u8> {
+    let mut payload = Vec::new();
+    push_i32(&mut payload, (0x8001_0000_u32 | 2) as i32); // VERSION_1 | REPLY
+    push_string(&mut payload, method);
+    push_i32(&mut payload, seqid);
+    payload.push(12); // result field type: STRUCT
+    payload.extend_from_slice(&result_field_id.to_be_bytes());
+    payload.push(0); // exception struct STOP: message is absent
+    payload.push(0); // result struct STOP
+    payload
+}
+
+fn push_i32(payload: &mut Vec<u8>, value: i32) {
+    payload.extend_from_slice(&value.to_be_bytes());
+}
+
+fn push_string(payload: &mut Vec<u8>, value: &str) {
+    push_i32(
+        payload,
+        i32::try_from(value.len()).expect("test string length"),
+    );
+    payload.extend_from_slice(value.as_bytes());
+}
+
 // ---------------------------------------------------------------------------
 // In-process lock manager
 // ---------------------------------------------------------------------------
@@ -208,6 +328,7 @@ fn encoded_response(response: &LockResponse) -> Vec<u8> {
 struct LockServer {
     addr: SocketAddr,
     state: Arc<Mutex<ServerState>>,
+    connections: Arc<AtomicUsize>,
     drop_next_lock_reply: Arc<AtomicBool>,
     hang_next_lock_reply: Arc<AtomicBool>,
     supervisor: Option<JoinHandle<()>>,
@@ -241,9 +362,11 @@ impl LockServer {
             lock_calls: 0,
             heartbeat_calls: 0,
         }));
+        let connections = Arc::new(AtomicUsize::new(0));
         let drop_next_lock_reply = Arc::new(AtomicBool::new(false));
         let hang_next_lock_reply = Arc::new(AtomicBool::new(false));
         let state_clone = state.clone();
+        let connections_clone = connections.clone();
         let drop_clone = drop_next_lock_reply.clone();
         let hang_clone = hang_next_lock_reply.clone();
         let supervisor = tokio::spawn(async move {
@@ -253,6 +376,7 @@ impl LockServer {
                     accepted = listener.accept() => {
                         match accepted {
                             Ok((stream, _)) => {
+                                connections_clone.fetch_add(1, Ordering::SeqCst);
                                 let state = state_clone.clone();
                                 let drop_next = drop_clone.clone();
                                 let hang_next = hang_clone.clone();
@@ -269,6 +393,7 @@ impl LockServer {
         Self {
             addr,
             state,
+            connections,
             drop_next_lock_reply,
             hang_next_lock_reply,
             supervisor: Some(supervisor),
@@ -290,6 +415,10 @@ impl LockServer {
             )
             .build()
             .expect("lock test client")
+    }
+
+    fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
     }
 
     fn lock_calls(&self) -> usize {
@@ -511,7 +640,7 @@ async fn handle_check_lock(
                 })
             }
             None => Err(CheckLockError::NoSuchLock(super::NoSuchLockException {
-                message: format!("lock {} does not exist", request.lock_id),
+                message: Some(format!("lock {} does not exist", request.lock_id)),
                 unknown_fields: Default::default(),
             })),
         }
@@ -576,7 +705,7 @@ async fn handle_unlock(
             &header.method,
             header.seqid,
             &UnlockResult::declared(UnlockError::NoSuchLock(super::NoSuchLockException {
-                message: format!("lock {} does not exist", request.lock_id),
+                message: Some(format!("lock {} does not exist", request.lock_id)),
                 unknown_fields: Default::default(),
             })),
         )
@@ -608,7 +737,7 @@ async fn handle_heartbeat(
                     None
                 }
                 None => Some(HeartbeatError::NoSuchLock(super::NoSuchLockException {
-                    message: format!("lock {lock_id} does not exist"),
+                    message: Some(format!("lock {lock_id} does not exist")),
                     unknown_fields: Default::default(),
                 })),
             },
@@ -899,6 +1028,101 @@ async fn waiting_lock_can_be_aborted_by_the_server() {
         .unlock(&UnlockRequest::new(first.lock_id))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn invalid_table_and_partition_scopes_fail_before_connecting() {
+    let server = LockServer::start().await;
+    let client = server.client();
+    let cases: &[(LockLevel, Option<&str>, Option<&str>, &str)] = &[
+        (LockLevel::TABLE, None, None, "table_name"),
+        (LockLevel::TABLE, Some(""), None, "table_name"),
+        (LockLevel::PARTITION, None, Some("day=1"), "table_name"),
+        (LockLevel::PARTITION, Some(""), Some("day=1"), "table_name"),
+        (LockLevel::PARTITION, Some("table"), None, "partition_name"),
+        (
+            LockLevel::PARTITION,
+            Some("table"),
+            Some(""),
+            "partition_name",
+        ),
+    ];
+
+    for (level, table_name, partition_name, missing) in cases {
+        let mut component = LockComponent::builder(LockType::EXCLUSIVE, *level, "default");
+        if let Some(table_name) = table_name {
+            component = component.table_name(*table_name);
+        }
+        if let Some(partition_name) = partition_name {
+            component = component.partition_name(*partition_name);
+        }
+        let request = LockRequest::builder([component.build()], "alice", "host").build();
+
+        let error = client
+            .lock(&request)
+            .await
+            .expect_err("an incomplete lock scope must be rejected");
+        match error {
+            Error::Config(ConfigError::InvalidLockRequest { reason }) => {
+                assert!(
+                    reason.contains(missing),
+                    "reason {reason:?} must name the missing {missing}"
+                );
+            }
+            other => panic!("expected InvalidLockRequest, got {other}"),
+        }
+    }
+
+    assert_eq!(
+        server.connections(),
+        0,
+        "invalid lock scopes must not open a connection"
+    );
+    assert_eq!(
+        server.lock_calls(),
+        0,
+        "invalid lock scopes must not send a lock request"
+    );
+}
+
+#[tokio::test]
+async fn complete_table_and_partition_scopes_are_sent() {
+    let server = LockServer::start().await;
+    let client = server.client();
+
+    let table = LockRequest::builder(
+        [
+            LockComponent::builder(LockType::EXCLUSIVE, LockLevel::TABLE, "default")
+                .table_name("table")
+                .build(),
+        ],
+        "alice",
+        "host",
+    )
+    .build();
+    let table_lock = client.lock(&table).await.expect("table lock");
+    assert_eq!(table_lock.state, LockState::ACQUIRED);
+    client
+        .unlock(&UnlockRequest::new(table_lock.lock_id))
+        .await
+        .expect("release table lock");
+
+    let partition = LockRequest::builder(
+        [
+            LockComponent::builder(LockType::EXCLUSIVE, LockLevel::PARTITION, "default")
+                .table_name("table")
+                .partition_name("day=2026-12-02")
+                .build(),
+        ],
+        "alice",
+        "host",
+    )
+    .build();
+    let partition_lock = client.lock(&partition).await.expect("partition lock");
+    assert_eq!(partition_lock.state, LockState::ACQUIRED);
+
+    assert_eq!(server.lock_calls(), 2);
+    assert!(server.connections() >= 1);
 }
 
 fn exclusive_database_lock(db_name: &str, user: &str) -> LockRequest {

@@ -1,0 +1,58 @@
+//! Public Hive Metastore domain models.
+//!
+//! The models in this module map to `hive_metastore.thrift` from Apache Hive
+//! 4.0.0 (`rel/release-4.0.0`). Field ids and names follow that IDL so objects
+//! read from Hive 3.x and Hive 4.x can be written back without renumbering.
+//!
+//! # Field preservation
+//!
+//! Every model derives `Clone`, `Debug`, `PartialEq` and `Default`. Fields are
+//! public so a caller can mutate an object read from HMS in place:
+//!
+//! ```no_run
+//! # async fn example(client: &hive_metastore::Client) -> Result<(), hive_metastore::Error> {
+//! let mut database = client.get_database("analytics").await?;
+//! database.parameters.insert("owner".to_owned(), "data-platform".to_owned());
+//! client.alter_database("analytics", &database).await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Fields defined by the pinned IDL but not modelled here are retained as
+//! exact wire bytes and re-emitted on the next encode. This keeps fields added
+//! by a different Hive release intact across a read/modify/write cycle. Known
+//! optional fields retain `None` (absent) versus `Some(default)` (explicitly
+//! encoded) across the same cycle.
+//!
+//! Models are `#[non_exhaustive]`, so downstream code constructs them through
+//! `Default` or the `builder()` helpers on [`Database`], [`Table`],
+//! [`StorageDescriptor`], and [`AlterTableRequest`], then mutates public
+//! fields.
+
+mod alter;
+mod collections;
+mod common;
+mod database;
+mod exceptions;
+mod storage;
+mod table;
+
+#[cfg(test)]
+mod tests;
+
+pub use alter::{AlterTableRequest, AlterTableRequestBuilder, EnvironmentContext};
+pub use collections::{Map, Set};
+pub use common::{
+    DatabaseType, FieldSchema, Order, PrincipalPrivilegeSet, PrincipalType, PrivilegeGrantInfo,
+    SerDeInfo, SkewedInfo,
+};
+pub use database::{Database, DatabaseBuilder};
+pub use storage::{StorageDescriptor, StorageDescriptorBuilder};
+pub use table::{Table, TableBuilder};
+
+pub(crate) use alter::AlterTableResponse;
+
+pub(crate) use exceptions::{
+    AlreadyExistsException, InvalidObjectException, InvalidOperationException, MetaException,
+    NoSuchObjectException, UnknownDbException,
+};

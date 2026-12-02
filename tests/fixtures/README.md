@@ -7,7 +7,8 @@ implementation, not by this crate:
 - Runtime: Apache Thrift Python 0.19.0.
 - Synthetic IDL: `thrift/fixtures.thrift`.
 - Real HMS IDL: `../../thrift_idl/hms.thrift`, pinned in
-  `../../thrift_idl/README.md`.
+  `../../thrift_idl/README.md`. The public Database/Table models use the Hive
+  4.0.0 IDL in the same directory.
 
 Regenerate with:
 

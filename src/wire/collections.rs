@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::mem;
 use std::ops::Deref;
 
@@ -112,49 +113,65 @@ fn try_into_set_values<T>(entries: Vec<SetEntry<T>>) -> Result<Vec<T>, WireError
 /// The sorted invariant makes `PartialEq` order-independent and encoding
 /// deterministic.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct WireMap<K, V> {
+pub struct WireMap<K, V> {
     entries: Vec<(K, V)>,
 }
 
 impl<K, V> WireMap<K, V> {
-    pub(crate) fn new() -> Self {
+    /// Creates an empty map.
+    pub fn new() -> Self {
         Self {
             entries: Vec::new(),
         }
     }
 
-    pub(crate) fn len(&self) -> usize {
+    /// Returns the number of entries.
+    pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    /// Returns `true` when the map has no entries.
+    pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, (K, V)> {
+    /// Iterates over key-value pairs in canonical key order.
+    pub fn iter(&self) -> std::slice::Iter<'_, (K, V)> {
         self.entries.iter()
     }
 
-    pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
+    /// Iterates over values in canonical key order.
+    pub fn values(&self) -> impl Iterator<Item = &V> {
         self.entries.iter().map(|(_, value)| value)
     }
 }
 
 impl<K: Ord, V> WireMap<K, V> {
-    pub(crate) fn get(&self, key: &K) -> Option<&V> {
+    /// Returns the value for `key`.
+    pub fn get<Q>(&self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
         self.entries
-            .binary_search_by(|(candidate, _)| candidate.cmp(key))
+            .binary_search_by(|(candidate, _)| candidate.borrow().cmp(key))
             .ok()
             .map(|index| &self.entries[index].1)
     }
 
-    pub(crate) fn contains_key(&self, key: &K) -> bool {
+    /// Returns `true` when `key` is present.
+    pub fn contains_key<Q>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
         self.entries
-            .binary_search_by(|(candidate, _)| candidate.cmp(key))
+            .binary_search_by(|(candidate, _)| candidate.borrow().cmp(key))
             .is_ok()
     }
 
-    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
+    /// Inserts a key-value pair, replacing and returning an existing value.
+    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         match self
             .entries
             .binary_search_by(|(candidate, _)| candidate.cmp(&key))
@@ -165,6 +182,18 @@ impl<K: Ord, V> WireMap<K, V> {
                 None
             }
         }
+    }
+
+    /// Removes `key` and returns its value.
+    pub fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        self.entries
+            .binary_search_by(|(candidate, _)| candidate.borrow().cmp(key))
+            .ok()
+            .map(|index| self.entries.remove(index).1)
     }
 }
 
@@ -269,34 +298,40 @@ impl<K: ThriftValue + Ord, V: ThriftValue> ThriftValue for WireMap<K, V> {
 /// separately. The sorted invariant gives order-independent `PartialEq` and
 /// deterministic encoding.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct WireSet<T> {
+pub struct WireSet<T> {
     values: Vec<T>,
 }
 
 impl<T> WireSet<T> {
-    pub(crate) fn new() -> Self {
+    /// Creates an empty set.
+    pub fn new() -> Self {
         Self { values: Vec::new() }
     }
 
-    pub(crate) fn len(&self) -> usize {
+    /// Returns the number of members.
+    pub fn len(&self) -> usize {
         self.values.len()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    /// Returns `true` when the set has no members.
+    pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, T> {
+    /// Iterates over members in canonical value order.
+    pub fn iter(&self) -> std::slice::Iter<'_, T> {
         self.values.iter()
     }
 }
 
 impl<T: Ord> WireSet<T> {
-    pub(crate) fn contains(&self, value: &T) -> bool {
+    /// Returns `true` when `value` is a member.
+    pub fn contains(&self, value: &T) -> bool {
         self.values.binary_search(value).is_ok()
     }
 
-    pub(crate) fn insert(&mut self, value: T) -> bool {
+    /// Inserts a member and returns whether it was newly added.
+    pub fn insert(&mut self, value: T) -> bool {
         match self.values.binary_search(&value) {
             Ok(_) => false,
             Err(index) => {
@@ -304,6 +339,15 @@ impl<T: Ord> WireSet<T> {
                 true
             }
         }
+    }
+
+    /// Removes `value` and returns whether it was present.
+    pub fn remove(&mut self, value: &T) -> bool {
+        self.values
+            .binary_search(value)
+            .ok()
+            .map(|index| self.values.remove(index))
+            .is_some()
     }
 }
 

@@ -621,6 +621,25 @@ impl<'a, R: AsyncBufRead + Send + Unpin> WireReader<'a, R> {
         }
         Ok(())
     }
+
+    /// Retain one unknown field through a boxed future.
+    ///
+    /// The retention path includes recursive skipping for composite values.
+    /// Boxing it keeps the struct decoder's debug-build stack frame small,
+    /// while the explicit `Send` bound preserves auto traits for spawned test
+    /// servers and client futures.
+    pub(crate) async fn read_unknown_boxed(
+        &mut self,
+        field: FieldHeader,
+        unknown: &mut UnknownFields,
+    ) -> Result<(), WireError> {
+        let budget = self.budget_handle();
+        let future = self.read_unknown_field(field, unknown);
+        let size = std::mem::size_of_val(&future);
+        budget.reserve(size)?;
+        let future: BoxedSkipFuture<'_> = Box::pin(future);
+        future.await
+    }
 }
 
 #[allow(dead_code)]

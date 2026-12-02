@@ -96,7 +96,7 @@ async fn recursive_box_model_respects_depth_and_allocation_budgets() {
     assert!(matches!(error, WireError::DepthLimitExceeded { limit: 1 }));
 
     let mut limited = config();
-    limited.max_allocated_bytes = 300;
+    limited.max_allocated_bytes = 64;
     let error = try_decode_with::<Node>(&bytes, limited).await.unwrap_err();
     assert!(matches!(error, WireError::AllocationLimitExceeded { .. }));
 }

@@ -1,0 +1,164 @@
+//! Request models used by `alter_table_req`.
+
+use crate::model::{Map, Table};
+use crate::wire::thrift_struct;
+
+thrift_struct! {
+    /// `struct EnvironmentContext` from the Hive 4.0.0 IDL.
+    #[non_exhaustive]
+    #[derive(Default)]
+    pub struct EnvironmentContext {
+        1: default properties: Map<String, String>,
+    }
+}
+
+thrift_struct! {
+    /// `struct AlterTableRequest` from the Hive 4.0.0 IDL.
+    ///
+    /// `expected_parameter_key` and `expected_parameter_value` implement the
+    /// Hive 4 conditional update. They are sent through `alter_table_req`;
+    /// this client never removes them or falls back to the legacy
+    /// `alter_table` call.
+    #[non_exhaustive]
+    #[derive(Default)]
+    pub struct AlterTableRequest {
+        1: optional cat_name: String,
+        2: required db_name: String,
+        3: required table_name: String,
+        4: required table: Table,
+        5: optional environment_context: EnvironmentContext,
+        6: optional write_id: i64,
+        7: optional valid_write_id_list: String,
+        8: optional processor_capabilities: Vec<String>,
+        9: optional processor_identifier: String,
+        10: optional expected_parameter_key: String,
+        11: optional expected_parameter_value: String,
+    }
+}
+
+impl AlterTableRequest {
+    /// Creates a request builder for an unconditional alter.
+    pub fn builder(
+        db_name: impl Into<String>,
+        table_name: impl Into<String>,
+        table: Table,
+    ) -> AlterTableRequestBuilder {
+        let value = Self {
+            db_name: db_name.into(),
+            table_name: table_name.into(),
+            table,
+            ..Self::default()
+        };
+        AlterTableRequestBuilder { value }
+    }
+
+    /// Returns `true` when the request carries a conditional-update
+    /// expectation.
+    pub fn has_expected_parameter(&self) -> bool {
+        self.expected_parameter_key.is_some() || self.expected_parameter_value.is_some()
+    }
+}
+
+/// Builder for [`AlterTableRequest`].
+#[derive(Debug)]
+pub struct AlterTableRequestBuilder {
+    value: AlterTableRequest,
+}
+
+impl AlterTableRequestBuilder {
+    /// Returns the request.
+    pub fn build(self) -> AlterTableRequest {
+        self.value
+    }
+
+    /// Sets the catalog name, or clears it with `None`.
+    pub fn cat_name(mut self, value: impl Into<Option<String>>) -> Self {
+        self.value.cat_name = value.into();
+        self
+    }
+
+    /// Sets the environment context, or clears it with `None`.
+    pub fn environment_context(mut self, value: impl Into<Option<EnvironmentContext>>) -> Self {
+        self.value.environment_context = value.into();
+        self
+    }
+
+    /// Sets the transactional write id, or clears it with `None`.
+    pub fn write_id(mut self, value: impl Into<i64>) -> Self {
+        self.value.write_id = Some(value.into());
+        self
+    }
+
+    /// Clears the optional `write_id` field.
+    pub fn clear_write_id(mut self) -> Self {
+        self.value.write_id = None;
+        self
+    }
+
+    /// Sets the valid write id list, or clears it with `None`.
+    pub fn valid_write_id_list(mut self, value: impl Into<String>) -> Self {
+        self.value.valid_write_id_list = Some(value.into());
+        self
+    }
+
+    /// Clears the optional `valid_write_id_list` field.
+    pub fn clear_valid_write_id_list(mut self) -> Self {
+        self.value.valid_write_id_list = None;
+        self
+    }
+
+    /// Sets the processor capabilities, or clears them with `None`.
+    pub fn processor_capabilities(mut self, value: impl Into<Option<Vec<String>>>) -> Self {
+        self.value.processor_capabilities = value.into();
+        self
+    }
+
+    /// Sets the processor identifier, or clears it with `None`.
+    pub fn processor_identifier(mut self, value: impl Into<String>) -> Self {
+        self.value.processor_identifier = Some(value.into());
+        self
+    }
+
+    /// Clears the optional `processor_identifier` field.
+    pub fn clear_processor_identifier(mut self) -> Self {
+        self.value.processor_identifier = None;
+        self
+    }
+
+    /// Sets the expected parameter key, or clears it with `None`.
+    pub fn expected_parameter_key(mut self, value: impl Into<String>) -> Self {
+        self.value.expected_parameter_key = Some(value.into());
+        self
+    }
+
+    /// Clears the optional `expected_parameter_key` field.
+    pub fn clear_expected_parameter_key(mut self) -> Self {
+        self.value.expected_parameter_key = None;
+        self
+    }
+
+    /// Sets the expected parameter value, or clears it with `None`.
+    pub fn expected_parameter_value(mut self, value: impl Into<String>) -> Self {
+        self.value.expected_parameter_value = Some(value.into());
+        self
+    }
+
+    /// Clears the optional `expected_parameter_value` field.
+    pub fn clear_expected_parameter_value(mut self) -> Self {
+        self.value.expected_parameter_value = None;
+        self
+    }
+
+    /// Sets a `key == value` conditional update.
+    pub fn expected_parameter(self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.expected_parameter_key(key)
+            .expected_parameter_value(value)
+    }
+}
+
+thrift_struct! {
+    /// `struct AlterTableResponse` from the Hive 4.0.0 IDL.
+    #[non_exhaustive]
+    #[derive(Default)]
+    pub struct AlterTableResponse {}
+}

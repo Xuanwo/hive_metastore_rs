@@ -1,0 +1,234 @@
+use crate::model::{
+    AlterTableRequest, Database, DatabaseType, FieldSchema, Map, Order, PrincipalType, SerDeInfo,
+    StorageDescriptor, Table,
+};
+use crate::wire::{
+    AllocationBudget, TBinaryEncoder, ThriftValue, WireConfig, WireReader, WireType,
+};
+
+fn config() -> WireConfig {
+    WireConfig::default()
+}
+
+fn encode<T: ThriftValue>(value: &T) -> Vec<u8> {
+    let mut encoder = TBinaryEncoder::new(config());
+    value.encode(&mut encoder).expect("encode model");
+    encoder.into_bytes()
+}
+
+fn encode_value<T: ThriftValue>(value: &T) -> Vec<u8> {
+    encode(value)
+}
+
+async fn decode<T: ThriftValue>(bytes: &[u8]) -> T {
+    let config = config();
+    let budget = AllocationBudget::new(config.max_allocated_bytes);
+    let mut input = bytes;
+    let mut reader = WireReader::new(&mut input, config, &budget);
+    Box::pin(T::decode(&mut reader))
+        .await
+        .expect("decode model")
+}
+
+fn storage_descriptor() -> StorageDescriptor {
+    StorageDescriptor::builder()
+        .columns(vec![
+            FieldSchema::new("id", "bigint"),
+            FieldSchema::new("data", "string"),
+        ])
+        .location("file:/tmp/table")
+        .input_format("org.apache.hadoop.mapred.TextInputFormat")
+        .output_format("org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat")
+        .num_buckets(4)
+        .serde_info(SerDeInfo::new(
+            "table",
+            "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+        ))
+        .bucket_columns(vec!["id".to_owned()])
+        .sort_columns(vec![Order::new("id", 1)])
+        .parameter("sd.param", "sd-value")
+        .build()
+}
+
+fn table() -> Table {
+    Table::builder("analytics", "events")
+        .owner("data-platform")
+        .create_time(1_700_000_000)
+        .last_access_time(0)
+        .retention(1234)
+        .sd(storage_descriptor())
+        .partition_keys(vec![FieldSchema::new("dt", "string")])
+        .parameter("table.param", "table-value")
+        .table_type("EXTERNAL_TABLE")
+        .temporary(false)
+        .rewrite_enabled(false)
+        .cat_name("hive")
+        .owner_type(PrincipalType::USER)
+        .write_id(-1)
+        .id(42)
+        .transaction_id(7)
+        .build()
+}
+
+#[tokio::test]
+async fn database_keeps_optional_presence() {
+    let database = Database::builder("analytics")
+        .description("analytics data")
+        .location_uri("file:/tmp/analytics")
+        .parameter("owner", "data-platform")
+        .owner_name("alice")
+        .owner_type(PrincipalType::USER)
+        .catalog_name("hive")
+        .create_time(0)
+        .database_type(DatabaseType::NATIVE)
+        .build();
+
+    let decoded: Database = decode(&encode(&database)).await;
+    assert_eq!(decoded, database);
+    assert_eq!(decoded.create_time, Some(0));
+    assert_eq!(decoded.owner_type, Some(PrincipalType::USER));
+}
+
+#[tokio::test]
+async fn database_unknown_field_survives_parameter_mutation() {
+    let mut database = Database::builder("analytics")
+        .location_uri("file:/tmp/analytics")
+        .build();
+    let future_value = encode_value(&"future database field".to_owned());
+    database
+        .unknown_fields
+        .insert(99, WireType::String, future_value.clone())
+        .expect("retain unknown field");
+
+    let mut decoded: Database = decode(&encode(&database)).await;
+    assert_eq!(
+        decoded.unknown_fields().get(99).unwrap().ty(),
+        WireType::String
+    );
+    decoded
+        .parameters
+        .insert("rust.mutated".to_owned(), "true".to_owned());
+
+    let roundtrip: Database = decode(&encode(&decoded)).await;
+    assert_eq!(roundtrip.parameters.get("rust.mutated").unwrap(), "true");
+    assert_eq!(
+        roundtrip.unknown_fields().get(99).unwrap().bytes(),
+        future_value.as_slice()
+    );
+}
+
+#[tokio::test]
+async fn table_keeps_nested_unknown_fields_and_optional_bool() {
+    let mut table = table();
+    let mut descriptor = table.sd.clone();
+    let future_descriptor_value = encode_value(&42_i32);
+    descriptor
+        .unknown_fields
+        .insert(99, WireType::I32, future_descriptor_value.clone())
+        .expect("retain unknown descriptor field");
+    table.sd = descriptor;
+
+    let future_table_value = encode_value(&vec!["future".to_owned()]);
+    table
+        .unknown_fields
+        .insert(23, WireType::List, future_table_value.clone())
+        .expect("retain unknown table field");
+
+    let mut decoded: Table = decode(&encode(&table)).await;
+    assert_eq!(decoded.temporary, Some(false));
+    assert_eq!(decoded.owner_type, Some(PrincipalType::USER));
+    assert_eq!(decoded.write_id, Some(-1));
+    assert_eq!(
+        decoded.sd.unknown_fields().get(99).unwrap().bytes(),
+        future_descriptor_value.as_slice()
+    );
+    assert_eq!(
+        decoded.unknown_fields().get(23).unwrap().bytes(),
+        future_table_value.as_slice()
+    );
+
+    decoded
+        .parameters
+        .insert("rust.mutated".to_owned(), "true".to_owned());
+    let roundtrip: Table = decode(&encode(&decoded)).await;
+    assert_eq!(roundtrip.parameters.get("rust.mutated").unwrap(), "true");
+    assert_eq!(roundtrip.temporary, Some(false));
+    assert_eq!(
+        roundtrip.sd.unknown_fields().get(99).unwrap().bytes(),
+        future_descriptor_value.as_slice()
+    );
+    assert_eq!(
+        roundtrip.unknown_fields().get(23).unwrap().bytes(),
+        future_table_value.as_slice()
+    );
+}
+
+#[tokio::test]
+async fn table_optional_bool_presence_is_not_collapsed() {
+    let unset = Table::builder("analytics", "events").build();
+    let explicit_false = Table::builder("analytics", "events")
+        .temporary(false)
+        .build();
+
+    let unset_bytes = encode(&unset);
+    let explicit_bytes = encode(&explicit_false);
+    assert_ne!(unset_bytes, explicit_bytes);
+
+    let decoded_unset: Table = decode(&unset_bytes).await;
+    let decoded_explicit: Table = decode(&explicit_bytes).await;
+    assert_eq!(decoded_unset.temporary, None);
+    assert_eq!(decoded_explicit.temporary, Some(false));
+}
+
+#[tokio::test]
+async fn table_cat_name_does_not_reinterpret_hive2_field_16() {
+    let mut table = table();
+    table.cat_name = Some("catalog".to_owned());
+    let hive3_cat_name = encode_value(&"hive".to_owned());
+    table
+        .unknown_fields
+        .insert(16, WireType::String, hive3_cat_name.clone())
+        .expect("retain Hive 2.3 catName");
+
+    let decoded: Table = decode(&encode(&table)).await;
+    assert_eq!(decoded.cat_name.as_deref(), Some("catalog"));
+    assert_eq!(
+        decoded.unknown_fields().get(16).unwrap().bytes(),
+        hive3_cat_name.as_slice()
+    );
+
+    let roundtrip: Table = decode(&encode(&decoded)).await;
+    assert_eq!(roundtrip.cat_name.as_deref(), Some("catalog"));
+    assert!(roundtrip.unknown_fields().get(16).is_some());
+}
+
+#[tokio::test]
+async fn alter_request_keeps_expected_parameter() {
+    let request = AlterTableRequest::builder("analytics", "events", table())
+        .expected_parameter("table.param", "old-value")
+        .build();
+    let decoded: AlterTableRequest = decode(&encode(&request)).await;
+    assert_eq!(
+        decoded.expected_parameter_key.as_deref(),
+        Some("table.param")
+    );
+    assert_eq!(
+        decoded.expected_parameter_value.as_deref(),
+        Some("old-value")
+    );
+    assert!(decoded.has_expected_parameter());
+    assert_eq!(decoded.table.table_name, "events");
+}
+
+#[tokio::test]
+async fn map_duplicate_keys_keep_last_value() {
+    let map: Map<String, String> = [
+        ("a".to_owned(), "one".to_owned()),
+        ("a".to_owned(), "two".to_owned()),
+        ("b".to_owned(), "three".to_owned()),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(map.get(&"a".to_owned()).unwrap(), "two");
+    assert_eq!(map.len(), 2);
+}

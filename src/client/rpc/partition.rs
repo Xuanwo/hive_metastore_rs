@@ -28,7 +28,7 @@
 
 use crate::client::Client;
 use crate::client::RpcSemantics;
-use crate::client::rpc::catalog::{CatalogRoute, catalog_db_name, ensure_catalog_matches};
+use crate::client::rpc::catalog::{CatalogRoute, catalog_db_name};
 use crate::client::rpc::{
     AddPartitionArgs, AddPartitionError, AddPartitionResult, AddPartitionsArgs, AddPartitionsError,
     AddPartitionsResult, AlterPartitionArgs, AlterPartitionError, AlterPartitionResult,
@@ -39,7 +39,7 @@ use crate::client::rpc::{
     GetPartitionsByFilterResult, GetPartitionsByNamesArgs, GetPartitionsByNamesError,
     GetPartitionsByNamesResult, GetPartitionsError, GetPartitionsResult, server_error,
 };
-use crate::error::{ConfigError, Error, Result};
+use crate::error::{ConfigError, Error, Result, ServerError};
 use crate::model::Partition;
 use crate::wire::Reply;
 
@@ -70,11 +70,7 @@ impl Client {
         route: CatalogRoute<'_>,
         partition: &Partition,
     ) -> Result<Partition> {
-        ensure_catalog_matches(
-            "Partition.cat_name",
-            route.name(),
-            partition.cat_name.as_deref(),
-        )?;
+        ensure_partition_catalog_matches(route, partition.cat_name.as_deref())?;
 
         let mut partition = partition.clone();
         if let CatalogRoute::Explicit(catalog) = route {
@@ -329,21 +325,32 @@ impl Client {
             max_parts,
             unknown_fields: Default::default(),
         };
-        match self
-            .execute_routed::<GetPartitionNamesArgs, GetPartitionNamesResult>(
+        let (reply, catalog_support) = self
+            .execute_routed_with_catalog_evidence::<GetPartitionNamesArgs, GetPartitionNamesResult>(
                 route,
                 "partition name listing in a non-default catalog",
                 "get_partition_names",
                 &args,
                 RpcSemantics::ReadOnly,
             )
-            .await?
-        {
+            .await?;
+        match reply {
             Reply::Success(names) => Ok(names),
-            Reply::Declared(GetPartitionNamesError::Meta(exception)) => {
-                Err(server_error(exception))
+            // Hive 2.3 uses field 1 for MetaException; Hive 3.1.3+ uses it for
+            // NoSuchObjectException. The serving connection's catalog support
+            // is the only reliable discriminator. When it is unknown (an
+            // omitted route on a connection that never probed catalogs), keep
+            // the Hive 2.3-compatible MetaException with the original message
+            // rather than guessing a missing object or replaying the request.
+            Reply::Declared(GetPartitionNamesError::FieldOne(exception)) => {
+                let message = exception.message;
+                let error = match catalog_support {
+                    Some(true) => ServerError::NoSuchObjectException { message },
+                    Some(false) | None => ServerError::MetaException { message },
+                };
+                Err(Error::Server(error))
             }
-            Reply::Declared(GetPartitionNamesError::Hive3Meta(exception)) => {
+            Reply::Declared(GetPartitionNamesError::Meta(exception)) => {
                 Err(server_error(exception))
             }
         }
@@ -533,11 +540,7 @@ impl Client {
         table_name: &str,
         partition: &Partition,
     ) -> Result<()> {
-        ensure_catalog_matches(
-            "Partition.cat_name",
-            route.name(),
-            partition.cat_name.as_deref(),
-        )?;
+        ensure_partition_catalog_matches(route, partition.cat_name.as_deref())?;
         validate_partition_scope(
             "alter_partition",
             db_name,
@@ -731,6 +734,37 @@ impl Client {
     }
 }
 
+/// Applies Hive's identifier normalization to a catalog, database, or table
+/// name.
+///
+/// Hive's `StringUtils.normalizeIdentifier` trims and lowercases identifiers
+/// before lookup. Partition values are not identifiers and are never
+/// normalized.
+fn normalize_identifier(value: &str) -> String {
+    value.trim().to_lowercase()
+}
+
+/// Compares an embedded partition catalog with the route's catalog using Hive
+/// identifier normalization.
+fn ensure_partition_catalog_matches(route: CatalogRoute<'_>, embedded: Option<&str>) -> Result<()> {
+    let Some(embedded) = embedded else {
+        return Ok(());
+    };
+    let route_catalog = route.name();
+    if let Some(route_catalog) = route_catalog {
+        if normalize_identifier(route_catalog) == normalize_identifier(embedded) {
+            return Ok(());
+        }
+    }
+    Err(Error::Config(ConfigError::InvalidCatalogRoute {
+        reason: format!(
+            "Partition.cat_name names catalog {embedded:?}, but the request routes to catalog \
+             {:?}",
+            route_catalog.unwrap_or("<omitted>")
+        ),
+    }))
+}
+
 /// Rejects a mixed implicit batch before a catalog route is chosen.
 ///
 /// The convenience batch writers derive the catalog from the first partition.
@@ -741,9 +775,9 @@ fn validate_implicit_batch_catalog(rpc: &str, partitions: &[Partition]) -> Resul
     let Some(first) = partitions.first() else {
         return Ok(());
     };
-    let first_catalog = first.cat_name.as_deref();
+    let first_catalog = first.cat_name.as_deref().map(normalize_identifier);
     for (index, partition) in partitions.iter().enumerate().skip(1) {
-        if partition.cat_name.as_deref() != first_catalog {
+        if partition.cat_name.as_deref().map(normalize_identifier) != first_catalog {
             return Err(Error::Config(ConfigError::InvalidPartitionBatch {
                 reason: format!(
                     "{rpc} mixes catalog {:?} in the first partition with catalog {:?} in \
@@ -764,17 +798,16 @@ fn validate_partition_batch(
     partitions: &[Partition],
 ) -> Result<()> {
     for partition in partitions {
-        ensure_catalog_matches(
-            "Partition.cat_name",
-            route.name(),
-            partition.cat_name.as_deref(),
-        )?;
+        ensure_partition_catalog_matches(route, partition.cat_name.as_deref())?;
     }
     let Some(first) = partitions.first() else {
         return Ok(());
     };
     for partition in &partitions[1..] {
-        if partition.db_name != first.db_name || partition.table_name != first.table_name {
+        if normalize_identifier(&partition.db_name) != normalize_identifier(&first.db_name)
+            || normalize_identifier(&partition.table_name)
+                != normalize_identifier(&first.table_name)
+        {
             return Err(Error::Config(ConfigError::InvalidPartitionBatch {
                 reason: format!(
                     "{rpc} uses the first partition's table {}.{}, but another partition names \
@@ -794,8 +827,12 @@ fn validate_partition_scope(
     table_name: &str,
     partitions: &[Partition],
 ) -> Result<()> {
+    let db_name = normalize_identifier(db_name);
+    let table_name = normalize_identifier(table_name);
     for partition in partitions {
-        if partition.db_name != db_name || partition.table_name != table_name {
+        if normalize_identifier(&partition.db_name) != db_name
+            || normalize_identifier(&partition.table_name) != table_name
+        {
             return Err(Error::Config(ConfigError::InvalidPartitionBatch {
                 reason: format!(
                     "{rpc} targets {db_name}.{table_name}, but a partition names {}.{}",

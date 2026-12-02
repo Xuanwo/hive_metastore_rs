@@ -446,6 +446,41 @@ impl Client {
         }
     }
 
+    /// Executes a routed RPC and returns the serving connection's catalog
+    /// capability as evidence for exception-field classification.
+    pub(crate) async fn execute_routed_with_catalog_evidence<Args, Res>(
+        &self,
+        route: crate::client::rpc::catalog::CatalogRoute<'_>,
+        feature: &'static str,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+    ) -> Result<(Reply<Res::Success, Res::Declared>, Option<bool>), Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
+        match route {
+            crate::client::rpc::catalog::CatalogRoute::Default => {
+                self.execute_impl_with_evidence::<Args, Res>(method, args, semantics, None)
+                    .await
+            }
+            crate::client::rpc::catalog::CatalogRoute::Explicit(catalog) => {
+                crate::client::rpc::catalog::validate_catalog_name(catalog)?;
+                self.execute_impl_with_evidence::<Args, Res>(
+                    method,
+                    args,
+                    semantics,
+                    Some(CatalogRequirement {
+                        feature,
+                        probe: false,
+                    }),
+                )
+                .await
+            }
+        }
+    }
+
     /// Executes an RPC that requires Hive 3.1.3+ catalog support.
     pub(crate) async fn execute_requiring_catalog<Args, Res>(
         &self,
@@ -549,6 +584,29 @@ impl Client {
         Args: ThriftValue,
         Res: ThriftResult,
     {
+        self.execute_impl_with_evidence::<Args, Res>(method, args, semantics, catalog_requirement)
+            .await
+            .map(|(reply, _)| reply)
+    }
+
+    /// Executes one RPC and returns the catalog capability observed on the
+    /// connection that served the successful reply.
+    ///
+    /// The evidence is used to classify declared exceptions whose field id
+    /// changed between Hive versions. It is captured before the connection is
+    /// returned to the pool, on the exact connection that answered, and without
+    /// sending the business request again.
+    async fn execute_impl_with_evidence<Args, Res>(
+        &self,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+        catalog_requirement: Option<CatalogRequirement>,
+    ) -> Result<(Reply<Res::Success, Res::Declared>, Option<bool>), Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
         let overall_deadline = deadline_from(self.inner.now(), self.inner.request_timeout);
         let mut last_error = None;
 
@@ -567,7 +625,7 @@ impl Client {
                 )
                 .await
             {
-                Ok(reply) => return Ok(reply),
+                Ok((reply, evidence)) => return Ok((reply, evidence)),
                 Err(failure) => {
                     // A complete, identity-matched UNKNOWN_METHOD reply is a
                     // definitive protocol result, not an uncertain transport
@@ -602,7 +660,7 @@ impl Client {
         method: &str,
         args: &Args,
         catalog_requirement: Option<CatalogRequirement>,
-    ) -> Result<Reply<Res::Success, Res::Declared>, AttemptFailure>
+    ) -> Result<(Reply<Res::Success, Res::Declared>, Option<bool>), AttemptFailure>
     where
         Args: ThriftValue,
         Res: ThriftResult,
@@ -775,9 +833,10 @@ impl Client {
                         connection.set_catalog_support(true);
                     }
                 }
+                let evidence = connection.catalog_support();
                 connection.complete_reply();
                 self.inner.pool.put(connection);
-                Ok(reply)
+                Ok((reply, evidence))
             }
         }
     }

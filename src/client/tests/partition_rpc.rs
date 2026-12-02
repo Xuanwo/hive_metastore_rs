@@ -8,13 +8,14 @@ use tokio::net::TcpListener;
 
 use crate::client::rpc::catalog::{GetCatalogsArgs, GetCatalogsResponse, GetCatalogsResult};
 use crate::client::rpc::{
-    AddPartitionArgs, AddPartitionResult, AlterPartitionArgs, AlterPartitionResult,
-    AlterPartitionsArgs, AlterPartitionsResult, DropPartitionArgs, DropPartitionResult,
-    GetPartitionArgs, GetPartitionNamesArgs, GetPartitionNamesResult, GetPartitionResult,
-    GetPartitionsByFilterArgs, GetPartitionsByFilterResult,
+    AddPartitionArgs, AddPartitionResult, AddPartitionsArgs, AddPartitionsResult,
+    AlterPartitionArgs, AlterPartitionResult, AlterPartitionsArgs, AlterPartitionsResult,
+    DropPartitionArgs, DropPartitionResult, GetPartitionArgs, GetPartitionNamesArgs,
+    GetPartitionNamesResult, GetPartitionResult, GetPartitionsByFilterArgs,
+    GetPartitionsByFilterResult,
 };
 use crate::error::{ConfigError, Error};
-use crate::model::{MetaException, Partition};
+use crate::model::{MetaException, NoSuchObjectException, Partition};
 use crate::wire::{
     ApplicationExceptionKind, ThriftValue, WireConfig, WireType, read_request,
     write_application_exception, write_response,
@@ -488,5 +489,172 @@ async fn hive4_partition_fields_survive_get_mutate_alter() {
     assert_eq!(
         args.new_part.unknown_fields().get(13).unwrap().bytes(),
         file_metadata
+    );
+}
+
+crate::wire::thrift_result! {
+    struct ModernPartitionNamesResult {
+        success: Vec<String>,
+        throws ModernPartitionNamesError {
+            1: Missing(NoSuchObjectException),
+            2: Meta(MetaException),
+        }
+    }
+}
+
+#[tokio::test]
+async fn partition_names_modern_field_one_preserves_missing_table() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let result = ModernPartitionNamesResult::declared(ModernPartitionNamesError::Missing(
+        NoSuchObjectException {
+            message: "archive.analytics.events table not found".to_owned(),
+            unknown_fields: Default::default(),
+        },
+    ));
+
+    let (args, actual) = tokio::join!(
+        serve_after_catalog_probe::<GetPartitionNamesArgs, _>(
+            listener,
+            "get_partition_names",
+            result,
+        ),
+        client.get_partition_names_in("archive", "analytics", "events", -1),
+    );
+    assert_eq!(args.db_name, "@archive#analytics");
+    match actual {
+        Err(Error::Server(crate::error::ServerError::NoSuchObjectException { message })) => {
+            assert_eq!(message, "archive.analytics.events table not found");
+        }
+        other => panic!("expected NoSuchObjectException, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn partition_names_modern_field_two_preserves_meta_exception() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let result =
+        ModernPartitionNamesResult::declared(ModernPartitionNamesError::Meta(MetaException {
+            message: "catalog backend failure".to_owned(),
+            unknown_fields: Default::default(),
+        }));
+
+    let (_, actual) = tokio::join!(
+        serve_after_catalog_probe::<GetPartitionNamesArgs, _>(
+            listener,
+            "get_partition_names",
+            result,
+        ),
+        client.get_partition_names_in("archive", "analytics", "events", -1),
+    );
+    match actual {
+        Err(Error::Server(crate::error::ServerError::MetaException { message })) => {
+            assert_eq!(message, "catalog backend failure");
+        }
+        other => panic!("expected MetaException, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn single_alter_accepts_hive_identifier_case() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let stored = partition("analytics", "events", "old");
+
+    let (args, result) = tokio::join!(
+        serve::<AlterPartitionArgs, _>(listener, "alter_partition", AlterPartitionResult::empty(),),
+        client.alter_partition("Analytics", "Events", &stored),
+    );
+    result.expect("alter partition with case variants");
+    assert!(args.new_part.db_name.eq_ignore_ascii_case("analytics"));
+    assert!(args.new_part.table_name.eq_ignore_ascii_case("events"));
+    assert_eq!(args.new_part.values, vec!["old".to_owned()]);
+}
+
+#[tokio::test]
+async fn batch_alter_accepts_hive_identifier_case() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let stored = [
+        partition("analytics", "events", "old"),
+        partition("analytics", "events", "new"),
+    ];
+
+    let (args, result) = tokio::join!(
+        serve::<AlterPartitionsArgs, _>(
+            listener,
+            "alter_partitions",
+            AlterPartitionsResult::empty(),
+        ),
+        client.alter_partitions("Analytics", "Events", &stored),
+    );
+    result.expect("alter partitions with case variants");
+    assert_eq!(args.new_parts.len(), 2);
+    assert_eq!(args.new_parts[0].values, vec!["old".to_owned()]);
+    assert_eq!(args.new_parts[1].values, vec!["new".to_owned()]);
+}
+
+#[tokio::test]
+async fn within_batch_accepts_hive_identifier_case() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let batch = [
+        partition("Analytics", "Events", "old"),
+        partition("analytics", "events", "new"),
+    ];
+
+    let (args, result) = tokio::join!(
+        serve::<AddPartitionsArgs, _>(listener, "add_partitions", AddPartitionsResult::success(2),),
+        client.add_partitions(&batch),
+    );
+    assert_eq!(result.expect("add partitions with case variants"), 2);
+    assert_eq!(args.new_parts[0].values, vec!["old".to_owned()]);
+    assert_eq!(args.new_parts[1].values, vec!["new".to_owned()]);
+}
+
+#[tokio::test]
+async fn batch_add_accepts_catalog_case_variants() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let mut first = partition("analytics", "events", "old");
+    first.cat_name = Some("Archive".to_owned());
+    let mut second = partition("analytics", "events", "new");
+    second.cat_name = Some("archive".to_owned());
+    let batch = [first, second];
+
+    let (args, result) = tokio::join!(
+        serve_after_catalog_probe::<AddPartitionsArgs, _>(
+            listener,
+            "add_partitions",
+            AddPartitionsResult::success(2),
+        ),
+        client.add_partitions(&batch),
+    );
+    assert_eq!(
+        result.expect("add partitions with catalog case variants"),
+        2
+    );
+    assert_eq!(args.new_parts[0].cat_name.as_deref(), Some("Archive"));
+    assert_eq!(args.new_parts[1].cat_name.as_deref(), Some("Archive"));
+}
+
+#[tokio::test]
+async fn batch_add_rejects_genuinely_distinct_catalogs() {
+    let mut first = partition("analytics", "events", "old");
+    first.cat_name = Some("archive".to_owned());
+    let mut second = partition("analytics", "events", "new");
+    second.cat_name = Some("other".to_owned());
+    let client = builder(&["thrift://127.0.0.1:1"]).build().expect("client");
+    let error = client
+        .add_partitions(&[first, second])
+        .await
+        .expect_err("distinct catalogs must be rejected before connecting");
+    assert!(
+        matches!(
+            error,
+            Error::Config(ConfigError::InvalidPartitionBatch { .. })
+        ),
+        "{error:?}"
     );
 }

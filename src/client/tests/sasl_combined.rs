@@ -6,21 +6,28 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{
+    AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, duplex,
+};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::client::{ClientBuilder, RpcSemantics};
-use crate::sasl::{PlainMechanism, SaslConfig};
+use crate::client::connection::{BoxFuture, ConnectionKind};
+use crate::client::connector::{Connector, authenticated_sasl};
+use crate::client::{ClientBuilder, Endpoint, RpcSemantics};
+use crate::error::{Error, TransportError, TransportStage};
+use crate::sasl::{LinkSecurity, PlainMechanism, SaslConfig, SaslLimits, SaslTransport};
 use crate::transport::{AuthMode, TransportConfig};
 use crate::wire::{MessageType, ThriftValue, WireConfig, encode_message, read_request_payload};
 
-use super::models::{EchoResult, TestArgs, args};
+use super::models::{EchoResult, TestArgs, VoidResult, args};
 use super::{builder, echo, lock};
 
 const START: u8 = 0x01;
@@ -40,7 +47,10 @@ fn sasl_client(uris: &[&str]) -> ClientBuilder {
         ))
 }
 
-async fn read_sasl_message(stream: &mut TcpStream) -> io::Result<(u8, Vec<u8>)> {
+async fn read_sasl_message<S>(stream: &mut S) -> io::Result<(u8, Vec<u8>)>
+where
+    S: AsyncRead + Unpin,
+{
     let mut header = [0u8; 5];
     stream.read_exact(&mut header).await?;
     let length = i32::from_be_bytes([header[1], header[2], header[3], header[4]]);
@@ -55,7 +65,10 @@ async fn read_sasl_message(stream: &mut TcpStream) -> io::Result<(u8, Vec<u8>)> 
     Ok((header[0], payload))
 }
 
-async fn write_sasl_message(stream: &mut TcpStream, status: u8, payload: &[u8]) -> io::Result<()> {
+async fn write_sasl_message<S>(stream: &mut S, status: u8, payload: &[u8]) -> io::Result<()>
+where
+    S: AsyncWrite + Unpin,
+{
     stream.write_all(&[status]).await?;
     stream
         .write_all(&(payload.len() as i32).to_be_bytes())
@@ -261,6 +274,20 @@ async fn serve_connection(mut stream: TcpStream, state: SaslState) {
                     break;
                 }
             }
+            "write_once" => {
+                state.write_calls.fetch_add(1, Ordering::SeqCst);
+                if write_frame(
+                    &mut stream,
+                    &message.method,
+                    message.seqid,
+                    &VoidResult::empty(),
+                )
+                .await
+                .is_err()
+                {
+                    break;
+                }
+            }
             "lock" => {
                 // Execute the lock and drop the reply after the request record
                 // was fully received.
@@ -362,4 +389,210 @@ async fn sasl_attempt_timeout_fails_over() {
     assert_eq!(primary.echo_calls(), 1);
     assert_eq!(secondary.accepts(), 1);
     assert_eq!(secondary.echo_calls(), 1);
+}
+
+/// A duplex IO whose data writes fail after the handshake completes.
+struct FailingIo {
+    inner: DuplexStream,
+    fail: Arc<AtomicBool>,
+}
+
+impl AsyncRead for FailingIo {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for FailingIo {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        if this.fail.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(io::Error::other(
+                "deterministic post-handshake write failure",
+            )));
+        }
+        Pin::new(&mut this.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// Completes a PLAIN handshake over a duplex.
+///
+/// `fail` is set before the final COMPLETE when the test wants the next data
+/// write to fail. The client never writes after receiving that COMPLETE, so
+/// the failure is deterministically a business-record send failure.
+async fn plain_handshake(mut io: DuplexStream, fail: Option<Arc<AtomicBool>>) {
+    let Ok((status, mechanism)) = read_sasl_message(&mut io).await else {
+        return;
+    };
+    if status != START || mechanism != b"PLAIN" {
+        return;
+    }
+    let Ok((status, credentials)) = read_sasl_message(&mut io).await else {
+        return;
+    };
+    if status != COMPLETE || credentials != b"\0alice\0secret" {
+        return;
+    }
+
+    if let Some(fail) = fail {
+        fail.store(true, Ordering::SeqCst);
+    }
+    if write_sasl_message(&mut io, COMPLETE, &[]).await.is_err() {
+        return;
+    }
+
+    let mut byte = [0u8; 1];
+    let _ = io.read(&mut byte).await;
+}
+
+#[derive(Clone, Copy)]
+enum JointFailure {
+    /// The outgoing plaintext cap rejects the request before any write.
+    PreWriteCap,
+    /// The length prefix/body write fails after the handshake.
+    IoStarted,
+}
+
+struct JointConnector {
+    failing: Endpoint,
+    failure: JointFailure,
+    small: SaslConfig,
+    normal: SaslConfig,
+    transport: TransportConfig,
+    handshakes: Arc<AtomicUsize>,
+}
+
+impl Connector for JointConnector {
+    fn auth_mode(&self) -> AuthMode {
+        AuthMode::Sasl
+    }
+
+    fn identity(&self) -> Arc<str> {
+        Arc::from(format!("joint-sasl:{}", self.normal.limits()))
+    }
+
+    fn connect<'a>(
+        &'a self,
+        endpoint: &'a Endpoint,
+    ) -> BoxFuture<'a, Result<ConnectionKind, Error>> {
+        Box::pin(async move {
+            if endpoint == &self.failing {
+                let (client_io, server_io) = duplex(64 * 1024);
+                let transport = match self.failure {
+                    JointFailure::PreWriteCap => {
+                        tokio::spawn(plain_handshake(server_io, None));
+                        SaslTransport::over_io(
+                            client_io,
+                            "test",
+                            LinkSecurity::Plaintext,
+                            &self.small,
+                        )
+                        .await?
+                    }
+                    JointFailure::IoStarted => {
+                        let fail = Arc::new(AtomicBool::new(false));
+                        tokio::spawn(plain_handshake(server_io, Some(fail.clone())));
+                        let io = FailingIo {
+                            inner: client_io,
+                            fail,
+                        };
+                        SaslTransport::over_io(io, "test", LinkSecurity::Plaintext, &self.normal)
+                            .await?
+                    }
+                };
+                self.handshakes.fetch_add(1, Ordering::SeqCst);
+                return Ok(authenticated_sasl(transport));
+            }
+
+            let transport = SaslTransport::connect(
+                &self.transport,
+                endpoint.host(),
+                endpoint.port(),
+                &self.normal,
+            )
+            .await?;
+            Ok(authenticated_sasl(transport))
+        })
+    }
+}
+
+fn joint_client(
+    secondary: &SaslFakeHms,
+    failure: JointFailure,
+) -> (crate::client::Client, Arc<AtomicUsize>) {
+    let failing = Endpoint::new("127.0.0.1", 1).expect("unused endpoint");
+    let handshakes = Arc::new(AtomicUsize::new(0));
+    let normal = SaslConfig::new(
+        PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+    );
+    let small = SaslConfig::new(
+        PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+    )
+    .with_limits(SaslLimits::new(
+        16,
+        64 * 1024 * 1024,
+        64 * 1024 * 1024,
+        64 * 1024 * 1024,
+    ));
+
+    let client = builder(&[&failing.to_string(), &secondary.uri()])
+        .connector(Arc::new(JointConnector {
+            failing,
+            failure,
+            small,
+            normal,
+            transport: TransportConfig::builder()
+                .auth(AuthMode::Sasl)
+                .build()
+                .expect("SASL transport"),
+            handshakes: handshakes.clone(),
+        }))
+        .build()
+        .expect("client");
+    (client, handshakes)
+}
+
+#[tokio::test]
+async fn sasl_pre_write_cap_rejection_fails_over_without_uncertainty() {
+    let secondary = SaslFakeHms::start().await;
+    let (client, handshakes) = joint_client(&secondary, JointFailure::PreWriteCap);
+
+    super::write_once(&client, "lock")
+        .await
+        .expect("a local pre-write rejection must fail over");
+
+    assert_eq!(handshakes.load(Ordering::SeqCst), 1);
+    assert_eq!(secondary.accepts(), 1);
+    assert_eq!(secondary.write_calls(), 1);
+}
+
+#[tokio::test]
+async fn sasl_io_started_send_failure_is_uncertain_and_never_replays() {
+    let secondary = SaslFakeHms::start().await;
+    let (client, handshakes) = joint_client(&secondary, JointFailure::IoStarted);
+
+    let error = super::write_once(&client, "lock")
+        .await
+        .expect_err("a send failure after IO started must be uncertain");
+    assert!(matches!(error, Error::UncertainOutcome(_)));
+    assert_eq!(handshakes.load(Ordering::SeqCst), 1);
+
+    assert_eq!(secondary.accepts(), 0);
+    assert_eq!(secondary.write_calls(), 0);
 }

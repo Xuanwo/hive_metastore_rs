@@ -85,12 +85,12 @@ impl SaslConnector {
         // The pool key must include every value that changes the negotiated
         // protection or record limits, not just the authenticated principal.
         let identity: Arc<str> = Arc::from(format!(
-            "sasl:{}:{}:qop={}:confidential={}:max-record={}",
+            "sasl:{}:{}:qop={}:confidential={}:limits={}",
             sasl.mechanism_name(),
             sasl.identity(),
             qop_policy_label(sasl.qop_policy()),
             sasl.requires_confidential_transport(),
-            sasl.max_frame_size(),
+            sasl.limits(),
         ));
         Self {
             transport,
@@ -121,11 +121,14 @@ impl Connector for SaslConnector {
                 &self.sasl,
             )
             .await?;
-            Ok(ConnectionKind::Authenticated(Box::new(SaslAdapter {
-                inner: transport,
-            })))
+            Ok(authenticated_sasl(transport))
         })
     }
+}
+
+/// Wraps a ready `SaslTransport` in the client's authenticated message seam.
+pub(crate) fn authenticated_sasl(transport: SaslTransport) -> ConnectionKind {
+    ConnectionKind::Authenticated(Box::new(SaslAdapter { inner: transport }))
 }
 
 fn qop_policy_label(policy: QopPolicy) -> String {
@@ -142,15 +145,15 @@ struct SaslAdapter {
 impl AuthenticatedMessageTransport for SaslAdapter {
     fn send_message<'a>(&'a mut self, payload: &'a [u8]) -> BoxFuture<'a, Result<(), SendError>> {
         Box::pin(async move {
-            self.inner
-                .send_message(payload)
-                .await
-                .map_err(|error| SendError {
-                    error,
-                    // A failed SASL send may have written a length prefix, a
-                    // protected record, or part of either.
-                    may_have_sent: true,
-                })
+            self.inner.send_message(payload).await.map_err(|error| {
+                // The SASL layer distinguishes local outgoing-cap and wrap
+                // failures from IO that may already have started.
+                let may_have_sent = error.may_have_sent();
+                SendError {
+                    error: error.into_error(),
+                    may_have_sent,
+                }
+            })
         })
     }
 

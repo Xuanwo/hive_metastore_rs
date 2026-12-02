@@ -5,5 +5,12 @@
 //! build stays pure Rust with no C or system Kerberos dependencies.
 //!
 //! The repository is currently at the bootstrap stage and this crate does not
-//! expose a client API yet. The published `0.3` release remains available, and
-//! the `release/0.3` branch is frozen at `v0.3.0` for critical fixes only.
+//! expose a high-level client API yet. The transport layer and the error model
+//! are available in [`transport`] and [`error`]. The published `0.3` release
+//! remains available, and the `release/0.3` branch is frozen at `v0.3.0` for
+//! critical fixes only.
+
+pub mod error;
+pub mod transport;
+
+pub use error::Error;

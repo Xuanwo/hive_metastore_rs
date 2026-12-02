@@ -17,6 +17,14 @@ impl GrantRevokeType {
             Self(val) => val.to_string(),
         }
     }
+
+    pub fn try_from_i32(value: i32) -> ::std::option::Option<Self> {
+        match value {
+            1 => Some(Self::GRANT),
+            2 => Some(Self::REVOKE),
+            _ => None,
+        }
+    }
 }
 
 impl ::std::convert::From<i32> for GrantRevokeType {
@@ -46,7 +54,7 @@ impl ::pilota::thrift::Message for GrantRevokeType {
         __protocol: &mut T,
     ) -> ::std::result::Result<Self, ::pilota::thrift::ThriftException> {
         #[allow(unused_imports)]
-        use ::pilota::{thrift::TLengthProtocolExt, Buf};
+        use ::pilota::{Buf, thrift::TLengthProtocolExt};
         let value = __protocol.read_i32()?;
         ::std::result::Result::Ok(::std::convert::TryFrom::try_from(value).map_err(|err| {
             ::pilota::thrift::new_protocol_exception(

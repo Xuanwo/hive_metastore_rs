@@ -143,7 +143,7 @@ impl ::pilota::thrift::Message for Table {
         __protocol: &mut T,
     ) -> ::std::result::Result<Self, ::pilota::thrift::ThriftException> {
         #[allow(unused_imports)]
-        use ::pilota::{thrift::TLengthProtocolExt, Buf};
+        use ::pilota::{Buf, thrift::TLengthProtocolExt};
 
         let mut var_1 = None;
         let mut var_2 = None;

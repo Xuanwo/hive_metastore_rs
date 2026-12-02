@@ -7,5 +7,4 @@ license = "Apache-2.0"
 edition = "2021"
 
 [dependencies]
-volo-build = "0.10.19"
-pilota-build = "0.11.31"
+volo-build = "0.11.5"

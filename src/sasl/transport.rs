@@ -3,8 +3,11 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::io;
+use std::sync::Arc;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinError;
 
 use super::{LinkSecurity, Qop, SaslConfig, SaslLimits, SaslSession};
 use crate::error::{
@@ -127,18 +130,19 @@ impl SaslTransport {
         let mechanism_name = sasl.mechanism_name().to_owned();
         validate_mechanism_name(&mechanism_name)?;
 
-        let mut session = sasl.factory().create_session(host)?;
+        let mut runner = SessionRunner::start(sasl, host).await?;
         let config_limits = sasl.limits();
         perform_handshake(
             io.as_mut(),
-            session.as_mut(),
+            &mut runner,
             &mechanism_name,
             sasl.max_handshake_payload(),
         )
         .await?;
 
-        let qop = session.negotiated_qop()?;
+        let qop = runner.negotiated_qop()?;
         sasl.qop_policy().check(qop)?;
+        let session = runner.into_session();
         let limits = effective_limits(qop, config_limits, session.as_ref())?;
 
         Ok(Self {
@@ -408,15 +412,135 @@ impl fmt::Display for SaslStatus {
     }
 }
 
+/// Runs one session, moving blocking mechanism calls to the blocking pool.
+struct SessionRunner {
+    session: Option<Box<dyn SaslSession>>,
+    blocking: bool,
+    limit: Arc<Semaphore>,
+}
+
+impl SessionRunner {
+    async fn start(sasl: &SaslConfig, host: &str) -> Result<Self, Error> {
+        let blocking = sasl.blocking_io();
+        let limit = sasl.blocking_limit();
+        let session = if blocking {
+            let permit = acquire_blocking_permit(&limit).await?;
+            let factory = sasl.shared_factory();
+            let host = host.to_owned();
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                factory.create_session(&host)
+            })
+            .await
+            .map_err(blocking_task_error)??
+        } else {
+            sasl.factory().create_session(host)?
+        };
+        Ok(Self {
+            session: Some(session),
+            blocking,
+            limit,
+        })
+    }
+
+    async fn initial_response(&mut self) -> Result<Vec<u8>, Error> {
+        if !self.blocking {
+            return self
+                .session
+                .as_mut()
+                .expect("the session is present before the handshake completes")
+                .initial_response();
+        }
+
+        let session = self
+            .session
+            .take()
+            .expect("the session is present before the handshake completes");
+        let permit = acquire_blocking_permit(&self.limit).await?;
+        let (result, session) = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut session = session;
+            let result = session.initial_response();
+            (result, session)
+        })
+        .await
+        .map_err(blocking_task_error)?;
+        self.session = Some(session);
+        result
+    }
+
+    async fn evaluate_challenge(&mut self, challenge: &[u8]) -> Result<Vec<u8>, Error> {
+        if !self.blocking {
+            return self
+                .session
+                .as_mut()
+                .expect("the session is present before the handshake completes")
+                .evaluate_challenge(challenge);
+        }
+
+        let session = self
+            .session
+            .take()
+            .expect("the session is present before the handshake completes");
+        let challenge = challenge.to_vec();
+        let permit = acquire_blocking_permit(&self.limit).await?;
+        let (result, session) = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut session = session;
+            let result = session.evaluate_challenge(&challenge);
+            (result, session)
+        })
+        .await
+        .map_err(blocking_task_error)?;
+        self.session = Some(session);
+        result
+    }
+
+    fn is_complete(&self) -> bool {
+        self.session
+            .as_ref()
+            .expect("the session is present before the handshake completes")
+            .is_complete()
+    }
+
+    fn negotiated_qop(&self) -> Result<Qop, Error> {
+        self.session
+            .as_ref()
+            .expect("the session is present after the handshake completes")
+            .negotiated_qop()
+    }
+
+    fn into_session(self) -> Box<dyn SaslSession> {
+        self.session
+            .expect("the session is present after the handshake completes")
+    }
+}
+
+async fn acquire_blocking_permit(limit: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, Error> {
+    limit.clone().acquire_owned().await.map_err(|_| {
+        Error::Auth(AuthError::new(
+            AuthErrorKind::Negotiation,
+            "the SASL blocking task pool was closed",
+        ))
+    })
+}
+
+fn blocking_task_error(error: JoinError) -> Error {
+    Error::Auth(AuthError::new(
+        AuthErrorKind::Negotiation,
+        format!("a blocking SASL task failed: {error}"),
+    ))
+}
+
 async fn perform_handshake(
     io: &mut dyn MessageIo,
-    session: &mut dyn SaslSession,
+    session: &mut SessionRunner,
     mechanism_name: &str,
     max_payload: usize,
 ) -> Result<(), Error> {
     // Compute the initial response before START so a failing or oversized
     // mechanism does not leave a half-open negotiation on the wire.
-    let initial_response = session.initial_response()?;
+    let initial_response = session.initial_response().await?;
     check_payload_len(&initial_response, max_payload)?;
     let initial_status = if session.is_complete() {
         SaslStatus::Complete
@@ -446,7 +570,7 @@ async fn perform_handshake(
         let (status, challenge) = read_sasl_message(io, max_payload).await?;
         check_negotiation_status(status, &challenge)?;
 
-        let response = session.evaluate_challenge(&challenge)?;
+        let response = session.evaluate_challenge(&challenge).await?;
         if status == SaslStatus::Complete {
             if !session.is_complete() {
                 return Err(auth_negotiation(

@@ -9,6 +9,10 @@ license = "Apache-2.0"
 name = "hive_metastore_kerberos"
 version = "0.4.0-alpha.0"
 rust-version = "1.85"
+readme = "README.md"
 
 [dependencies]
 hive_metastore = { version = "0.4.0-alpha.0", path = ".." }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

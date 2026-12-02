@@ -102,7 +102,7 @@ request. Hive 2.3 keeps working through the omitted-catalog methods.
 ## Workspace
 
 - `hive_metastore` — the core client. It stays pure Rust with no C or system Kerberos dependencies.
-- `hive_metastore_kerberos` — companion crate for Kerberos/GSSAPI authentication. It depends on `hive_metastore`, never the other way around.
+- `hive_metastore_kerberos` — companion crate for Kerberos/GSSAPI authentication. It depends on `hive_metastore`, never the other way around. 0.4 supports Linux with the system MIT GSSAPI library; see the [crate README](./hive_metastore_kerberos/README.md) for the credential and service-principal matrix. The core crate and its dependency graph stay free of native Kerberos libraries.
 
 ## Contributing
 

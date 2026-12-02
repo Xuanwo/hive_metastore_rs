@@ -44,6 +44,18 @@
 //! one whose handshake completed with the configured roots and server name,
 //! as reported by [`Transport::is_tls`](crate::transport::Transport::is_tls).
 //!
+//! # Blocking mechanisms
+//!
+//! A mechanism can report [`SaslMechanismFactory::blocking_io`] when session
+//! creation or a token step performs blocking system calls, as Kerberos
+//! GSSAPI does for credential acquisition and KDC exchanges. The transport
+//! runs those three steps on Tokio's blocking pool, so they do not occupy an
+//! async worker and a connection deadline can cancel the connection future
+//! while the call finishes in the background. [`SaslConfig::max_blocking_tasks`]
+//! bounds the number of outstanding calls per configuration, including calls
+//! whose connection attempt already timed out, so retries cannot accumulate
+//! unbounded work.
+//!
 //! # Buffer and frame caps
 //!
 //! [`SaslConfig::limits`] and [`SaslSession`] bound four independent sizes:
@@ -71,6 +83,8 @@ pub use transport::{SaslSendError, SaslTransport};
 use std::fmt;
 use std::sync::Arc;
 
+use tokio::sync::Semaphore;
+
 use crate::error::{AuthError, AuthErrorKind, ConfigError, Error};
 
 /// Default wire record limit.
@@ -79,6 +93,9 @@ use crate::error::{AuthError, AuthErrorKind, ConfigError, Error};
 /// overhead. A hostile or misconfigured peer cannot force an unbounded
 /// allocation before the transport checks the configured limit.
 const DEFAULT_MAX_FRAME_SIZE: usize = 128 * 1024 * 1024;
+
+/// Default bound on concurrent blocking SASL setup tasks per client.
+const DEFAULT_MAX_BLOCKING_TASKS: usize = 8;
 
 /// Hard ceiling on one handshake payload.
 ///
@@ -320,11 +337,34 @@ pub trait SaslMechanismFactory: Send + Sync {
         false
     }
 
+    /// Returns whether session creation and handshake steps perform blocking
+    /// system calls.
+    ///
+    /// Kerberos GSSAPI is the canonical example: it may read a keytab or
+    /// credential cache and contact a KDC. When this returns `true`, the
+    /// transport runs [`SaslMechanismFactory::create_session`],
+    /// [`SaslSession::initial_response`], and
+    /// [`SaslSession::evaluate_challenge`] on Tokio's blocking pool instead of
+    /// an async worker. The number of outstanding blocking calls is bounded by
+    /// [`SaslConfig::max_blocking_tasks`], so a cancelled connection cannot
+    /// leave unbounded work behind on retries.
+    ///
+    /// The default is `false`; pure-Rust mechanisms such as PLAIN do not need
+    /// the blocking pool.
+    fn blocking_io(&self) -> bool {
+        false
+    }
+
     /// Creates a fresh session for one connection.
     ///
     /// `host` is the unbracketed host of the endpoint this connection is
     /// being made to. Mechanisms that expand `_HOST` use it; others can
     /// ignore it.
+    ///
+    /// When [`SaslMechanismFactory::blocking_io`] returns `true`, the
+    /// transport calls this method on Tokio's blocking pool. Implementations
+    /// must therefore keep per-session state in the returned session and must
+    /// not assume they run on an async worker thread.
     fn create_session(&self, host: &str) -> Result<Box<dyn SaslSession>, Error>;
 }
 
@@ -441,6 +481,8 @@ pub struct SaslConfig {
     qop_policy: QopPolicy,
     limits: SaslLimits,
     max_handshake_payload: usize,
+    max_blocking_tasks: usize,
+    blocking_limit: Arc<Semaphore>,
 }
 
 impl SaslConfig {
@@ -456,6 +498,8 @@ impl SaslConfig {
             qop_policy: QopPolicy::default(),
             limits: SaslLimits::default(),
             max_handshake_payload: HANDSHAKE_MAX_PAYLOAD,
+            max_blocking_tasks: DEFAULT_MAX_BLOCKING_TASKS,
+            blocking_limit: Arc::new(Semaphore::new(DEFAULT_MAX_BLOCKING_TASKS)),
         }
     }
 
@@ -500,6 +544,25 @@ impl SaslConfig {
         self
     }
 
+    /// Sets how many blocking SASL setup tasks one client may run at once.
+    ///
+    /// Only mechanisms whose [`SaslMechanismFactory::blocking_io`] returns
+    /// `true` use this pool. A permit is held until the blocking call really
+    /// finishes, even when the connection future was cancelled by a deadline;
+    /// retries therefore wait for capacity instead of accumulating unbounded
+    /// work. Zero is treated as one.
+    pub fn with_max_blocking_tasks(mut self, max_blocking_tasks: usize) -> Self {
+        let max_blocking_tasks = max_blocking_tasks.max(1);
+        self.max_blocking_tasks = max_blocking_tasks;
+        self.blocking_limit = Arc::new(Semaphore::new(max_blocking_tasks));
+        self
+    }
+
+    /// Returns the blocking SASL setup concurrency limit.
+    pub fn max_blocking_tasks(&self) -> usize {
+        self.max_blocking_tasks
+    }
+
     /// Returns the mechanism name sent in the `START` message.
     pub fn mechanism_name(&self) -> &str {
         self.factory.mechanism_name()
@@ -537,6 +600,18 @@ impl SaslConfig {
         self.factory.as_ref()
     }
 
+    pub(crate) fn shared_factory(&self) -> Arc<dyn SaslMechanismFactory> {
+        self.factory.clone()
+    }
+
+    pub(crate) fn blocking_io(&self) -> bool {
+        self.factory.blocking_io()
+    }
+
+    pub(crate) fn blocking_limit(&self) -> Arc<Semaphore> {
+        self.blocking_limit.clone()
+    }
+
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if self.limits.has_zero_limit() || self.max_handshake_payload == 0 {
             return Err(Error::Config(ConfigError::ZeroMaxFrameSize));
@@ -553,6 +628,7 @@ impl fmt::Debug for SaslConfig {
             .field("qop_policy", &self.qop_policy)
             .field("limits", &self.limits)
             .field("max_handshake_payload", &self.max_handshake_payload)
+            .field("max_blocking_tasks", &self.max_blocking_tasks)
             .finish()
     }
 }

@@ -7,6 +7,7 @@ mod failover;
 mod fake;
 mod lifecycle;
 mod models;
+mod sasl_combined;
 mod sasl_stub;
 
 use std::time::Duration;

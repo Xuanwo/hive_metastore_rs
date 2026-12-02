@@ -111,6 +111,18 @@ pub enum ConfigError {
     MissingTlsRoots,
     /// A client identity was configured without a certificate chain.
     MissingClientCertificate,
+    /// No HMS endpoint was configured.
+    NoEndpoints,
+    /// An HMS URI could not be parsed.
+    InvalidEndpoint { uri: String, reason: String },
+    /// A configured deadline was zero.
+    ZeroTimeout { field: &'static str },
+    /// A configured deadline cannot be represented as an `Instant`.
+    TimeoutTooLarge { field: &'static str },
+    /// The non-secure `set_ugi` identity is invalid.
+    InvalidUgi { reason: String },
+    /// `set_ugi` was combined with SASL authentication.
+    UgiWithSasl,
 }
 
 impl fmt::Display for ConfigError {
@@ -128,6 +140,23 @@ impl fmt::Display for ConfigError {
             Self::MissingClientCertificate => write!(
                 f,
                 "a client identity requires at least one certificate in the chain"
+            ),
+            Self::NoEndpoints => write!(f, "at least one HMS endpoint is required"),
+            Self::InvalidEndpoint { uri, reason } => {
+                write!(f, "invalid HMS endpoint {uri:?}: {reason}")
+            }
+            Self::ZeroTimeout { field } => {
+                write!(f, "{field} must be greater than zero")
+            }
+            Self::TimeoutTooLarge { field } => {
+                write!(f, "{field} is too large to represent as a deadline")
+            }
+            Self::InvalidUgi { reason } => {
+                write!(f, "invalid set_ugi identity: {reason}")
+            }
+            Self::UgiWithSasl => write!(
+                f,
+                "set_ugi is a non-secure identity and cannot be combined with SASL authentication"
             ),
         }
     }

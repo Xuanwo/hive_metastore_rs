@@ -4,15 +4,18 @@
 //! directly instead of relying on an external Thrift framework, so the default
 //! build stays pure Rust with no C or system Kerberos dependencies.
 //!
-//! The repository is currently at the bootstrap stage and this crate does not
-//! expose a high-level client API yet. The transport layer and the error model
+//! The typed HMS RPC methods are being added on top of the client execution
+//! core in [`client`]: endpoint failover, an identity-isolated connection
+//! pool, deadlines and retry safety. The transport layer and the error model
 //! are available in [`transport`] and [`error`]. The published `0.3` release
 //! remains available, and the `release/0.3` branch is frozen at `v0.3.0` for
 //! critical fixes only.
 
+pub mod client;
 pub mod error;
 pub mod transport;
 
+pub use client::{Client, ClientBuilder, Endpoint, Ugi};
 pub use error::Error;
 
 pub(crate) mod wire;

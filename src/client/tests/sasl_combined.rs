@@ -22,7 +22,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::client::connection::{BoxFuture, ConnectionKind};
 use crate::client::connector::{Connector, authenticated_sasl};
 use crate::client::{ClientBuilder, Endpoint, RpcSemantics};
-use crate::error::{Error, TransportError, TransportStage};
+use crate::error::Error;
 use crate::sasl::{LinkSecurity, PlainMechanism, SaslConfig, SaslLimits, SaslTransport};
 use crate::transport::{AuthMode, TransportConfig};
 use crate::wire::{MessageType, ThriftValue, WireConfig, encode_message, read_request_payload};

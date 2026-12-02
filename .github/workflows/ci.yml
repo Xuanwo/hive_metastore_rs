@@ -26,7 +26,29 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets --workspace -- -D warnings
+        run: cargo clippy --all-targets --workspace --all-features -- -D warnings
+
+      - name: Check TLS feature dependency graph
+        run: |
+          set -euo pipefail
+          cargo tree -e normal,build --features tls -p hive_metastore --prefix none \
+            | awk '{print $1}' | sort -u > "$RUNNER_TEMP/tls-deps"
+          if grep -Eq '^(ring|aws-lc-rs|aws-lc-sys|cc|openssl-sys)$' "$RUNNER_TEMP/tls-deps"; then
+            echo "The tls feature must not pull a crypto provider or C build dependency:" >&2
+            cat "$RUNNER_TEMP/tls-deps" >&2
+            exit 1
+          fi
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust 1.85
+        run: rustup toolchain install 1.85.0 --profile minimal
+
+      - name: Check
+        run: cargo +1.85.0 check --workspace --all-targets --all-features
 
   build:
     runs-on: ${{ matrix.os }}
@@ -56,7 +78,7 @@ jobs:
       - name: Update
         run: rustup update
       - name: Test
-        run: cargo test --all-targets --workspace
+        run: cargo test --all-targets --workspace --all-features
         env:
           RUST_LOG: DEBUG
           RUST_BACKTRACE: full

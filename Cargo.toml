@@ -15,8 +15,22 @@ rust-version = "1.85"
 members = [".", "hive_metastore_kerberos"]
 resolver = "3"
 
+[features]
+default = []
+
+# TLS/mTLS support built on rustls. This feature enables no crypto provider,
+# so the default and TLS-enabled dependency graphs stay free of C and assembly
+# code; the application must select a provider and pass it to
+# `TlsConfig::with_crypto_provider` or install a rustls process default.
+tls = ["dep:rustls", "dep:tokio-rustls"]
+
 [dependencies]
-tokio = { version = "1", default-features = false, features = ["io-util"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "net"] }
+rustls = { version = "0.23", optional = true, default-features = false }
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["tls12"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["io-util", "macros", "rt"] }
+# Integration tests act as an application that brings its own rustls provider.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = "0.14"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }

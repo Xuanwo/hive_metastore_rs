@@ -9,8 +9,8 @@ use tokio::io::AsyncWriteExt;
 use crate::error::{Error, ProtocolError, ProtocolErrorKind, TransportError, TransportStage};
 use crate::transport::Transport;
 use crate::wire::{
-    MessageType, Reply, ThriftResult, WireConfig, WireError, encode_message, read_response,
-    read_response_framed, read_response_payload,
+    ApplicationExceptionKind, MessageType, Reply, ThriftResult, WireConfig, WireError,
+    encode_message, read_response, read_response_framed, read_response_payload,
 };
 
 use super::pool::PoolKey;
@@ -23,6 +23,15 @@ pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub(crate) struct SendError {
     pub(crate) error: Error,
     pub(crate) may_have_sent: bool,
+}
+
+/// A failed reply read and whether the server explicitly rejected the request.
+#[derive(Debug)]
+pub(crate) struct ReceiveError {
+    pub(crate) error: Error,
+    /// The complete, identity-matched reply was a `UNKNOWN_METHOD`
+    /// application exception. The connection is still protocol-clean.
+    pub(crate) definitive: bool,
 }
 
 impl SendError {
@@ -115,7 +124,14 @@ impl Connection {
     pub(crate) async fn send(&mut self, payload: &[u8]) -> Result<(), SendError> {
         match &mut self.kind {
             ConnectionKind::Buffered(transport) => {
-                write_counted(transport, payload, WriteMode::Direct).await
+                write_counted(
+                    transport,
+                    payload,
+                    WriteMode::Direct {
+                        tls: transport.is_tls(),
+                    },
+                )
+                .await
             }
             ConnectionKind::Framed(transport) => {
                 write_counted(transport, payload, WriteMode::Framed).await
@@ -130,7 +146,7 @@ impl Connection {
         config: WireConfig,
         method: &str,
         seqid: i32,
-    ) -> Result<Reply<Res::Success, Res::Declared>, Error>
+    ) -> Result<Reply<Res::Success, Res::Declared>, ReceiveError>
     where
         Res: ThriftResult,
     {
@@ -138,31 +154,41 @@ impl Connection {
             ConnectionKind::Buffered(transport) => {
                 read_response::<_, Res>(transport, config, method, seqid)
                     .await
-                    .map_err(map_wire_error)
+                    .map_err(classify_receive_error)
             }
             ConnectionKind::Framed(transport) => {
-                let Some(mut frame) = transport.next_frame().await.map_err(|err| {
-                    Error::Transport(TransportError::new(TransportStage::Read, err))
+                let Some(mut frame) = transport.next_frame().await.map_err(|err| ReceiveError {
+                    error: Error::Transport(TransportError::new(TransportStage::Read, err)),
+                    definitive: false,
                 })?
                 else {
-                    return Err(Error::Transport(TransportError::new(
-                        TransportStage::Read,
-                        io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "the server closed the connection before sending a reply",
-                        ),
-                    )));
+                    return Err(ReceiveError {
+                        error: Error::Transport(TransportError::new(
+                            TransportStage::Read,
+                            io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "the server closed the connection before sending a reply",
+                            ),
+                        )),
+                        definitive: false,
+                    });
                 };
                 let frame_len = frame.frame_len();
                 read_response_framed::<_, Res>(&mut frame, config, method, seqid, frame_len)
                     .await
-                    .map_err(map_wire_error)
+                    .map_err(classify_receive_error)
             }
             ConnectionKind::Authenticated(transport) => {
-                let payload = transport.receive_message().await?;
+                let payload = transport
+                    .receive_message()
+                    .await
+                    .map_err(|error| ReceiveError {
+                        error,
+                        definitive: false,
+                    })?;
                 read_response_payload::<Res>(&payload, config, method, seqid)
                     .await
-                    .map_err(map_wire_error)
+                    .map_err(classify_receive_error)
             }
         }
     }
@@ -170,11 +196,23 @@ impl Connection {
 
 #[derive(Clone, Copy)]
 enum WriteMode {
-    /// Writes go directly to the socket, so the written count is meaningful.
-    Direct,
+    /// Writes go directly to the socket. `tls` records whether a zero
+    /// plaintext byte count still proves that no byte reached the wire.
+    Direct { tls: bool },
     /// Writes are buffered in memory until flush; only flush may reach the
     /// socket.
     Framed,
+}
+
+impl WriteMode {
+    /// Returns whether a write-phase error may already have reached the peer.
+    fn may_have_sent_after_write_error(self, written: usize) -> bool {
+        match self {
+            Self::Direct { tls } => tls || written > 0,
+            // `Framed::write` only appends to its in-memory frame buffer.
+            Self::Framed => false,
+        }
+    }
 }
 
 async fn write_counted<W>(writer: &mut W, payload: &[u8], mode: WriteMode) -> Result<(), SendError>
@@ -190,14 +228,14 @@ where
                         TransportStage::Write,
                         io::ErrorKind::WriteZero.into(),
                     )),
-                    matches!(mode, WriteMode::Direct) && written > 0,
+                    mode.may_have_sent_after_write_error(written),
                 ));
             }
             Ok(n) => written += n,
             Err(err) => {
                 return Err(SendError::new(
                     Error::Transport(TransportError::new(TransportStage::Write, err)),
-                    matches!(mode, WriteMode::Direct) && written > 0,
+                    mode.may_have_sent_after_write_error(written),
                 ));
             }
         }
@@ -210,7 +248,10 @@ where
             // Framed writes buffer the payload; a flush failure may have sent a
             // prefix or part of the frame. Direct writes already reached the
             // socket through the loop above.
-            matches!(mode, WriteMode::Framed) || written > 0,
+            match mode {
+                WriteMode::Direct { tls } => tls || written > 0,
+                WriteMode::Framed => true,
+            },
         )),
     }
 }
@@ -230,6 +271,21 @@ pub(crate) fn map_encode_error(error: WireError) -> Error {
             ProtocolErrorKind::Malformed,
             other.to_string(),
         )),
+    }
+}
+
+/// Classifies a reply-read failure, preserving a fully decoded
+/// `UNKNOWN_METHOD` application exception for capability detection.
+fn classify_receive_error(error: WireError) -> ReceiveError {
+    match error {
+        WireError::ApplicationException { kind, message } => ReceiveError {
+            error: Error::Protocol(ProtocolError::application_exception(kind.as_i32(), message)),
+            definitive: kind == ApplicationExceptionKind::UnknownMethod,
+        },
+        other => ReceiveError {
+            error: map_wire_error(other),
+            definitive: false,
+        },
     }
 }
 
@@ -347,7 +403,59 @@ impl Connection {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use tokio::io::AsyncWrite;
+
     use super::*;
+
+    struct FailingWriter;
+
+    impl AsyncWrite for FailingWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Err(io::Error::other("deterministic write failure")))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn buffered_tls_zero_byte_write_error_is_ambiguous() {
+        let mut writer = FailingWriter;
+        let error = write_counted(&mut writer, b"request", WriteMode::Direct { tls: true })
+            .await
+            .expect_err("write must fail");
+        assert!(error.may_have_sent);
+    }
+
+    #[tokio::test]
+    async fn buffered_plain_zero_byte_write_error_is_proven_pre_send() {
+        let mut writer = FailingWriter;
+        let error = write_counted(&mut writer, b"request", WriteMode::Direct { tls: false })
+            .await
+            .expect_err("write must fail");
+        assert!(!error.may_have_sent);
+    }
+
+    #[tokio::test]
+    async fn framed_write_buffer_error_is_proven_pre_send() {
+        let mut writer = FailingWriter;
+        let error = write_counted(&mut writer, b"request", WriteMode::Framed)
+            .await
+            .expect_err("write must fail");
+        assert!(!error.may_have_sent);
+    }
 
     #[test]
     fn protocol_errors_keep_their_category() {

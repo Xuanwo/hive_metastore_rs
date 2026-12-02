@@ -187,6 +187,9 @@ async fn connect_dials_and_authenticates_over_tcp() {
         write_sasl_message(&mut server, COMPLETE, b"").await;
         assert_eq!(read_frame(&mut server).await, b"over-tcp");
         write_frame(&mut server, b"reply").await;
+        // The client's graceful shutdown is observable as a clean EOF.
+        let mut byte = [0u8; 1];
+        assert_eq!(server.read(&mut byte).await.unwrap(), 0);
     });
 
     let transport_config = TransportConfig::builder()

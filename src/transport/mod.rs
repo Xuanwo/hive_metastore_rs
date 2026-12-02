@@ -69,6 +69,10 @@ pub enum AuthMode {
     #[default]
     NoAuth,
     /// SASL is negotiated after the connection is established.
+    ///
+    /// Use [`SaslTransport::connect`](crate::sasl::SaslTransport::connect);
+    /// the unauthenticated [`Transport::connect`] rejects this mode so a
+    /// caller cannot silently skip authentication.
     Sasl,
 }
 

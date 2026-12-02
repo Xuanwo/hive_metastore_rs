@@ -103,8 +103,10 @@ impl SaslTransport {
     ///
     /// This is the extension point for transports that are not a
     /// [`Transport`], such as an in-memory test stream or an application-owned
-    /// connection. `security` must describe the link truthfully; mechanisms
-    /// that require confidentiality reject [`LinkSecurity::Plaintext`].
+    /// connection. The method cannot verify `security`; passing
+    /// [`LinkSecurity::Confidential`] for an unverified channel defeats the
+    /// PLAIN plaintext policy. Mechanisms that require confidentiality reject
+    /// [`LinkSecurity::Plaintext`].
     pub async fn over_io<S>(
         io: S,
         host: &str,

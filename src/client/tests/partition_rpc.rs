@@ -3,7 +3,7 @@
 //! These cases pin the partition-specific half of the catalog routing
 //! contract: which field carries the catalog name for each legacy RPC.
 
-use tokio::io::BufReader;
+use tokio::io::{AsyncReadExt, BufReader};
 use tokio::net::TcpListener;
 
 use crate::client::rpc::catalog::{GetCatalogsArgs, GetCatalogsResponse, GetCatalogsResult};
@@ -95,6 +95,135 @@ where
     write_response(reader.get_mut(), config(), method, header.seqid, &result)
         .await
         .expect("write reply");
+    request
+}
+
+#[derive(Clone, Copy)]
+enum ProbeReply {
+    Success,
+    UnknownMethod,
+}
+
+/// Serves a business RPC, then the post-reply catalog classification probe on
+/// the same connection.
+async fn serve_business_then_probe<Args, Res>(
+    listener: TcpListener,
+    method: &'static str,
+    result: Res,
+    probe_reply: ProbeReply,
+) -> Args
+where
+    Args: ThriftValue,
+    Res: ThriftValue,
+{
+    let (stream, _) = listener.accept().await.expect("accept one connection");
+    let mut reader = BufReader::new(stream);
+    let (header, request) = read_request::<_, Args>(&mut reader, config())
+        .await
+        .expect("decode business request");
+    assert_eq!(header.method, method);
+    write_response(reader.get_mut(), config(), method, header.seqid, &result)
+        .await
+        .expect("write business reply");
+
+    let (probe, _) = read_request::<_, GetCatalogsArgs>(&mut reader, config())
+        .await
+        .expect("decode post-reply catalog probe");
+    assert_eq!(probe.method, "get_catalogs");
+    match probe_reply {
+        ProbeReply::Success => {
+            write_response(
+                reader.get_mut(),
+                config(),
+                "get_catalogs",
+                probe.seqid,
+                &GetCatalogsResult::success(GetCatalogsResponse {
+                    names: vec!["catalog".to_owned()],
+                    unknown_fields: Default::default(),
+                }),
+            )
+            .await
+            .expect("write catalog probe reply");
+        }
+        ProbeReply::UnknownMethod => {
+            write_application_exception(
+                reader.get_mut(),
+                config(),
+                "get_catalogs",
+                probe.seqid,
+                ApplicationExceptionKind::UnknownMethod,
+                "unknown method",
+            )
+            .await
+            .expect("write unknown-method probe reply");
+        }
+    }
+    request
+}
+
+/// Serves a business RPC, reads the post-reply probe, and withholds every
+/// reply so the client's remaining deadline expires.
+async fn serve_business_then_stall_probe<Args, Res>(
+    listener: TcpListener,
+    method: &'static str,
+    result: Res,
+) -> Args
+where
+    Args: ThriftValue,
+    Res: ThriftValue,
+{
+    let (stream, _) = listener.accept().await.expect("accept one connection");
+    let mut reader = BufReader::new(stream);
+    let (header, request) = read_request::<_, Args>(&mut reader, config())
+        .await
+        .expect("decode business request");
+    assert_eq!(header.method, method);
+    write_response(reader.get_mut(), config(), method, header.seqid, &result)
+        .await
+        .expect("write business reply");
+
+    let (probe, _) = read_request::<_, GetCatalogsArgs>(&mut reader, config())
+        .await
+        .expect("decode post-reply catalog probe");
+    assert_eq!(probe.method, "get_catalogs");
+    // Do not reply. The client must keep the already-decoded business result
+    // and finish within its remaining request budget.
+    let mut byte = [0u8; 1];
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), reader.read(&mut byte)).await;
+    request
+}
+
+/// Serves one business RPC and verifies that no post-reply probe is sent.
+async fn serve_business_without_probe<Args, Res>(
+    listener: TcpListener,
+    method: &'static str,
+    result: Res,
+) -> Args
+where
+    Args: ThriftValue,
+    Res: ThriftValue,
+{
+    let (stream, _) = listener.accept().await.expect("accept one connection");
+    let mut reader = BufReader::new(stream);
+    let (header, request) = read_request::<_, Args>(&mut reader, config())
+        .await
+        .expect("decode business request");
+    assert_eq!(header.method, method);
+    write_response(reader.get_mut(), config(), method, header.seqid, &result)
+        .await
+        .expect("write business reply");
+
+    let mut byte = [0u8; 1];
+    match tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        reader.read(&mut byte),
+    )
+    .await
+    {
+        Err(_) | Ok(Ok(0)) => {}
+        Ok(Ok(_)) => panic!("client sent an unnecessary post-reply probe"),
+        Ok(Err(error)) => panic!("unexpected read error while checking for a probe: {error}"),
+    }
     request
 }
 
@@ -329,7 +458,12 @@ async fn partition_names_maps_hive_23_meta_exception() {
         }));
 
     let (_, error) = tokio::join!(
-        serve::<GetPartitionNamesArgs, _>(listener, "get_partition_names", result),
+        serve_business_then_probe::<GetPartitionNamesArgs, _>(
+            listener,
+            "get_partition_names",
+            result,
+            ProbeReply::UnknownMethod,
+        ),
         client.get_partition_names("analytics", "events", -1),
     );
     assert!(
@@ -340,6 +474,222 @@ async fn partition_names_maps_hive_23_meta_exception() {
             ))
         ),
         "expected Hive's MetaException, got {error:?}"
+    );
+}
+
+fn modern_missing() -> ModernPartitionNamesResult {
+    ModernPartitionNamesResult::declared(ModernPartitionNamesError::Missing(
+        NoSuchObjectException {
+            message: "Table analytics.events does not exist".to_owned(),
+            unknown_fields: Default::default(),
+        },
+    ))
+}
+
+fn assert_missing(result: Result<Vec<String>, Error>) {
+    match result {
+        Err(Error::Server(crate::error::ServerError::NoSuchObjectException { message })) => {
+            assert_eq!(message, "Table analytics.events does not exist");
+        }
+        other => panic!("expected NoSuchObjectException, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn partition_names_cold_omitted_modern_field_one_probes_same_connection() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let (args, result) = tokio::join!(
+        serve_business_then_probe::<GetPartitionNamesArgs, _>(
+            listener,
+            "get_partition_names",
+            modern_missing(),
+            ProbeReply::Success,
+        ),
+        client.get_partition_names("analytics", "events", -1),
+    );
+    assert_eq!(args.db_name, "analytics");
+    assert_missing(result);
+}
+
+#[tokio::test]
+async fn partition_names_cold_omitted_modern_after_transport_failover() {
+    let (first, first_uri) = bind().await;
+    let (second, second_uri) = bind().await;
+    let (third, third_uri) = bind().await;
+    let client = builder(&[&first_uri, &second_uri, &third_uri])
+        .build()
+        .expect("client");
+    let (_, args, result) = tokio::join!(
+        async {
+            let (stream, _) = first.accept().await.expect("accept first");
+            let mut reader = BufReader::new(stream);
+            let (header, _) = read_request::<_, GetPartitionNamesArgs>(&mut reader, config())
+                .await
+                .expect("decode first request");
+            assert_eq!(header.method, "get_partition_names");
+            // Close without a reply to force failover.
+        },
+        serve_business_then_probe::<GetPartitionNamesArgs, _>(
+            second,
+            "get_partition_names",
+            modern_missing(),
+            ProbeReply::Success,
+        ),
+        async {
+            tokio::select! {
+                result = client.get_partition_names("analytics", "events", -1) => result,
+                _ = third.accept() => panic!("complete declared reply must end the failover loop"),
+            }
+        },
+    );
+    assert_eq!(args.db_name, "analytics");
+    assert_missing(result);
+}
+
+#[tokio::test]
+async fn partition_names_reuses_declared_probe_error_evidence() {
+    use crate::client::rpc::catalog::GetCatalogsError;
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let (_, result) = tokio::join!(
+        async {
+            let (stream, _) = listener.accept().await.expect("accept connection");
+            let mut reader = BufReader::new(stream);
+            let (probe, _) = read_request::<_, GetCatalogsArgs>(&mut reader, config())
+                .await
+                .expect("decode explicit probe");
+            assert_eq!(probe.method, "get_catalogs");
+            let denied = GetCatalogsResult::declared(GetCatalogsError::Meta(MetaException {
+                message: "catalog access denied".to_owned(),
+                unknown_fields: Default::default(),
+            }));
+            write_response(
+                reader.get_mut(),
+                config(),
+                "get_catalogs",
+                probe.seqid,
+                &denied,
+            )
+            .await
+            .expect("write declared probe error");
+            let (header, args) = read_request::<_, GetPartitionNamesArgs>(&mut reader, config())
+                .await
+                .expect("decode omitted partition names");
+            assert_eq!(header.method, "get_partition_names");
+            assert_eq!(args.db_name, "analytics");
+            write_response(
+                reader.get_mut(),
+                config(),
+                "get_partition_names",
+                header.seqid,
+                &modern_missing(),
+            )
+            .await
+            .expect("write business reply");
+            // The declared probe error proves the method exists, so no second
+            // get_catalogs may be sent.
+            let mut byte = [0u8; 1];
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(300),
+                reader.read(&mut byte),
+            )
+            .await
+            {
+                Err(_) | Ok(Ok(0)) => {}
+                Ok(Ok(_)) => panic!("declared probe evidence must not be probed again"),
+                Ok(Err(error)) => panic!("unexpected read error: {error}"),
+            }
+        },
+        async {
+            let explicit = client
+                .get_partition_names_in("archive", "analytics", "events", -1)
+                .await;
+            assert!(
+                matches!(explicit, Err(Error::Server(crate::error::ServerError::MetaException { ref message })) if message == "catalog access denied"),
+                "{explicit:?}"
+            );
+            client.get_partition_names("analytics", "events", -1).await
+        },
+    );
+    assert_missing(result);
+}
+
+#[tokio::test]
+async fn partition_names_inconclusive_probe_preserves_field_and_message() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let (_, result) = tokio::join!(
+        serve::<GetPartitionNamesArgs, _>(listener, "get_partition_names", modern_missing()),
+        client.get_partition_names("analytics", "events", -1),
+    );
+    match result {
+        Err(Error::Server(crate::error::ServerError::Unknown { name, message })) => {
+            assert!(name.contains("get_partition_names field 1"), "{name}");
+            assert_eq!(message, "Table analytics.events does not exist");
+        }
+        other => panic!("inconclusive field 1 must be caller-visible, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn partition_names_field_two_does_not_probe() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let field_two =
+        ModernPartitionNamesResult::declared(ModernPartitionNamesError::Meta(MetaException {
+            message: "partition listing failed".to_owned(),
+            unknown_fields: Default::default(),
+        }));
+    let (args, result) = tokio::join!(
+        serve_business_without_probe::<GetPartitionNamesArgs, _>(
+            listener,
+            "get_partition_names",
+            field_two,
+        ),
+        client.get_partition_names("analytics", "events", -1),
+    );
+    assert_eq!(args.db_name, "analytics");
+    assert!(
+        matches!(result, Err(Error::Server(crate::error::ServerError::MetaException { ref message })) if message == "partition listing failed"),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn partition_names_success_does_not_probe() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let (_, result) = tokio::join!(
+        serve_business_without_probe::<GetPartitionNamesArgs, _>(
+            listener,
+            "get_partition_names",
+            GetPartitionNamesResult::success(Vec::new()),
+        ),
+        client.get_partition_names("analytics", "events", -1),
+    );
+    assert_eq!(result.expect("empty names"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn partition_names_post_reply_probe_respects_deadline_without_replay() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri])
+        .request_timeout(std::time::Duration::from_millis(150))
+        .build()
+        .expect("client");
+    let (args, result) = tokio::join!(
+        serve_business_then_stall_probe::<GetPartitionNamesArgs, _>(
+            listener,
+            "get_partition_names",
+            modern_missing(),
+        ),
+        client.get_partition_names("analytics", "events", -1),
+    );
+    assert_eq!(args.db_name, "analytics");
+    assert!(
+        matches!(result, Err(Error::Server(crate::error::ServerError::Unknown { ref message, .. })) if message == "Table analytics.events does not exist"),
+        "an already-answered business reply must survive probe deadline expiry: {result:?}"
     );
 }
 

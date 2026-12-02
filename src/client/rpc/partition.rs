@@ -326,27 +326,35 @@ impl Client {
             unknown_fields: Default::default(),
         };
         let (reply, catalog_support) = self
-            .execute_routed_with_catalog_evidence::<GetPartitionNamesArgs, GetPartitionNamesResult>(
+            .execute_routed_with_classification::<GetPartitionNamesArgs, GetPartitionNamesResult>(
                 route,
                 "partition name listing in a non-default catalog",
                 "get_partition_names",
                 &args,
                 RpcSemantics::ReadOnly,
+                partition_names_needs_classification,
             )
             .await?;
         match reply {
             Reply::Success(names) => Ok(names),
             // Hive 2.3 uses field 1 for MetaException; Hive 3.1.3+ uses it for
             // NoSuchObjectException. The serving connection's catalog support
-            // is the only reliable discriminator. When it is unknown (an
-            // omitted route on a connection that never probed catalogs), keep
-            // the Hive 2.3-compatible MetaException with the original message
-            // rather than guessing a missing object or replaying the request.
+            // is the only reliable discriminator. A cold omitted route probes
+            // the same connection after the declared reply, without replaying
+            // the business request. If the remaining deadline or connection
+            // cannot complete that probe, expose the ambiguity instead of
+            // guessing a missing object or a meta failure.
             Reply::Declared(GetPartitionNamesError::FieldOne(exception)) => {
                 let message = exception.message;
                 let error = match catalog_support {
                     Some(true) => ServerError::NoSuchObjectException { message },
-                    Some(false) | None => ServerError::MetaException { message },
+                    Some(false) => ServerError::MetaException { message },
+                    None => ServerError::Unknown {
+                        name: "get_partition_names field 1 (ambiguous between MetaException and \
+                               NoSuchObjectException)"
+                            .to_owned(),
+                        message,
+                    },
                 };
                 Err(Error::Server(error))
             }
@@ -732,6 +740,14 @@ impl Client {
             Reply::Declared(DropPartitionError::Meta(exception)) => Err(server_error(exception)),
         }
     }
+}
+
+/// Returns `true` when a declared `get_partition_names` reply needs catalog
+/// capability evidence to choose between Hive 2.3's and Hive 3.1.3+'s field-1
+/// exception type. Field 2 is unambiguously `MetaException` on every version
+/// that sends it.
+fn partition_names_needs_classification(error: &GetPartitionNamesError) -> bool {
+    matches!(error, GetPartitionNamesError::FieldOne(_))
 }
 
 /// Applies Hive's identifier normalization to a catalog, database, or table

@@ -26,7 +26,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets --workspace -- -D warnings
+        run: cargo clippy --all-targets --workspace --all-features -- -D warnings
 
   build:
     runs-on: ${{ matrix.os }}
@@ -56,7 +56,7 @@ jobs:
       - name: Update
         run: rustup update
       - name: Test
-        run: cargo test --all-targets --workspace
+        run: cargo test --all-targets --workspace --all-features
         env:
           RUST_LOG: DEBUG
           RUST_BACKTRACE: full

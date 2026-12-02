@@ -6,13 +6,16 @@
 //!
 //! The typed HMS RPC methods are being added on top of the client execution
 //! core in [`client`]: endpoint failover, an identity-isolated connection
-//! pool, deadlines and retry safety. The transport layer, SASL authentication,
-//! and the error model are available in [`transport`], [`sasl`], and [`error`].
+//! pool, deadlines and retry safety. Lock and heartbeat RPCs, including their
+//! renewal and uncertain-outcome contracts, are in [`lock`]. The transport
+//! layer, SASL authentication, and the error model are available in
+//! [`transport`], [`sasl`], and [`error`].
 //! The published `0.3` release remains available, and the `release/0.3` branch
 //! is frozen at `v0.3.0` for critical fixes only.
 
 pub mod client;
 pub mod error;
+pub mod lock;
 pub mod sasl;
 pub mod transport;
 

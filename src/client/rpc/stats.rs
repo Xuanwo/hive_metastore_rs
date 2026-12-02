@@ -294,10 +294,16 @@ impl Client {
     /// selects the stored row and defaults to `hive` when absent, so setting
     /// `engine` explicitly can write a non-default engine. Hive 3 has no
     /// engine dimension; an explicit engine returns [`Error::Unsupported`]
-    /// instead of being silently ignored. HMS rejects this RPC for a
-    /// transactional table. Use
-    /// [`Client::update_table_column_statistics_req`] for a transactional
-    /// update; this method never silently substitutes a different RPC.
+    /// instead of being silently ignored.
+    ///
+    /// This RPC has no write id. On Hive 4, a transactional table's outcome
+    /// depends on the server's `HIVE_TXN_STATS_ENABLED` setting and the
+    /// current `COLUMN_STATS_ACCURATE` state: ObjectStore may accept the write
+    /// while invalidating basic statistics, or reject it with `MetaException`
+    /// when transactional verification requires the missing write state. The
+    /// client does not invent that context. Use
+    /// [`Client::update_table_column_statistics_req`] when the server requires
+    /// it; this method never silently substitutes a different RPC.
     pub async fn update_table_column_statistics(&self, stats: &ColumnStatistics) -> Result<bool> {
         let route = CatalogRoute::from_object(stats.stats_desc.cat_name.as_deref());
         let args = UpdateTableColumnStatisticsArgs {
@@ -349,10 +355,16 @@ impl Client {
     /// selects the stored row and defaults to `hive` when absent, so setting
     /// `engine` explicitly can write a non-default engine. Hive 3 has no
     /// engine dimension; an explicit engine returns [`Error::Unsupported`]
-    /// instead of being silently ignored. HMS rejects this RPC for a
-    /// transactional table. Use
-    /// [`Client::update_partition_column_statistics_req`] for a transactional
-    /// update; this method never silently substitutes a different RPC.
+    /// instead of being silently ignored.
+    ///
+    /// This RPC has no write id. On Hive 4, a transactional table's outcome
+    /// depends on the server's `HIVE_TXN_STATS_ENABLED` setting and the
+    /// current `COLUMN_STATS_ACCURATE` state: ObjectStore may accept the write
+    /// while invalidating basic statistics, or reject it with `MetaException`
+    /// when transactional verification requires the missing write state. The
+    /// client does not invent that context. Use
+    /// [`Client::update_partition_column_statistics_req`] when the server
+    /// requires it; this method never silently substitutes a different RPC.
     pub async fn update_partition_column_statistics(
         &self,
         stats: &ColumnStatistics,

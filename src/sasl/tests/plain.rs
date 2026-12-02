@@ -1,0 +1,173 @@
+//! PLAIN mechanism integration tests over in-memory and loopback transports.
+
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, duplex};
+use tokio::net::TcpListener;
+use tokio::time::timeout;
+
+use super::support::*;
+use crate::error::{AuthErrorKind, ConfigError, Error};
+use crate::sasl::{LinkSecurity, PlainMechanism, Qop, SaslConfig, SaslTransport};
+use crate::transport::{AuthMode, TransportConfig};
+
+#[tokio::test]
+async fn plain_handshake_sends_the_initial_response_and_auth_frames() {
+    let (client_io, mut server) = duplex(64 * 1024);
+    let config = SaslConfig::new(
+        PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+    );
+
+    let server_task = tokio::spawn(async move {
+        expect_start(&mut server, "PLAIN").await;
+        let (status, payload) = read_handshake_message(&mut server).await;
+        assert_eq!(status, COMPLETE);
+        assert_eq!(payload, b"\0alice\0secret");
+        write_handshake_message(&mut server, COMPLETE, b"").await;
+
+        assert_eq!(read_frame(&mut server).await, b"hello");
+        write_frame(&mut server, b"world").await;
+    });
+
+    let mut transport = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(transport.qop(), Qop::Auth);
+    assert_eq!(transport.mechanism_name(), "PLAIN");
+
+    transport.send_message(b"hello").await.unwrap();
+    assert_eq!(transport.receive_message().await.unwrap(), b"world");
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn plain_authorization_identity_is_part_of_the_response() {
+    let (client_io, mut server) = duplex(64 * 1024);
+    let config = SaslConfig::new(
+        PlainMechanism::new("alice", "secret")
+            .with_authorization_id("admin")
+            .with_allow_plaintext_credentials(true),
+    );
+
+    let server_task = tokio::spawn(async move {
+        expect_start(&mut server, "PLAIN").await;
+        let (status, payload) = read_handshake_message(&mut server).await;
+        assert_eq!(status, COMPLETE);
+        assert_eq!(payload, b"admin\0alice\0secret");
+        write_handshake_message(&mut server, COMPLETE, b"").await;
+    });
+
+    let transport = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(transport.mechanism_name(), "PLAIN");
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn plain_rejects_plaintext_io_by_default() {
+    let (client_io, mut server) = duplex(1024);
+    let config = SaslConfig::new(PlainMechanism::new("alice", "secret"));
+    let err = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .expect_err("PLAIN must reject a plaintext link by default");
+    assert!(matches!(err, Error::Config(ConfigError::SaslRequiresTls)));
+
+    let mut byte = [0u8; 1];
+    assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn plain_rejects_plaintext_before_dialing_a_socket() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let transport = TransportConfig::builder()
+        .auth(AuthMode::Sasl)
+        .build()
+        .unwrap();
+    let config = SaslConfig::new(PlainMechanism::new("alice", "secret"));
+
+    let err = SaslTransport::connect(&transport, "127.0.0.1", address.port(), &config)
+        .await
+        .expect_err("PLAIN must reject a plaintext transport config");
+    assert!(matches!(err, Error::Config(ConfigError::SaslRequiresTls)));
+    assert!(
+        timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err(),
+        "the policy must be checked before dialing"
+    );
+}
+
+#[tokio::test]
+async fn plain_requires_confidential_transport_for_custom_io() {
+    let (client_io, mut server) = duplex(64 * 1024);
+    let config = SaslConfig::new(PlainMechanism::new("alice", "secret"));
+    let server_task = tokio::spawn(async move {
+        expect_start(&mut server, "PLAIN").await;
+        let (status, payload) = read_handshake_message(&mut server).await;
+        assert_eq!(status, COMPLETE);
+        assert_eq!(payload, b"\0alice\0secret");
+        write_handshake_message(&mut server, COMPLETE, b"").await;
+    });
+
+    let transport = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Confidential,
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(transport.mechanism_name(), "PLAIN");
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn plain_identity_does_not_leak_the_credential() {
+    let config =
+        SaslConfig::new(PlainMechanism::new("alice", "top-secret").with_authorization_id("admin"));
+    assert_eq!(config.identity(), "PLAIN:5:admin:alice");
+    assert!(!format!("{config:?}").contains("top-secret"));
+}
+
+#[tokio::test]
+async fn plain_qop_policy_cannot_require_integrity() {
+    let (client_io, mut server) = duplex(64 * 1024);
+    let config = SaslConfig::new(
+        PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+    )
+    .with_qop_policy(crate::sasl::QopPolicy::AtLeast(Qop::AuthInt));
+
+    let server_task = tokio::spawn(async move {
+        expect_start(&mut server, "PLAIN").await;
+        let _ = read_handshake_message(&mut server).await;
+        write_handshake_message(&mut server, COMPLETE, b"").await;
+    });
+
+    let err = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .expect_err("PLAIN cannot provide integrity protection");
+    assert_eq!(auth_error_kind(&err), AuthErrorKind::QualityOfProtection);
+    server_task.await.unwrap();
+}

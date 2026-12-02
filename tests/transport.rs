@@ -403,3 +403,27 @@ async fn frame_size_limits_are_truthful() {
         .unwrap();
     assert_eq!(config.max_frame_size(), 4);
 }
+
+#[tokio::test]
+async fn transport_connect_requires_the_sasl_transport_for_sasl_configs() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = TransportConfig::builder()
+        .auth(AuthMode::Sasl)
+        .build()
+        .unwrap();
+
+    let err = Transport::connect(&config, "127.0.0.1", address.port())
+        .await
+        .expect_err("the unauthenticated transport must reject a SASL config");
+    assert!(matches!(
+        err,
+        Error::Config(ConfigError::SaslHandshakeRequired)
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err(),
+        "the auth-mode check must run before dialing"
+    );
+}

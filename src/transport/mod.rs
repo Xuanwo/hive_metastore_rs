@@ -69,6 +69,10 @@ pub enum AuthMode {
     #[default]
     NoAuth,
     /// SASL is negotiated after the connection is established.
+    ///
+    /// Use [`SaslTransport::connect`](crate::sasl::SaslTransport::connect);
+    /// the unauthenticated [`Transport::connect`] rejects this mode so a
+    /// caller cannot silently skip authentication.
     Sasl,
 }
 
@@ -221,9 +225,38 @@ impl Transport {
     /// When TLS is configured, the TLS client configuration is built before
     /// the TCP connection is attempted, so configuration and provider errors
     /// surface without touching the network.
+    ///
+    /// A configuration that selects [`AuthMode::Sasl`] is rejected with
+    /// [`ConfigError::SaslHandshakeRequired`]; use
+    /// [`SaslTransport::connect`](crate::sasl::SaslTransport::connect) so the
+    /// handshake runs before the transport is exposed.
     pub async fn connect(config: &TransportConfig, host: &str, port: u16) -> Result<Self, Error> {
         config.validate()?;
+        if config.auth == AuthMode::Sasl {
+            return Err(Error::Config(ConfigError::SaslHandshakeRequired));
+        }
+        Self::connect_validated(config, host, port).await
+    }
 
+    /// Connects for the SASL layer, which performs the handshake before
+    /// returning a usable transport.
+    pub(crate) async fn connect_for_sasl(
+        config: &TransportConfig,
+        host: &str,
+        port: u16,
+    ) -> Result<Self, Error> {
+        config.validate()?;
+        if config.auth != AuthMode::Sasl {
+            return Err(Error::Config(ConfigError::SaslAuthModeRequired));
+        }
+        Self::connect_validated(config, host, port).await
+    }
+
+    async fn connect_validated(
+        config: &TransportConfig,
+        host: &str,
+        port: u16,
+    ) -> Result<Self, Error> {
         #[cfg(feature = "tls")]
         let stream = match &config.tls {
             Some(tls) => {
@@ -254,11 +287,11 @@ impl Transport {
         }
     }
 
-    /// Returns whether this transport is protected by TLS.
+    /// Returns whether the underlying connection is protected by TLS.
     ///
-    /// This matters for write-error classification: a buffered TLS write that
-    /// reports zero plaintext bytes may already have produced encrypted bytes
-    /// on the wire, so it cannot be treated as a proven pre-send failure.
+    /// This is `true` only after a TLS handshake completed with the configured
+    /// roots and server name. A plain TCP connection returns `false` even when
+    /// the `tls` feature is enabled.
     pub fn is_tls(&self) -> bool {
         #[cfg(feature = "tls")]
         {

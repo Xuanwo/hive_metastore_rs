@@ -593,6 +593,10 @@ macro_rules! thrift_result {
                 }
                 $crate::wire::__thrift_void_outcome!($($success)?)
             }
+
+            fn has_unknown_fields(&self) -> bool {
+                !self.unknown_fields.is_empty()
+            }
         }
     };
 }

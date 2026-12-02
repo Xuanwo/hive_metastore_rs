@@ -13,6 +13,11 @@ use hive_metastore::model::{
 
 use crate::harness::{Config, TestDatabase, java};
 
+/// Hive 3.1.3 on Derby can fail a cascade database drop while another
+/// partition test is mutating the same metastore. Statistics scenarios are
+/// independent; serialize them within this test binary.
+static STATISTICS_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn now() -> i32 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -84,18 +89,6 @@ fn partition_stats(
         .build()
 }
 
-fn engine_stats(
-    db: &str,
-    table: &str,
-    engine: &str,
-    num_nulls: i64,
-    num_dvs: i64,
-) -> ColumnStatistics {
-    let mut stats = table_stats(db, table, num_nulls, num_dvs);
-    stats.engine = Some(engine.to_owned());
-    stats
-}
-
 fn assert_no_such_object(error: &Error) {
     assert!(
         matches!(
@@ -157,6 +150,7 @@ async fn table_column_statistics_against_real_hms() {
     if config.hive_major < 3 {
         return;
     }
+    let _guard = STATISTICS_TEST_LOCK.lock().await;
     let database = TestDatabase::create(&config, "stats")
         .await
         .expect("create database");
@@ -211,10 +205,14 @@ async fn table_column_statistics_against_real_hms() {
         table_after.parameters.get("totalSize"),
         Some(&"5678".to_owned())
     );
+    assert!(
+        table_after.parameters.contains_key("COLUMN_STATS_ACCURATE"),
+        "Hive updates its COLUMN_STATS_ACCURATE bookkeeping parameter separately"
+    );
 
     assert!(
         client
-            .delete_table_column_statistics(&db, "events", "id", Some("hive"))
+            .delete_table_column_statistics(&db, "events", "id", None)
             .await
             .expect("delete table stats"),
         "Hive must report a completed delete"
@@ -252,6 +250,7 @@ async fn hive4_table_column_statistics_engine_isolation() {
     if config.hive_major < 4 {
         return;
     }
+    let _guard = STATISTICS_TEST_LOCK.lock().await;
     let database = TestDatabase::create(&config, "stats4")
         .await
         .expect("create database");
@@ -263,7 +262,10 @@ async fn hive4_table_column_statistics_engine_isolation() {
         .expect("create table");
 
     for (engine, num_nulls, num_dvs) in [("hive", 3, 2), ("spark", 7, 5)] {
-        let stats = engine_stats(&db, "events", engine, num_nulls, num_dvs);
+        // Only the request-level builder selects the engine. The inner
+        // ColumnStatistics deliberately omits it, so a client that forwards
+        // only the outer field would overwrite the hive row.
+        let stats = table_stats(&db, "events", num_nulls, num_dvs);
         let request = SetPartitionsStatsRequest::new(stats).engine(engine);
         assert!(
             client
@@ -297,6 +299,42 @@ async fn hive4_table_column_statistics_engine_isolation() {
         .expect("legacy read");
     assert_eq!(long_branch(&legacy).num_nulls, 3);
 
+    // With two engine rows, Hive's unscoped delete cannot uniquely identify
+    // one row. It must fail rather than delete either row.
+    match client
+        .delete_table_column_statistics(&db, "events", "id", None)
+        .await
+    {
+        Ok(deleted) => assert!(!deleted, "ambiguous delete must not report success"),
+        Err(Error::Server(_)) => {}
+        Err(error) => panic!("unexpected ambiguous delete error: {error}"),
+    }
+    assert_eq!(
+        long_branch(
+            &client
+                .get_table_column_statistics(&db, "events", "id")
+                .await
+                .expect("hive stats must survive an ambiguous delete")
+        )
+        .num_nulls,
+        3
+    );
+    let spark = client
+        .get_table_statistics(
+            &TableStatsRequest::new(&db, "events", vec!["id".to_owned()]).engine("spark"),
+        )
+        .await
+        .expect("spark stats must survive an ambiguous delete");
+    assert_eq!(
+        spark.table_stats[0]
+            .stats_data
+            .long_stats
+            .as_ref()
+            .expect("long statistics branch")
+            .num_nulls,
+        7
+    );
+
     assert!(
         client
             .delete_table_column_statistics(&db, "events", "id", Some("spark"))
@@ -322,11 +360,13 @@ async fn hive4_table_column_statistics_engine_isolation() {
         3
     );
 
+    // With one remaining row, an omitted engine is unambiguous and deletes
+    // that row.
     assert!(
         client
-            .delete_table_column_statistics(&db, "events", "id", Some("hive"))
+            .delete_table_column_statistics(&db, "events", "id", None)
             .await
-            .expect("delete hive stats"),
+            .expect("delete the sole hive stats row"),
         "Hive must report a completed delete"
     );
     assert_no_such_object(
@@ -350,6 +390,7 @@ async fn transactional_stats_update_is_unsupported_on_hive3() {
     if config.hive_major < 3 {
         return;
     }
+    let _guard = STATISTICS_TEST_LOCK.lock().await;
     let database = TestDatabase::create(&config, "stats3")
         .await
         .expect("create database");
@@ -381,6 +422,101 @@ async fn transactional_stats_update_is_unsupported_on_hive3() {
 }
 
 #[tokio::test]
+async fn hive3_rejects_engine_and_snapshot_scoped_statistics() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if config.hive_major >= 4 {
+        return;
+    }
+    if config.hive_major < 3 {
+        return;
+    }
+    let _guard = STATISTICS_TEST_LOCK.lock().await;
+    let database = TestDatabase::create(&config, "stats3scope")
+        .await
+        .expect("create database");
+    let client = database.client().clone();
+    let db = database.name().to_owned();
+    client
+        .create_table(&stats_table(&db, "events", true))
+        .await
+        .expect("create partitioned table");
+    let Some(partition) = create_partition(&config, &db, "events").await else {
+        database.cleanup().await.expect("drop database");
+        return;
+    };
+
+    let stats = partition_stats(&db, "events", &partition, 4, 3);
+    client
+        .update_partition_column_statistics(&stats)
+        .await
+        .expect("legacy partition update");
+
+    let engine_read = client
+        .get_table_statistics(
+            &TableStatsRequest::new(&db, "events", vec!["id".to_owned()]).engine("spark"),
+        )
+        .await
+        .expect_err("Hive 3 must reject an engine-scoped table read");
+    assert!(
+        matches!(engine_read, Error::Unsupported(_)),
+        "got {engine_read}"
+    );
+
+    let snapshot_read = client
+        .get_partitions_statistics(
+            &PartitionsStatsRequest::new(
+                &db,
+                "events",
+                vec!["id".to_owned()],
+                vec![partition.clone()],
+            )
+            .valid_write_id_list("1:1:"),
+        )
+        .await
+        .expect_err("Hive 3 must reject a snapshot-scoped partition read");
+    assert!(
+        matches!(snapshot_read, Error::Unsupported(_)),
+        "got {snapshot_read}"
+    );
+
+    let engine_update = client
+        .update_partition_column_statistics(&{
+            let mut stats = partition_stats(&db, "events", &partition, 5, 4);
+            stats.engine = Some("spark".to_owned());
+            stats
+        })
+        .await
+        .expect_err("Hive 3 must reject an engine-scoped legacy update");
+    assert!(
+        matches!(engine_update, Error::Unsupported(_)),
+        "got {engine_update}"
+    );
+
+    let scoped_delete = client
+        .delete_partition_column_statistics(&db, "events", &partition, "id", Some("spark"))
+        .await
+        .expect_err("Hive 3 must reject an engine-scoped delete");
+    assert!(
+        matches!(scoped_delete, Error::Unsupported(_)),
+        "got {scoped_delete}"
+    );
+    assert_eq!(
+        long_branch(
+            &client
+                .get_partition_column_statistics(&db, "events", &partition, "id")
+                .await
+                .expect("the rejected delete must preserve stats")
+        )
+        .num_nulls,
+        4
+    );
+
+    database.cleanup().await.expect("drop database");
+}
+
+#[tokio::test]
 async fn partition_column_statistics_against_real_hms() {
     let Some(config) = Config::from_env() else {
         return;
@@ -388,6 +524,7 @@ async fn partition_column_statistics_against_real_hms() {
     if config.hive_major < 3 {
         return;
     }
+    let _guard = STATISTICS_TEST_LOCK.lock().await;
     let database = TestDatabase::create(&config, "pstats")
         .await
         .expect("create database");
@@ -445,7 +582,7 @@ async fn partition_column_statistics_against_real_hms() {
 
     assert!(
         client
-            .delete_partition_column_statistics(&db, "events", &partition, "id", Some("hive"))
+            .delete_partition_column_statistics(&db, "events", &partition, "id", None)
             .await
             .expect("delete partition stats"),
         "Hive must report a completed delete"
@@ -478,6 +615,7 @@ async fn hive4_partition_column_statistics_engine_isolation() {
     if config.hive_major < 4 {
         return;
     }
+    let _guard = STATISTICS_TEST_LOCK.lock().await;
     let database = TestDatabase::create(&config, "pstats4")
         .await
         .expect("create database");

@@ -1,7 +1,7 @@
 //! Wire argument and result structs for column-statistics RPCs.
 
 use crate::model::{
-    ColumnStatistics, InvalidInputException, InvalidObjectException, MetaException,
+    ColumnStatistics, Database, InvalidInputException, InvalidObjectException, MetaException,
     NoSuchObjectException, PartitionsStatsRequest, PartitionsStatsResult,
     SetPartitionsStatsRequest, SetPartitionsStatsResponse, TableStatsRequest, TableStatsResult,
 };
@@ -191,6 +191,34 @@ thrift_result! {
             2: Meta(MetaException),
             3: InvalidObject(InvalidObjectException),
             4: InvalidInput(InvalidInputException),
+        }
+    }
+}
+
+thrift_struct! {
+    /// Low-level request used only to detect Hive 4 statistics features.
+    ///
+    /// `get_database_req` is a read-only RPC added in Hive 4. Hive 3 and older
+    /// answer `UNKNOWN_METHOD`, which lets the client reject engine- or
+    /// snapshot-scoped statistics requests on the endpoint that would
+    /// otherwise ignore those fields.
+    pub(crate) struct GetDatabaseProbeRequest {
+        1: required name: String,
+    }
+}
+
+thrift_struct! {
+    pub(crate) struct GetDatabaseProbeArgs {
+        1: required req: GetDatabaseProbeRequest,
+    }
+}
+
+thrift_result! {
+    pub(crate) struct GetDatabaseProbeResult {
+        success: Database,
+        throws GetDatabaseProbeError {
+            1: NoSuchObject(NoSuchObjectException),
+            2: Meta(MetaException),
         }
     }
 }

@@ -117,11 +117,11 @@ impl Client {
 
     /// Reads table-level column statistics through `get_table_statistics_req`.
     ///
-    /// The request is sent as-is. Hive 4 uses `engine` and
-    /// `valid_write_id_list` to select the engine row and enforce snapshot
-    /// visibility. Hive 3.1.3 ignores fields 5 through 7 because its request
-    /// struct ends at `catName`; a snapshot-qualified read therefore has no
-    /// Hive 3 equivalent and is only meaningful against Hive 4.
+    /// Hive 4 uses `engine` and `valid_write_id_list` to select the engine row
+    /// and enforce snapshot visibility. Hive 3.1.3 has no equivalent fields,
+    /// so a request that sets either one returns [`Error::Unsupported`]
+    /// without being sent. A request with neither field is supported on Hive
+    /// 3.1.3.
     pub async fn get_table_statistics(
         &self,
         request: &TableStatsRequest,
@@ -130,14 +130,23 @@ impl Client {
             request: request.clone(),
             unknown_fields: Default::default(),
         };
-        match self
-            .execute::<_, GetTableStatisticsResult>(
+        let reply = if request.engine.is_some() || request.valid_write_id_list.is_some() {
+            self.execute_hive4_stats::<_, GetTableStatisticsResult>(
+                "engine- or snapshot-scoped table statistics read",
                 "get_table_statistics_req",
                 &args,
                 RpcSemantics::ReadOnly,
             )
             .await?
-        {
+        } else {
+            self.execute::<_, GetTableStatisticsResult>(
+                "get_table_statistics_req",
+                &args,
+                RpcSemantics::ReadOnly,
+            )
+            .await?
+        };
+        match reply {
             Reply::Success(result) => Ok(result),
             Reply::Declared(GetTableStatisticsError::NoSuchObject(exception)) => {
                 Err(server_error(exception))
@@ -151,11 +160,11 @@ impl Client {
     /// Reads partition-level column statistics through
     /// `get_partitions_statistics_req`.
     ///
-    /// The request is sent as-is. Hive 4 uses `engine` and
-    /// `valid_write_id_list` to select the engine rows and enforce snapshot
-    /// visibility. Hive 3.1.3 ignores fields 6 and 7 because its request
-    /// struct ends at `catName`; a snapshot-qualified read therefore has no
-    /// Hive 3 equivalent and is only meaningful against Hive 4.
+    /// Hive 4 uses `engine` and `valid_write_id_list` to select the engine
+    /// rows and enforce snapshot visibility. Hive 3.1.3 has no equivalent
+    /// fields, so a request that sets either one returns
+    /// [`Error::Unsupported`] without being sent. A request with neither field
+    /// is supported on Hive 3.1.3.
     pub async fn get_partitions_statistics(
         &self,
         request: &PartitionsStatsRequest,
@@ -164,14 +173,23 @@ impl Client {
             request: request.clone(),
             unknown_fields: Default::default(),
         };
-        match self
-            .execute::<_, GetPartitionsStatisticsResult>(
+        let reply = if request.engine.is_some() || request.valid_write_id_list.is_some() {
+            self.execute_hive4_stats::<_, GetPartitionsStatisticsResult>(
+                "engine- or snapshot-scoped partition statistics read",
                 "get_partitions_statistics_req",
                 &args,
                 RpcSemantics::ReadOnly,
             )
             .await?
-        {
+        } else {
+            self.execute::<_, GetPartitionsStatisticsResult>(
+                "get_partitions_statistics_req",
+                &args,
+                RpcSemantics::ReadOnly,
+            )
+            .await?
+        };
+        match reply {
             Reply::Success(result) => Ok(result),
             Reply::Declared(GetPartitionsStatisticsError::NoSuchObject(exception)) => {
                 Err(server_error(exception))
@@ -186,8 +204,13 @@ impl Client {
     /// `update_table_column_statistics` RPC.
     ///
     /// This method is available on Hive 2.3, 3.x, and 4.x. Its wire shape has
-    /// no engine or transactional write id, so on Hive 4 it writes the `hive`
-    /// engine and HMS rejects it for a transactional table. Use
+    /// no transactional write id. On Hive 4 the inner
+    /// [`ColumnStatistics::engine`](crate::model::ColumnStatistics::engine)
+    /// selects the stored row and defaults to `hive` when absent, so setting
+    /// `engine` explicitly can write a non-default engine. Hive 3 has no
+    /// engine dimension; an explicit engine returns [`Error::Unsupported`]
+    /// instead of being silently ignored. HMS rejects this RPC for a
+    /// transactional table. Use
     /// [`Client::update_table_column_statistics_req`] for a transactional
     /// update; this method never silently substitutes a different RPC.
     pub async fn update_table_column_statistics(&self, stats: &ColumnStatistics) -> Result<bool> {
@@ -195,14 +218,23 @@ impl Client {
             stats_obj: stats.clone(),
             unknown_fields: Default::default(),
         };
-        match self
-            .execute::<_, UpdateTableColumnStatisticsResult>(
+        let reply = if stats.engine.is_some() {
+            self.execute_hive4_stats::<_, UpdateTableColumnStatisticsResult>(
+                "engine-scoped legacy table statistics update",
                 "update_table_column_statistics",
                 &args,
                 RpcSemantics::Mutating,
             )
             .await?
-        {
+        } else {
+            self.execute::<_, UpdateTableColumnStatisticsResult>(
+                "update_table_column_statistics",
+                &args,
+                RpcSemantics::Mutating,
+            )
+            .await?
+        };
+        match reply {
             Reply::Success(result) => Ok(result),
             Reply::Declared(UpdateTableColumnStatisticsError::NoSuchObject(exception)) => {
                 Err(server_error(exception))
@@ -223,8 +255,13 @@ impl Client {
     /// `update_partition_column_statistics` RPC.
     ///
     /// This method is available on Hive 2.3, 3.x, and 4.x. Its wire shape has
-    /// no engine or transactional write id, so on Hive 4 it writes the `hive`
-    /// engine and HMS rejects it for a transactional table. Use
+    /// no transactional write id. On Hive 4 the inner
+    /// [`ColumnStatistics::engine`](crate::model::ColumnStatistics::engine)
+    /// selects the stored row and defaults to `hive` when absent, so setting
+    /// `engine` explicitly can write a non-default engine. Hive 3 has no
+    /// engine dimension; an explicit engine returns [`Error::Unsupported`]
+    /// instead of being silently ignored. HMS rejects this RPC for a
+    /// transactional table. Use
     /// [`Client::update_partition_column_statistics_req`] for a transactional
     /// update; this method never silently substitutes a different RPC.
     pub async fn update_partition_column_statistics(
@@ -235,14 +272,23 @@ impl Client {
             stats_obj: stats.clone(),
             unknown_fields: Default::default(),
         };
-        match self
-            .execute::<_, UpdatePartitionColumnStatisticsResult>(
+        let reply = if stats.engine.is_some() {
+            self.execute_hive4_stats::<_, UpdatePartitionColumnStatisticsResult>(
+                "engine-scoped legacy partition statistics update",
                 "update_partition_column_statistics",
                 &args,
                 RpcSemantics::Mutating,
             )
             .await?
-        {
+        } else {
+            self.execute::<_, UpdatePartitionColumnStatisticsResult>(
+                "update_partition_column_statistics",
+                &args,
+                RpcSemantics::Mutating,
+            )
+            .await?
+        };
+        match reply {
             Reply::Success(result) => Ok(result),
             Reply::Declared(UpdatePartitionColumnStatisticsError::NoSuchObject(exception)) => {
                 Err(server_error(exception))
@@ -266,6 +312,13 @@ impl Client {
     /// `needMerge`, and must set `writeId` and `validWriteIdList` together
     /// (with a positive write id) or leave both absent.
     ///
+    /// Hive selects the row by the inner
+    /// [`ColumnStatistics::engine`](crate::model::ColumnStatistics::engine).
+    /// An engine set on [`SetPartitionsStatsRequest`] is applied to inner
+    /// objects that omit one; an outer/inner mismatch is rejected before any
+    /// connection is attempted. This keeps an explicit engine selection from
+    /// silently overwriting the `hive` row.
+    ///
     /// The `update_table_column_statistics_req` RPC was added in Hive 4. On
     /// Hive 3 this method returns [`Error::Unsupported`] and never falls back
     /// to the legacy `update_table_column_statistics` RPC, which cannot carry
@@ -274,9 +327,9 @@ impl Client {
         &self,
         request: &SetPartitionsStatsRequest,
     ) -> Result<bool> {
-        validate_stats_update(request).map_err(Error::Config)?;
+        let request = normalize_stats_update_engine(request).map_err(Error::Config)?;
         let args = UpdateTableColumnStatisticsReqArgs {
-            req: request.clone(),
+            req: request,
             unknown_fields: Default::default(),
         };
         match self
@@ -319,6 +372,13 @@ impl Client {
     /// `needMerge`, and must set `writeId` and `validWriteIdList` together
     /// (with a positive write id) or leave both absent.
     ///
+    /// Hive selects the row by the inner
+    /// [`ColumnStatistics::engine`](crate::model::ColumnStatistics::engine).
+    /// An engine set on [`SetPartitionsStatsRequest`] is applied to inner
+    /// objects that omit one; an outer/inner mismatch is rejected before any
+    /// connection is attempted. This keeps an explicit engine selection from
+    /// silently overwriting the `hive` row.
+    ///
     /// The `update_partition_column_statistics_req` RPC was added in Hive 4.
     /// On Hive 3 this method returns [`Error::Unsupported`] and never falls
     /// back to the legacy `update_partition_column_statistics` RPC, which
@@ -327,9 +387,9 @@ impl Client {
         &self,
         request: &SetPartitionsStatsRequest,
     ) -> Result<bool> {
-        validate_stats_update(request).map_err(Error::Config)?;
+        let request = normalize_stats_update_engine(request).map_err(Error::Config)?;
         let args = UpdatePartitionColumnStatisticsReqArgs {
-            req: request.clone(),
+            req: request,
             unknown_fields: Default::default(),
         };
         match self
@@ -368,9 +428,12 @@ impl Client {
     /// Deletes table-level column statistics.
     ///
     /// `engine` selects a Hive 4 statistics row by engine name. `None` omits
-    /// the argument, which Hive 4 treats as "any engine" and Hive 3 treats the
-    /// same as its single statistics row. The 4th argument is the Hive 4
-    /// position; Hive 3.1.3 ignores the extra field.
+    /// the argument. On Hive 4 that means "no engine predicate"; it is only
+    /// unambiguous when the column has one engine row, because HMS rejects an
+    /// ambiguous multi-row delete. Hive 3 stores one row per column, so `None`
+    /// deletes that row. An explicit engine returns [`Error::Unsupported`] on
+    /// Hive 3 instead of being silently ignored. The 4th argument is the Hive
+    /// 4 position.
     ///
     /// Hive 4 rejects this RPC for a transactional table because a plain
     /// delete has no write id. That failure is returned as a server error; the
@@ -389,14 +452,23 @@ impl Client {
             engine: engine.map(str::to_owned),
             unknown_fields: Default::default(),
         };
-        match self
-            .execute::<_, DeleteTableColumnStatisticsResult>(
+        let reply = if args.engine.is_some() {
+            self.execute_hive4_stats::<_, DeleteTableColumnStatisticsResult>(
+                "engine-scoped table statistics delete",
                 "delete_table_column_statistics",
                 &args,
                 RpcSemantics::Mutating,
             )
             .await?
-        {
+        } else {
+            self.execute::<_, DeleteTableColumnStatisticsResult>(
+                "delete_table_column_statistics",
+                &args,
+                RpcSemantics::Mutating,
+            )
+            .await?
+        };
+        match reply {
             Reply::Success(result) => Ok(result),
             Reply::Declared(DeleteTableColumnStatisticsError::NoSuchObject(exception)) => {
                 Err(server_error(exception))
@@ -416,9 +488,12 @@ impl Client {
     /// Deletes partition-level column statistics.
     ///
     /// `engine` selects a Hive 4 statistics row by engine name. `None` omits
-    /// the argument, which Hive 4 treats as "any engine" and Hive 3 treats the
-    /// same as its single statistics row. The 5th argument is the Hive 4
-    /// position; Hive 3.1.3 ignores the extra field.
+    /// the argument. On Hive 4 that means "no engine predicate"; it is only
+    /// unambiguous when the partition has one engine row, because HMS rejects
+    /// an ambiguous multi-row delete. Hive 3 stores one row per partition, so
+    /// `None` deletes that row. An explicit engine returns
+    /// [`Error::Unsupported`] on Hive 3 instead of being silently ignored. The
+    /// 5th argument is the Hive 4 position.
     ///
     /// Hive 4 rejects this RPC for a transactional table because a plain
     /// delete has no write id. That failure is returned as a server error; the
@@ -439,14 +514,23 @@ impl Client {
             engine: engine.map(str::to_owned),
             unknown_fields: Default::default(),
         };
-        match self
-            .execute::<_, DeletePartitionColumnStatisticsResult>(
+        let reply = if args.engine.is_some() {
+            self.execute_hive4_stats::<_, DeletePartitionColumnStatisticsResult>(
+                "engine-scoped partition statistics delete",
                 "delete_partition_column_statistics",
                 &args,
                 RpcSemantics::Mutating,
             )
             .await?
-        {
+        } else {
+            self.execute::<_, DeletePartitionColumnStatisticsResult>(
+                "delete_partition_column_statistics",
+                &args,
+                RpcSemantics::Mutating,
+            )
+            .await?
+        };
+        match reply {
             Reply::Success(result) => Ok(result),
             Reply::Declared(DeletePartitionColumnStatisticsError::NoSuchObject(exception)) => {
                 Err(server_error(exception))
@@ -480,7 +564,9 @@ fn missing_column_statistics(error: Error) -> Error {
     error
 }
 
-fn validate_stats_update(request: &SetPartitionsStatsRequest) -> Result<(), ConfigError> {
+fn normalize_stats_update_engine(
+    request: &SetPartitionsStatsRequest,
+) -> Result<SetPartitionsStatsRequest, ConfigError> {
     if request.col_stats.len() != 1 {
         return Err(ConfigError::InvalidColumnStatisticsRequest {
             reason: "the Hive 4 update requests accept exactly one statistics object".to_owned(),
@@ -492,15 +578,37 @@ fn validate_stats_update(request: &SetPartitionsStatsRequest) -> Result<(), Conf
         });
     }
     match (&request.write_id, &request.valid_write_id_list) {
-        (None, None) => Ok(()),
-        (Some(write_id), Some(_)) if *write_id > 0 => Ok(()),
-        (Some(write_id), Some(_)) => Err(ConfigError::InvalidColumnStatisticsRequest {
-            reason: format!(
-                "write_id must be positive when valid_write_id_list is set, got {write_id}"
-            ),
-        }),
-        _ => Err(ConfigError::InvalidColumnStatisticsRequest {
-            reason: "write_id and valid_write_id_list must be set together".to_owned(),
-        }),
+        (None, None) => {}
+        (Some(write_id), Some(_)) if *write_id > 0 => {}
+        (Some(write_id), Some(_)) => {
+            return Err(ConfigError::InvalidColumnStatisticsRequest {
+                reason: format!(
+                    "write_id must be positive when valid_write_id_list is set, got {write_id}"
+                ),
+            });
+        }
+        _ => {
+            return Err(ConfigError::InvalidColumnStatisticsRequest {
+                reason: "write_id and valid_write_id_list must be set together".to_owned(),
+            });
+        }
     }
+
+    let mut request = request.clone();
+    if let Some(engine) = request.engine.clone() {
+        for stats in &mut request.col_stats {
+            match stats.engine.as_deref() {
+                None => stats.engine = Some(engine.clone()),
+                Some(inner) if inner == engine => {}
+                Some(inner) => {
+                    return Err(ConfigError::InvalidColumnStatisticsRequest {
+                        reason: format!(
+                            "the request engine {engine:?} conflicts with the inner                              ColumnStatistics.engine {inner:?}"
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    Ok(request)
 }

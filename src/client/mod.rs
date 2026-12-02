@@ -56,7 +56,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::error::{ConfigError, Error, TimeoutError, TimeoutStage, UncertainOutcome};
+use crate::error::{ConfigError, Error, TimeoutError, TimeoutStage, UncertainOutcome, Unsupported};
 use crate::sasl::SaslConfig;
 use crate::transport::{AuthMode, TransportConfig};
 use crate::wire::{MessageType, Reply, ThriftResult, ThriftValue, WireConfig, encode_message};
@@ -433,6 +433,46 @@ impl Client {
         Args: ThriftValue,
         Res: ThriftResult,
     {
+        self.execute_impl::<Args, Res>(method, args, semantics, None)
+            .await
+    }
+
+    /// Executes an RPC that carries a Hive 4 engine or snapshot precondition.
+    ///
+    /// The capability is checked on the connection that actually serves the
+    /// request. A Hive 3 endpoint would ignore the Hive 4-only fields, so the
+    /// request is rejected with `Error::Unsupported` instead of being sent.
+    pub(crate) async fn execute_hive4_stats<Args, Res>(
+        &self,
+        feature: &'static str,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+    ) -> Result<Reply<Res::Success, Res::Declared>, Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
+        self.execute_impl::<Args, Res>(
+            method,
+            args,
+            semantics,
+            Some(Hive4StatsRequirement { feature }),
+        )
+        .await
+    }
+
+    async fn execute_impl<Args, Res>(
+        &self,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+        hive4_stats: Option<Hive4StatsRequirement>,
+    ) -> Result<Reply<Res::Success, Res::Declared>, Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
         let overall_deadline = deadline_from(self.inner.now(), self.inner.request_timeout);
         let mut last_error = None;
 
@@ -442,7 +482,7 @@ impl Client {
             }
 
             match self
-                .attempt::<Args, Res>(endpoint, overall_deadline, method, args)
+                .attempt::<Args, Res>(endpoint, overall_deadline, method, args, hive4_stats)
                 .await
             {
                 Ok(reply) => return Ok(reply),
@@ -479,6 +519,7 @@ impl Client {
         overall_deadline: Option<Instant>,
         method: &str,
         args: &Args,
+        hive4_stats: Option<Hive4StatsRequirement>,
     ) -> Result<Reply<Res::Success, Res::Declared>, AttemptFailure>
     where
         Args: ThriftValue,
@@ -492,6 +533,41 @@ impl Client {
             .acquire(endpoint, setup_deadline)
             .await
             .map_err(AttemptFailure::before_send)?;
+
+        let attempt_deadline = earlier_deadline(
+            overall_deadline,
+            deadline_from(self.inner.now(), self.inner.attempt_timeout),
+        );
+
+        if let Some(requirement) = hive4_stats {
+            connection = match self
+                .probe_hive4_stats_support(connection, attempt_deadline, requirement)
+                .await
+            {
+                Ok(connection) => connection,
+                Err(failure) => {
+                    let Hive4StatsProbeFailure {
+                        failure,
+                        connection,
+                    } = *failure;
+                    if let Some(connection) = connection {
+                        self.inner.pool.put(connection);
+                    }
+                    return Err(failure);
+                }
+            };
+        }
+
+        // The capability probe consumes part of the attempt deadline. Do not
+        // start the business request if it is already gone.
+        if deadline_expired(attempt_deadline, self.inner.now()) {
+            return Err(AttemptFailure::before_send(Error::Timeout(
+                TimeoutError::new(
+                    TimeoutStage::Write,
+                    format!("the deadline expired before sending the request to {endpoint}"),
+                ),
+            )));
+        }
 
         let seqid = connection.next_seqid();
         let payload = match encode_message(
@@ -507,14 +583,9 @@ impl Client {
             }
         };
 
-        let attempt_deadline = earlier_deadline(
-            overall_deadline,
-            deadline_from(self.inner.now(), self.inner.attempt_timeout),
-        );
-
-        // Setup and encoding may have consumed the whole deadline. Do not
-        // begin business IO in that case: report an ordinary timeout rather
-        // than an uncertain write.
+        // Encoding may have consumed the whole deadline. Do not begin business
+        // IO in that case: report an ordinary timeout rather than an uncertain
+        // write.
         if deadline_expired(attempt_deadline, self.inner.now()) {
             return Err(AttemptFailure::before_send(Error::Timeout(
                 TimeoutError::new(
@@ -583,6 +654,101 @@ impl Client {
         }
     }
 
+    async fn probe_hive4_stats_support(
+        &self,
+        mut connection: Connection,
+        attempt_deadline: Option<Instant>,
+        requirement: Hive4StatsRequirement,
+    ) -> Result<Connection, Box<Hive4StatsProbeFailure>> {
+        match connection.hive4_stats_support() {
+            Some(true) => return Ok(connection),
+            Some(false) => {
+                return Err(Box::new(Hive4StatsProbeFailure {
+                    failure: AttemptFailure::before_send(unsupported_hive4_stats_cached(
+                        requirement.feature,
+                    )),
+                    connection: Some(connection),
+                }));
+            }
+            None => {}
+        }
+
+        let args = crate::client::rpc::GetDatabaseProbeArgs {
+            req: crate::client::rpc::GetDatabaseProbeRequest {
+                name: "__hive_metastore_rs_hive4_stats_probe__".to_owned(),
+                unknown_fields: Default::default(),
+            },
+            unknown_fields: Default::default(),
+        };
+        let seqid = match within_deadline(
+            attempt_deadline,
+            connection.send_request(self.inner.wire_config, "get_database_req", &args),
+        )
+        .await
+        {
+            Err(()) => {
+                return Err(Box::new(Hive4StatsProbeFailure {
+                    failure: AttemptFailure::before_send(Error::Timeout(TimeoutError::new(
+                        TimeoutStage::Write,
+                        "sending the Hive 4 statistics capability probe",
+                    ))),
+                    connection: None,
+                }));
+            }
+            Ok(Err(error)) => {
+                return Err(Box::new(Hive4StatsProbeFailure {
+                    failure: AttemptFailure::before_send(error.error),
+                    connection: None,
+                }));
+            }
+            Ok(Ok(seqid)) => seqid,
+        };
+
+        match within_deadline(
+            attempt_deadline,
+            connection.receive::<crate::client::rpc::GetDatabaseProbeResult>(
+                self.inner.wire_config,
+                "get_database_req",
+                seqid,
+            ),
+        )
+        .await
+        {
+            Err(()) => Err(Box::new(Hive4StatsProbeFailure {
+                failure: AttemptFailure::before_send(Error::Timeout(TimeoutError::new(
+                    TimeoutStage::ReadReply,
+                    "waiting for the Hive 4 statistics capability probe",
+                ))),
+                connection: None,
+            })),
+            Ok(Err(receive)) => {
+                if receive.definitive {
+                    connection.set_hive4_stats_support(false);
+                    connection.complete_reply();
+                    Err(Box::new(Hive4StatsProbeFailure {
+                        failure: AttemptFailure::before_send(unsupported_hive4_stats(
+                            requirement.feature,
+                            &receive.error,
+                        )),
+                        connection: Some(connection),
+                    }))
+                } else {
+                    // The connection may be desynchronized after a transport
+                    // or protocol failure; do not reuse it.
+                    Err(Box::new(Hive4StatsProbeFailure {
+                        failure: AttemptFailure::before_send(receive.error),
+                        connection: None,
+                    }))
+                }
+            }
+            Ok(Ok(_reply)) => {
+                connection.set_hive4_stats_support(true);
+                connection.complete_reply();
+                Ok(connection)
+            }
+        }
+    }
+
     async fn acquire(
         &self,
         endpoint: &Endpoint,
@@ -634,6 +800,35 @@ impl AttemptFailure {
             definitive: false,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct Hive4StatsRequirement {
+    feature: &'static str,
+}
+
+struct Hive4StatsProbeFailure {
+    failure: AttemptFailure,
+    connection: Option<Connection>,
+}
+
+fn unsupported_hive4_stats(feature: &str, error: &Error) -> Error {
+    Error::Unsupported(Unsupported::new(
+        feature,
+        format!(
+            "the connected Hive Metastore does not implement the Hive 4 statistics features \
+             needed for this request; refusing to silently drop the engine or snapshot \
+             precondition (server: {error})"
+        ),
+    ))
+}
+
+fn unsupported_hive4_stats_cached(feature: &str) -> Error {
+    Error::Unsupported(Unsupported::new(
+        feature,
+        "the connected Hive Metastore previously rejected the Hive 4 statistics capability \
+         probe; refusing to silently drop the engine or snapshot precondition",
+    ))
 }
 
 fn validate_timeout(field: &'static str, value: Duration) -> Result<(), Error> {

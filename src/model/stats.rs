@@ -13,8 +13,12 @@
 //!   have their own read, update, and delete RPCs.
 //!
 //! The two are not interchangeable. Updating column statistics does not
-//! change the basic-statistics parameters, and changing a basic-statistics
-//! parameter does not create a [`ColumnStatistics`] record.
+//! replace the basic-statistics parameters, and changing a basic-statistics
+//! parameter does not create a [`ColumnStatistics`] record. Hive does update
+//! the bookkeeping parameter `COLUMN_STATS_ACCURATE` on the table or
+//! partition when column statistics change; that parameter describes whether
+//! the stored statistics are usable, so callers should not treat it as their
+//! own basic-statistics value.
 //!
 //! # Hive 3.x and 4.x wire differences
 //!
@@ -46,10 +50,15 @@
 //! | RPC family | Hive 2.3 / 3.x | Hive 4.x |
 //! | --- | --- | --- |
 //! | Legacy single-column reads | Supported. | Supported, but always reads the `hive` engine. |
-//! | `get_table_statistics_req` / `get_partitions_statistics_req` | Supported; Hive 4-only request fields are ignored. | Supported, including `engine` and `validWriteIdList`. |
-//! | Legacy updates | Supported for non-transactional tables. | Supported for non-transactional tables and writes the `hive` engine; HMS rejects transactional tables. |
-//! | `update_*_column_statistics_req` | Not implemented, so the client returns [`Error::Unsupported`](crate::Error::Unsupported); it never falls back to a legacy update that would drop the precondition. | Supported with `writeId`, `validWriteIdList`, and `engine`. |
-//! | Deletes | Supported; the `engine` argument is ignored because Hive 3 stores one row per column. | Supported; the `engine` argument selects a row. Transactional tables are rejected by HMS because the RPC has no write id. |
+//! | `get_table_statistics_req` / `get_partitions_statistics_req` | Supported without `engine` or `validWriteIdList`; a scoped request returns [`Error::Unsupported`](crate::Error::Unsupported) instead of being sent. | Supported, including `engine` and `validWriteIdList`. |
+//! | Legacy updates | Supported for non-transactional tables without an engine; an explicit engine returns [`Error::Unsupported`](crate::Error::Unsupported). | The inner [`ColumnStatistics::engine`] selects the row, defaulting to Hive's `hive` engine when absent; HMS rejects transactional tables. |
+//! | `update_*_column_statistics_req` | Not implemented, so the client returns [`Error::Unsupported`](crate::Error::Unsupported); it never falls back to a legacy update that would drop the precondition. | Supported with `writeId`, `validWriteIdList`, and an engine selected by the inner statistics object or the request builder. |
+//! | Deletes | Supported without an engine; an explicit engine returns [`Error::Unsupported`](crate::Error::Unsupported). | The `engine` argument selects a row. `None` omits the predicate, which is only unambiguous when the column has one engine row; multiple rows make Hive reject the delete. Transactional tables are rejected by HMS because the RPC has no write id. |
+//!
+//! The Hive 4 `writeId`/`validWriteIdList` fields are modelled and validated,
+//! but the real-server behavior suite covers them only on non-transactional
+//! tables. It does not claim ACID snapshot visibility or transactional stats
+//! mutation coverage.
 
 use crate::model::{Binary, Map};
 use crate::wire::{thrift_struct, thrift_union};
@@ -577,7 +586,9 @@ thrift_struct! {
     /// `struct TableStatsRequest` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 defines fields 1 through 4. Fields 5 through 7 are Hive 4
-    /// additions; Hive 3 ignores them when they are present.
+    /// additions. The client rejects a Hive 3 request that sets `engine` or
+    /// `valid_write_id_list` instead of sending fields the server would
+    /// ignore.
     #[non_exhaustive]
     #[derive(Default)]
     pub struct TableStatsRequest {
@@ -658,7 +669,9 @@ thrift_struct! {
     /// `struct PartitionsStatsRequest` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 defines fields 1 through 5. Fields 6 and 7 are Hive 4
-    /// additions; Hive 3 ignores them when they are present.
+    /// additions. The client rejects a Hive 3 request that sets `engine` or
+    /// `valid_write_id_list` instead of sending fields the server would
+    /// ignore.
     #[non_exhaustive]
     #[derive(Default)]
     pub struct PartitionsStatsRequest {
@@ -790,6 +803,11 @@ impl SetPartitionsStatsRequest {
     }
 
     /// Sets the Hive 4 engine name whose statistics should be written.
+    ///
+    /// Hive's update handler stores the engine from each inner
+    /// [`ColumnStatistics::engine`]. The update methods apply this request
+    /// value to inner objects that omit an engine, and reject a request whose
+    /// outer and inner engines disagree.
     pub fn engine(mut self, value: impl Into<String>) -> Self {
         self.engine = Some(value.into());
         self

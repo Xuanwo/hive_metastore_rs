@@ -1,0 +1,677 @@
+//! Client execution core: endpoints, pooling, failover and retry safety.
+//!
+//! A [`Client`] is a long-lived handle. It owns:
+//!
+//! - an ordered set of HMS endpoints for failover,
+//! - one connector that establishes the same authentication policy for every
+//!   endpoint,
+//! - an idle-connection pool keyed by endpoint and authentication identity,
+//! - the deadlines and RPC retry policy described below.
+//!
+//! # Request lifecycle
+//!
+//! One request exclusively owns one connection. The connection is marked dirty
+//! before the first possible write and is returned to the pool only after the
+//! complete matching reply has been consumed. Dropping the request future,
+//! timing out, or observing any I/O or protocol failure discards the
+//! connection instead of returning a possibly desynchronized stream to the
+//! pool.
+//!
+//! # Retry safety
+//!
+//! Retryability is decided from RPC semantics, the stage at which the failure
+//! happened and the remaining request deadline:
+//!
+//! - Connection setup failures happen before a business request is written and
+//!   may fail over even for mutating RPCs.
+//! - A read-only RPC may fail over after any failure before a complete reply.
+//! - A mutating RPC never retries once request bytes may have reached the
+//!   server. Such a failure is returned as [`Error::UncertainOutcome`].
+//!
+//! # Deadlines
+//!
+//! `connect_timeout` bounds TCP/TLS/authentication setup for one attempt.
+//! `attempt_timeout` bounds one attempt's write and reply. `request_timeout`
+//! bounds the whole logical call across failover attempts. A failed read-only
+//! attempt may use another endpoint only while the overall deadline remains.
+
+// The typed HMS RPC methods (#42) are the first non-test callers of this
+// execution core. Until they land, the core is exercised by the client tests.
+#![cfg_attr(not(test), allow(dead_code))]
+
+mod connection;
+mod connector;
+mod endpoint;
+mod pool;
+mod set_ugi;
+
+#[cfg(test)]
+mod tests;
+
+pub use endpoint::Endpoint;
+
+use std::fmt;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::error::{ConfigError, Error, TimeoutError, TimeoutStage, UncertainOutcome};
+use crate::sasl::SaslConfig;
+use crate::transport::{AuthMode, TransportConfig};
+use crate::wire::{MessageType, Reply, ThriftResult, ThriftValue, WireConfig, encode_message};
+
+use connection::{Connection, map_encode_error};
+use connector::{Connector, NoAuthConnector, SaslConnector};
+use pool::{ConnectionIdentity, Pool, PoolKey};
+
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_MAX_IDLE_PER_ENDPOINT: usize = 8;
+
+/// The clock used for request deadlines.
+trait Clock: Send + Sync {
+    fn now(&self) -> Instant;
+}
+
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+#[cfg(test)]
+struct TestClock {
+    now: std::sync::Mutex<Instant>,
+}
+
+#[cfg(test)]
+impl TestClock {
+    fn new() -> Self {
+        Self {
+            now: std::sync::Mutex::new(Instant::now()),
+        }
+    }
+
+    fn advance(&self, duration: Duration) {
+        let mut now = self.now.lock().unwrap_or_else(|err| err.into_inner());
+        *now += duration;
+    }
+}
+
+#[cfg(test)]
+impl Clock for TestClock {
+    fn now(&self) -> Instant {
+        *self.now.lock().unwrap_or_else(|err| err.into_inner())
+    }
+}
+
+/// The user and group identity for non-secure `set_ugi` initialization.
+///
+/// Hive receives this identity once per new connection, before the connection
+/// is pooled. Groups are stored sorted and deduplicated, so the pool key does
+/// not depend on the order in which callers supplied them.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct Ugi {
+    user: String,
+    groups: Vec<String>,
+}
+
+impl Ugi {
+    /// Creates a user/group identity.
+    pub fn new(
+        user: impl Into<String>,
+        groups: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        let mut groups: Vec<String> = groups.into_iter().map(Into::into).collect();
+        groups.sort();
+        groups.dedup();
+        Self {
+            user: user.into(),
+            groups,
+        }
+    }
+
+    /// Returns the user name sent to `set_ugi`.
+    pub fn user(&self) -> &str {
+        &self.user
+    }
+
+    /// Returns the sorted, deduplicated group names sent to `set_ugi`.
+    pub fn groups(&self) -> &[String] {
+        &self.groups
+    }
+}
+
+/// Whether an RPC may be retried after request bytes may have reached a peer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RpcSemantics {
+    /// The RPC only reads server state, so a retry cannot change that state.
+    ReadOnly,
+    /// The RPC may mutate server state, including lock operations.
+    Mutating,
+}
+
+/// Builds a [`Client`].
+#[derive(Clone)]
+pub struct ClientBuilder {
+    uris: Vec<String>,
+    transport: TransportConfig,
+    connect_timeout: Duration,
+    attempt_timeout: Duration,
+    request_timeout: Duration,
+    max_idle_per_endpoint: usize,
+    ugi: Option<Ugi>,
+    sasl: Option<SaslConfig>,
+    connector: Option<Arc<dyn Connector>>,
+    clock: Option<Arc<dyn Clock>>,
+    wire_config: WireConfig,
+}
+
+impl Default for ClientBuilder {
+    fn default() -> Self {
+        Self {
+            uris: Vec::new(),
+            transport: TransportConfig::default(),
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            attempt_timeout: DEFAULT_ATTEMPT_TIMEOUT,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            max_idle_per_endpoint: DEFAULT_MAX_IDLE_PER_ENDPOINT,
+            ugi: None,
+            sasl: None,
+            connector: None,
+            clock: None,
+            wire_config: WireConfig::default(),
+        }
+    }
+}
+
+impl fmt::Debug for ClientBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientBuilder")
+            .field("uris", &self.uris)
+            .field("transport", &self.transport)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("attempt_timeout", &self.attempt_timeout)
+            .field("request_timeout", &self.request_timeout)
+            .field("max_idle_per_endpoint", &self.max_idle_per_endpoint)
+            .field("ugi", &self.ugi)
+            .field("sasl", &self.sasl)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ClientBuilder {
+    /// Creates a builder with no endpoints.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Appends one URI or comma-separated URI list.
+    ///
+    /// Endpoints are tried in the order they were added. Duplicate endpoints
+    /// are removed at build time.
+    pub fn uri(mut self, uri: impl Into<String>) -> Self {
+        self.uris.push(uri.into());
+        self
+    }
+
+    /// Appends a comma-separated URI list.
+    pub fn uris(mut self, uris: impl Into<String>) -> Self {
+        self.uris.push(uris.into());
+        self
+    }
+
+    /// Sets the transport framing and optional TLS configuration.
+    pub fn transport(mut self, transport: TransportConfig) -> Self {
+        self.transport = transport;
+        self
+    }
+
+    /// Sets the deadline for TCP, TLS and authentication setup of one attempt.
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
+        self
+    }
+
+    /// Sets the deadline for one attempt's request write and reply read.
+    pub fn attempt_timeout(mut self, timeout: Duration) -> Self {
+        self.attempt_timeout = timeout;
+        self
+    }
+
+    /// Sets the overall deadline for one logical RPC including failover.
+    pub fn request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout;
+        self
+    }
+
+    /// Sets how many clean connections may stay idle per endpoint and identity.
+    ///
+    /// Zero disables idle pooling; every request then opens a fresh connection.
+    pub fn max_idle_connections_per_endpoint(mut self, max_idle: usize) -> Self {
+        self.max_idle_per_endpoint = max_idle;
+        self
+    }
+
+    /// Initializes each new non-secure connection with `set_ugi`.
+    ///
+    /// This is rejected when the configured connector authenticates with SASL:
+    /// the authenticated identity must not be mixed with a non-secure
+    /// user/group identity.
+    pub fn ugi(
+        mut self,
+        user: impl Into<String>,
+        groups: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.ugi = Some(Ugi::new(user, groups));
+        self
+    }
+
+    /// Authenticates every connection with SASL.
+    ///
+    /// The transport configuration must select [`crate::transport::AuthMode::Sasl`];
+    /// `build` rejects a mismatch instead of opening an unauthenticated
+    /// connection. Each connection gets a fresh session from the configured
+    /// mechanism factory, and `set_ugi` is rejected because an authenticated
+    /// identity must not be mixed with a non-secure user/group identity.
+    pub fn sasl(mut self, sasl: SaslConfig) -> Self {
+        self.sasl = Some(sasl);
+        self
+    }
+
+    /// Replaces the connection connector.
+    ///
+    /// This is the integration seam for tests and custom transports. It is not
+    /// part of the stable public surface yet.
+    #[allow(dead_code)]
+    pub(crate) fn connector(mut self, connector: Arc<dyn Connector>) -> Self {
+        self.connector = Some(connector);
+        self
+    }
+
+    /// Replaces the per-message wire resource budgets.
+    #[allow(dead_code)]
+    pub(crate) fn wire_config(mut self, wire_config: WireConfig) -> Self {
+        self.wire_config = wire_config;
+        self
+    }
+
+    /// Replaces the deadline clock. Test-only.
+    #[cfg(test)]
+    fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    /// Validates the configuration and creates the client.
+    pub fn build(self) -> Result<Client, Error> {
+        let Self {
+            uris,
+            transport,
+            connect_timeout,
+            attempt_timeout,
+            request_timeout,
+            max_idle_per_endpoint,
+            ugi,
+            sasl,
+            connector,
+            clock,
+            wire_config,
+        } = self;
+
+        let endpoints = Endpoint::parse_list(&uris.join(","))?;
+        validate_timeout("connect_timeout", connect_timeout)?;
+        validate_timeout("attempt_timeout", attempt_timeout)?;
+        validate_timeout("request_timeout", request_timeout)?;
+
+        if let Some(ugi) = &ugi {
+            if ugi.user.is_empty() {
+                return Err(Error::Config(ConfigError::InvalidUgi {
+                    reason: "the user name is empty".to_owned(),
+                }));
+            }
+        }
+
+        let connector = match (connector, sasl) {
+            // The internal connector takes precedence; it is not reachable
+            // through the public builder together with `sasl`.
+            (Some(connector), _) => connector,
+            (None, Some(sasl)) => {
+                if transport.auth() != AuthMode::Sasl {
+                    return Err(Error::Config(ConfigError::SaslAuthModeRequired));
+                }
+                Arc::new(SaslConnector::new(transport.clone(), sasl))
+            }
+            (None, None) => Arc::new(NoAuthConnector::new(transport.clone())),
+        };
+        if ugi.is_some() && connector.auth_mode() != AuthMode::NoAuth {
+            return Err(Error::Config(ConfigError::UgiWithSasl));
+        }
+
+        let identity = ConnectionIdentity::new(connector.identity(), ugi.clone());
+        let clock = clock.unwrap_or_else(|| Arc::new(SystemClock));
+        Ok(Client {
+            inner: Arc::new(ClientInner {
+                endpoints: endpoints.into(),
+                connector,
+                identity,
+                ugi,
+                pool: Pool::new(max_idle_per_endpoint),
+                clock,
+                connect_timeout,
+                attempt_timeout,
+                request_timeout,
+                wire_config,
+            }),
+        })
+    }
+}
+
+/// A long-lived HMS client handle.
+///
+/// Cloning a client shares the same endpoints, connector and connection pool.
+#[derive(Clone)]
+pub struct Client {
+    inner: Arc<ClientInner>,
+}
+
+struct ClientInner {
+    endpoints: Arc<[Endpoint]>,
+    connector: Arc<dyn Connector>,
+    identity: ConnectionIdentity,
+    ugi: Option<Ugi>,
+    pool: Pool,
+    clock: Arc<dyn Clock>,
+    connect_timeout: Duration,
+    attempt_timeout: Duration,
+    request_timeout: Duration,
+    wire_config: WireConfig,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("endpoints", &self.inner.endpoints)
+            .field("identity", &self.inner.identity)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ClientInner {
+    fn now(&self) -> Instant {
+        self.clock.now()
+    }
+}
+
+impl Client {
+    /// Returns a client builder.
+    pub fn builder() -> ClientBuilder {
+        ClientBuilder::new()
+    }
+
+    /// Returns the configured endpoints in failover order.
+    pub fn endpoints(&self) -> &[Endpoint] {
+        &self.inner.endpoints
+    }
+
+    /// Executes one RPC with the configured retry policy.
+    ///
+    /// This is the execution core used by the typed HMS methods. `semantics`
+    /// decides whether a failure after request bytes may have been written can
+    /// be retried.
+    pub(crate) async fn execute<Args, Res>(
+        &self,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+    ) -> Result<Reply<Res::Success, Res::Declared>, Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
+        let overall_deadline = deadline_from(self.inner.now(), self.inner.request_timeout);
+        let mut last_error = None;
+
+        for endpoint in self.inner.endpoints.iter() {
+            if deadline_expired(overall_deadline, self.inner.now()) {
+                break;
+            }
+
+            match self
+                .attempt::<Args, Res>(endpoint, overall_deadline, method, args)
+                .await
+            {
+                Ok(reply) => return Ok(reply),
+                Err(failure) => {
+                    // A complete, identity-matched UNKNOWN_METHOD reply is a
+                    // definitive protocol result, not an uncertain transport
+                    // failure. Preserve it for capability detection.
+                    if failure.definitive {
+                        return Err(failure.error);
+                    }
+                    if semantics == RpcSemantics::Mutating && failure.may_have_sent {
+                        return Err(Error::UncertainOutcome(UncertainOutcome::new(
+                            method,
+                            failure.error,
+                        )));
+                    }
+                    last_error = Some(failure.error);
+                }
+            }
+        }
+
+        match last_error {
+            Some(error) => Err(error),
+            None => Err(Error::Timeout(TimeoutError::new(
+                TimeoutStage::Connect,
+                "the request deadline expired before any connection attempt",
+            ))),
+        }
+    }
+
+    async fn attempt<Args, Res>(
+        &self,
+        endpoint: &Endpoint,
+        overall_deadline: Option<Instant>,
+        method: &str,
+        args: &Args,
+    ) -> Result<Reply<Res::Success, Res::Declared>, AttemptFailure>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
+        let setup_deadline = earlier_deadline(
+            overall_deadline,
+            deadline_from(self.inner.now(), self.inner.connect_timeout),
+        );
+        let mut connection = self
+            .acquire(endpoint, setup_deadline)
+            .await
+            .map_err(AttemptFailure::before_send)?;
+
+        let seqid = connection.next_seqid();
+        let payload = match encode_message(
+            self.inner.wire_config,
+            method,
+            MessageType::Call,
+            seqid,
+            args,
+        ) {
+            Ok(payload) => payload,
+            Err(error) => {
+                return Err(AttemptFailure::before_send(map_encode_error(error)));
+            }
+        };
+
+        let attempt_deadline = earlier_deadline(
+            overall_deadline,
+            deadline_from(self.inner.now(), self.inner.attempt_timeout),
+        );
+
+        // Setup and encoding may have consumed the whole deadline. Do not
+        // begin business IO in that case: report an ordinary timeout rather
+        // than an uncertain write.
+        if deadline_expired(attempt_deadline, self.inner.now()) {
+            return Err(AttemptFailure::before_send(Error::Timeout(
+                TimeoutError::new(
+                    TimeoutStage::Write,
+                    format!("the deadline expired before sending the request to {endpoint}"),
+                ),
+            )));
+        }
+
+        connection.begin_request();
+        match within_deadline(attempt_deadline, connection.send(&payload)).await {
+            Err(()) => {
+                return Err(AttemptFailure {
+                    error: Error::Timeout(TimeoutError::new(
+                        TimeoutStage::Write,
+                        format!("sending the request to {endpoint}"),
+                    )),
+                    // A send timeout may have written a prefix or the whole
+                    // request. Never retry a mutating RPC from this state.
+                    may_have_sent: true,
+                    definitive: false,
+                });
+            }
+            Ok(Err(error)) => {
+                return Err(AttemptFailure {
+                    error: error.error,
+                    may_have_sent: error.may_have_sent,
+                    definitive: false,
+                });
+            }
+            Ok(Ok(())) => {}
+        }
+
+        match within_deadline(
+            attempt_deadline,
+            connection.receive::<Res>(self.inner.wire_config, method, seqid),
+        )
+        .await
+        {
+            Err(()) => Err(AttemptFailure {
+                error: Error::Timeout(TimeoutError::new(
+                    TimeoutStage::ReadReply,
+                    format!("waiting for the reply from {endpoint}"),
+                )),
+                may_have_sent: true,
+                definitive: false,
+            }),
+            Ok(Err(receive)) => {
+                if receive.definitive {
+                    // The complete reply was consumed and explicitly rejected
+                    // the method; the connection is still reusable.
+                    connection.complete_reply();
+                    self.inner.pool.put(connection);
+                }
+                Err(AttemptFailure {
+                    error: receive.error,
+                    may_have_sent: true,
+                    definitive: receive.definitive,
+                })
+            }
+            Ok(Ok(reply)) => {
+                connection.complete_reply();
+                self.inner.pool.put(connection);
+                Ok(reply)
+            }
+        }
+    }
+
+    async fn acquire(
+        &self,
+        endpoint: &Endpoint,
+        setup_deadline: Option<Instant>,
+    ) -> Result<Connection, Error> {
+        let key = PoolKey::new(endpoint.clone(), self.inner.identity.clone());
+        if let Some(connection) = self.inner.pool.take(&key) {
+            return Ok(connection);
+        }
+
+        let kind =
+            match within_deadline(setup_deadline, self.inner.connector.connect(endpoint)).await {
+                Err(()) => {
+                    return Err(Error::Timeout(TimeoutError::new(
+                        TimeoutStage::Connect,
+                        format!("connecting to {endpoint}"),
+                    )));
+                }
+                Ok(Err(error)) => return Err(error),
+                Ok(Ok(kind)) => kind,
+            };
+
+        let mut connection = Connection::new(key, kind);
+        if let Some(ugi) = &self.inner.ugi {
+            set_ugi::initialize(
+                &mut connection,
+                &ugi.user,
+                &ugi.groups,
+                self.inner.wire_config,
+                setup_deadline,
+            )
+            .await?;
+        }
+        Ok(connection)
+    }
+}
+
+struct AttemptFailure {
+    error: Error,
+    may_have_sent: bool,
+    definitive: bool,
+}
+
+impl AttemptFailure {
+    fn before_send(error: Error) -> Self {
+        Self {
+            error,
+            may_have_sent: false,
+            definitive: false,
+        }
+    }
+}
+
+fn validate_timeout(field: &'static str, value: Duration) -> Result<(), Error> {
+    if value.is_zero() {
+        return Err(Error::Config(ConfigError::ZeroTimeout { field }));
+    }
+    if Instant::now().checked_add(value).is_none() {
+        return Err(Error::Config(ConfigError::TimeoutTooLarge { field }));
+    }
+    Ok(())
+}
+
+fn deadline_from(now: Instant, timeout: Duration) -> Option<Instant> {
+    now.checked_add(timeout)
+}
+
+fn deadline_expired(deadline: Option<Instant>, now: Instant) -> bool {
+    deadline.is_some_and(|deadline| now >= deadline)
+}
+
+fn earlier_deadline(first: Option<Instant>, second: Option<Instant>) -> Option<Instant> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.min(second)),
+        (Some(deadline), None) | (None, Some(deadline)) => Some(deadline),
+        (None, None) => None,
+    }
+}
+
+pub(crate) async fn within_deadline<F>(
+    deadline: Option<Instant>,
+    future: F,
+) -> Result<F::Output, ()>
+where
+    F: Future,
+{
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline.into(), future)
+            .await
+            .map_err(|_| ()),
+        None => Ok(future.await),
+    }
+}

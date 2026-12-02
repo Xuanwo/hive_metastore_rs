@@ -202,6 +202,7 @@ async fn tls_handshake_uses_connect_host_as_sni() {
     let mut transport = Transport::connect(&client, "localhost", addr.port())
         .await
         .unwrap();
+    assert!(transport.is_tls());
     echo_through(&mut transport, b"ping").await.unwrap();
     transport.shutdown().await.unwrap();
 

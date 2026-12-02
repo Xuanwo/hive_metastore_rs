@@ -44,6 +44,8 @@ pub struct Config {
     pub declared_capabilities: Vec<String>,
     pub capabilities: Vec<String>,
     pub require: bool,
+    /// The requested runner scope: `full`, `core`, or `default_catalog`.
+    pub scope: String,
     /// The configured non-`hive` default catalog, when the fixture sets one.
     pub default_catalog: Option<String>,
     java_container: Option<String>,
@@ -58,6 +60,7 @@ impl Config {
     /// required. An endpoint without a Hive version is always an error.
     pub fn from_env() -> Option<Self> {
         let require = env_bool("HMS_TEST_REQUIRE");
+        let scope = env::var("HMS_TEST_SCOPE").unwrap_or_else(|_| "full".to_owned());
         let Some(uri) = env::var("HMS_TEST_URI")
             .ok()
             .filter(|value| !value.is_empty())
@@ -146,6 +149,7 @@ impl Config {
             declared_capabilities,
             capabilities,
             require,
+            scope,
             default_catalog,
             java_container,
             java_uri,

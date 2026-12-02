@@ -70,13 +70,17 @@ async fn default_catalog_workflow() {
         return;
     };
     let Some(default_catalog) = config.default_catalog.clone() else {
-        if config.require {
+        if config.require && config.scope == "default_catalog" {
             panic!(
                 "HMS_TEST_REQUIRE is set but HMS_TEST_DEFAULT_CATALOG is missing; \
                  the default_catalog job cannot silently skip"
             );
         }
-        eprintln!("skipping non-hive default catalog test: HMS_TEST_DEFAULT_CATALOG is not set");
+        eprintln!(
+            "skipping non-hive default catalog test: HMS_TEST_DEFAULT_CATALOG is not set \
+             (scope {})",
+            config.scope
+        );
         return;
     };
     assert!(

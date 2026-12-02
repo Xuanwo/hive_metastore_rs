@@ -322,6 +322,16 @@ test_published_mismatch() {
     set -e
     [ "$rc" -eq 1 ] || fail "checksum mismatch returned $rc, expected 1"
 
+    for body in "$index_invalid" "$index_incomplete"; do
+        rc=0
+        set +e
+        ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$body" \
+            verify_published "$name" "$version" "$tag_sha" ) >/dev/null
+        rc=$?
+        set -e
+        [ "$rc" -eq 1 ] || fail "verify-published unreadable index $body returned $rc, expected 1"
+    done
+
     bad_archive="$work/bad-vcs.crate"
     make_archive "$bad_archive" "fedcba9876543210fedcba9876543210fedcba98" false
     bad_sha="$(sha256sum "$bad_archive" | awk '{print $1}')"

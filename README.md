@@ -5,61 +5,25 @@
 [Latest Version]: https://img.shields.io/crates/v/hive_metastore.svg
 [crates.io]: https://crates.io/crates/hive_metastore
 
-`hive_metastore` is the hive metastore client for Rust.
+`hive_metastore` is a pure-Rust, Tokio-native client for the Apache Hive Metastore (HMS).
 
-## Quick Start
+## Status
 
-Add the client, its `volo-thrift` runtime types, and a Tokio runtime:
+The repository is being rewritten for `0.4`: the client will speak the HMS Thrift protocol directly instead of relying on an external Thrift framework, so the default build stays pure Rust with no C or system Kerberos dependencies.
 
-```toml
-[dependencies]
-hive_metastore = "0.3.0"
-volo-thrift = "0.11.2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-```
+`main` currently contains the bootstrap workspace and does not expose a client API yet. The latest published release is `0.3.0`; its API, examples, and documentation remain available:
 
-The `get_table_req` call looks up an existing table by database and table name.
-The successful response contains the metastore `Table` record:
+- [crates.io](https://crates.io/crates/hive_metastore/0.3.0)
+- [docs.rs](https://docs.rs/hive_metastore/0.3.0)
+- [`release/0.3` branch](https://github.com/Xuanwo/hive_metastore_rs/tree/release/0.3)
+- [0.3 README](https://github.com/Xuanwo/hive_metastore_rs/blob/release/0.3/README.md)
 
-```rust
-use hive_metastore::{GetTableRequest, ThriftHiveMetastoreClientBuilder};
-use volo_thrift::MaybeException;
+The `release/0.3` branch is frozen at `v0.3.0` and receives critical fixes only.
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let address: std::net::SocketAddr = "127.0.0.1:9083".parse()?;
-    let client = ThriftHiveMetastoreClientBuilder::new("hms")
-        .address(address)
-        .build();
+## Workspace
 
-    let response = client
-        .get_table_req(GetTableRequest {
-            db_name: "default".into(),
-            tbl_name: "users".into(),
-            capabilities: None,
-        })
-        .await?;
-
-    match response {
-        MaybeException::Ok(result) => {
-            let table = result.table;
-            let database = table.db_name.unwrap_or_default();
-            let name = table.table_name.unwrap_or_default();
-            println!("found {database}.{name}");
-        }
-        MaybeException::Exception(exception) => {
-            eprintln!("get_table_req failed: {exception:?}");
-        }
-    }
-
-    Ok(())
-}
-```
-
-## Thrift Runtime
-
-We are using [`volo`](https://github.com/cloudwego/volo) as our thrift runtime.
-
+- `hive_metastore` — the core client. It stays pure Rust with no C or system Kerberos dependencies.
+- `hive_metastore_kerberos` — companion crate for Kerberos/GSSAPI authentication. It depends on `hive_metastore`, never the other way around.
 
 ## Contributing
 

@@ -1,20 +1,16 @@
 [package]
 authors = ["Xuanwo <github@xuanwo.io>>"]
-categories = ["command-line-utilities"]
-description = "Native hive metastore client for Rust, powered by Volo"
+categories = ["database", "network-programming"]
+description = "Pure-Rust Apache Hive Metastore client"
 documentation = "https://docs.rs/hive_metastore"
+keywords = ["hive", "metastore", "thrift", "catalog"]
 repository = "https://github.com/Xuanwo/hive_metastore_rs"
 edition = "2024"
 license = "Apache-2.0"
 name = "hive_metastore"
-version = "0.3.0"
+version = "0.4.0-alpha.0"
 rust-version = "1.85"
 
 [workspace]
-members = [".", "thrift_build"]
-
-[dependencies]
-pilota = "0.12.3"
-volo = "0.11.1"
-volo-thrift = "0.11.2"
-anyhow = "1"
+members = [".", "hive_metastore_kerberos"]
+resolver = "3"

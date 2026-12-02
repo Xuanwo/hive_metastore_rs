@@ -81,6 +81,16 @@ jobs:
       - name: Assemble and verify both packages
         run: cargo package --workspace
 
+      - name: Verify package provenance
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "hive_metastore") | .version')"
+          sha="$(git rev-parse HEAD)"
+          .github/scripts/release.sh verify-local hive_metastore "$version" "$sha" \
+            "target/package/hive_metastore-${version}.crate"
+          .github/scripts/release.sh verify-local hive_metastore_kerberos "$version" "$sha" \
+            "target/package/hive_metastore_kerberos-${version}.crate"
+
   msrv:
     runs-on: ubuntu-latest
     steps:

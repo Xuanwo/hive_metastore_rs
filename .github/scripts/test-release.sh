@@ -439,6 +439,8 @@ test_workflow_order() {
         fail "CI does not run README doctests"
     grep -q 'cargo package --workspace' "$root/RELEASING.md" || \
         fail "RELEASING does not document cargo package --workspace"
+    grep -q 'Verify package provenance' "$root/.github/workflows/ci.yml" || \
+        fail "CI does not verify package provenance"
 }
 
 test_github_release() {

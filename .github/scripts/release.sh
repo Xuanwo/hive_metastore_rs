@@ -202,7 +202,7 @@ package_manifest_path() {
 verify_archive_payload() {
     local name=$1 version=$2 tag_sha=$3 archive=$4
     local prefix="${name}-${version}/" manifest pkg_name pkg_version
-    local vcs sha dirty manifest_rel count=0 entry rel archive_hash git_hash
+    local vcs sha dirty manifest_rel package_dir count=0 entry rel archive_hash git_hash
 
     [ -f "$archive" ] || die "package archive is missing: ${archive}"
 
@@ -233,6 +233,12 @@ verify_archive_payload() {
     [ "$dirty" = false ] || die "${archive} was packaged from a dirty tree"
 
     manifest_rel="$(package_manifest_path "$name")"
+    package_dir="$(dirname "$manifest_rel")"
+    if [ "$package_dir" = "." ]; then
+        package_dir=""
+    else
+        package_dir="${package_dir}/"
+    fi
     if ! tar -tzf "$archive" | grep -x "${prefix}Cargo.toml.orig" >/dev/null; then
         die "${archive} has no ${prefix}Cargo.toml.orig"
     fi
@@ -256,12 +262,12 @@ verify_archive_payload() {
             *) die "${archive} contains an unexpected path: ${entry}" ;;
         esac
         rel="${entry#"$prefix"}"
-        git cat-file -e "${tag_sha}:${rel}" 2>/dev/null || \
-            die "${archive} entry ${rel} is not tracked at ${tag_sha}"
+        git cat-file -e "${tag_sha}:${package_dir}${rel}" 2>/dev/null || \
+            die "${archive} entry ${package_dir}${rel} is not tracked at ${tag_sha}"
         archive_hash="$(tar -xOf "$archive" "$entry" | sha256sum | awk '{print $1}')"
-        git_hash="$(git show "${tag_sha}:${rel}" | sha256sum | awk '{print $1}')"
+        git_hash="$(git show "${tag_sha}:${package_dir}${rel}" | sha256sum | awk '{print $1}')"
         [ "$archive_hash" = "$git_hash" ] || \
-            die "${archive} entry ${rel} differs from ${tag_sha}"
+            die "${archive} entry ${package_dir}${rel} differs from ${tag_sha}"
         count=$((count + 1))
     done < <(tar -tzf "$archive")
     [ "$count" -gt 0 ] || die "${archive} has no committed payload"

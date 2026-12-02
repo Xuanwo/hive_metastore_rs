@@ -1,0 +1,83 @@
+# Disposable MIT KDC and SASL-enabled Hive Metastore for the Kerberos L4 suite.
+#
+# `run.sh` generates work/krb5.hms.conf and one work/conf-<qop> directory per
+# security layer, then starts only the metastore under test. Fixture keytabs are
+# exchanged through work/keytabs so the host-side test process can use them.
+name: hms-kerberos
+
+services:
+  kdc:
+    build:
+      context: ./kdc
+    hostname: kdc
+    environment:
+      REALM: EXAMPLE.COM
+      HMS_HOST: localhost
+      CLIENT_PRINCIPAL: client
+      CACHE_CLIENT_PRINCIPAL: cacheclient
+      CACHE_CLIENT_PASSWORD: fixture-cacheclient
+    ports:
+      - "127.0.0.1:10088:88/tcp"
+      - "127.0.0.1:10088:88/udp"
+    volumes:
+      - ./work/keytabs:/keytabs
+    healthcheck:
+      test: ["CMD-SHELL", "kadmin.local -q 'listprincs' >/dev/null 2>&1 && timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/88'"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  hms-auth:
+    image: ${HMS_KERBEROS_IMAGE:-apache/hive:3.1.3}
+    hostname: localhost
+    depends_on:
+      kdc:
+        condition: service_healthy
+    environment:
+      SERVICE_NAME: metastore
+      DB_DRIVER: derby
+      SERVICE_OPTS: -Djava.security.krb5.conf=/etc/krb5.conf
+      HIVE_CUSTOM_CONF_DIR: /tmp/hive-custom-conf
+    volumes:
+      - ./work/keytabs:/keytabs:ro
+      - ./work/krb5.hms.conf:/etc/krb5.conf:ro
+      - ./work/conf-auth:/tmp/hive-custom-conf:ro
+    ports:
+      - "127.0.0.1:19083:9083"
+
+  hms-auth-int:
+    image: ${HMS_KERBEROS_IMAGE:-apache/hive:3.1.3}
+    hostname: localhost
+    depends_on:
+      kdc:
+        condition: service_healthy
+    environment:
+      SERVICE_NAME: metastore
+      DB_DRIVER: derby
+      SERVICE_OPTS: -Djava.security.krb5.conf=/etc/krb5.conf
+      HIVE_CUSTOM_CONF_DIR: /tmp/hive-custom-conf
+    volumes:
+      - ./work/keytabs:/keytabs:ro
+      - ./work/krb5.hms.conf:/etc/krb5.conf:ro
+      - ./work/conf-auth-int:/tmp/hive-custom-conf:ro
+    ports:
+      - "127.0.0.1:19084:9083"
+
+  hms-auth-conf:
+    image: ${HMS_KERBEROS_IMAGE:-apache/hive:3.1.3}
+    hostname: localhost
+    depends_on:
+      kdc:
+        condition: service_healthy
+    environment:
+      SERVICE_NAME: metastore
+      DB_DRIVER: derby
+      SERVICE_OPTS: -Djava.security.krb5.conf=/etc/krb5.conf
+      HIVE_CUSTOM_CONF_DIR: /tmp/hive-custom-conf
+    volumes:
+      - ./work/keytabs:/keytabs:ro
+      - ./work/krb5.hms.conf:/etc/krb5.conf:ro
+      - ./work/conf-auth-conf:/tmp/hive-custom-conf:ro
+    ports:
+      - "127.0.0.1:19085:9083"

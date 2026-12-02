@@ -1,0 +1,505 @@
+use tokio::io::{AsyncBufRead, AsyncReadExt};
+
+use super::config::WireConfig;
+use super::error::WireError;
+use super::message::MessageHeader;
+use super::types::{MessageType, VERSION_1, VERSION_MASK, WireType};
+use super::unknown::UnknownFields;
+
+const SKIP_CHUNK: usize = 8 * 1024;
+
+/// One field header read from the wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FieldHeader {
+    pub(crate) ty: WireType,
+    pub(crate) id: i16,
+}
+
+struct Recorder {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Recorder {
+    fn push(&mut self, bytes: &[u8]) -> Result<(), WireError> {
+        let required = self
+            .bytes
+            .len()
+            .checked_add(bytes.len())
+            .ok_or(WireError::FieldBytesLimitExceeded { limit: self.limit })?;
+        if required > self.limit {
+            return Err(WireError::FieldBytesLimitExceeded { limit: self.limit });
+        }
+        self.bytes
+            .try_reserve(bytes.len())
+            .map_err(|_| WireError::AllocationFailed {
+                what: "unknown field",
+                size: bytes.len(),
+            })?;
+        self.bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+/// Async Thrift binary protocol reader.
+///
+/// The reader consumes exactly the bytes belonging to one message. It never
+/// waits for the end of the underlying stream, so an unframed
+/// `TBufferedTransport` can deliver a partial message, a complete message, or
+/// several coalesced messages.
+pub(crate) struct WireReader<'a, R> {
+    reader: &'a mut R,
+    config: WireConfig,
+    bytes_read: usize,
+    allocated_bytes: usize,
+    depth: usize,
+    recorder: Option<Recorder>,
+}
+
+impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
+    pub(crate) fn new(reader: &'a mut R, config: WireConfig) -> Self {
+        Self {
+            reader,
+            config,
+            bytes_read: 0,
+            allocated_bytes: 0,
+            depth: 0,
+            recorder: None,
+        }
+    }
+
+    /// Reserve part of the per-message allocation budget.
+    ///
+    /// This does not allocate; it only makes the caller check the budget before
+    /// sizing a `Vec`, set, or map from a wire-supplied count.
+    pub(crate) fn bytes_read(&self) -> usize {
+        self.bytes_read
+    }
+
+    pub(crate) fn reserve_allocation(&mut self, bytes: usize) -> Result<(), WireError> {
+        let total =
+            self.allocated_bytes
+                .checked_add(bytes)
+                .ok_or(WireError::AllocationLimitExceeded {
+                    limit: self.config.max_allocated_bytes,
+                })?;
+        if total > self.config.max_allocated_bytes {
+            return Err(WireError::AllocationLimitExceeded {
+                limit: self.config.max_allocated_bytes,
+            });
+        }
+        self.allocated_bytes = total;
+        Ok(())
+    }
+
+    pub(crate) async fn read_message_begin(&mut self) -> Result<MessageHeader, WireError> {
+        let first = self.read_u32().await?;
+        if first & 0x8000_0000 != 0 {
+            let version = first & VERSION_MASK;
+            if version != VERSION_1 {
+                return Err(WireError::InvalidMessageVersion { version: first });
+            }
+            let message_type = MessageType::from_u8((first & 0xff) as u8).ok_or(
+                WireError::InvalidMessageType {
+                    value: (first & 0xff) as u8,
+                },
+            )?;
+            let method = self.read_string().await?;
+            let seqid = self.read_i32().await?;
+            return Ok(MessageHeader {
+                method,
+                message_type,
+                seqid,
+            });
+        }
+
+        if self.config.strict_read {
+            return Err(WireError::LegacyMessageDisallowed);
+        }
+
+        let method_len = first as i32;
+        if method_len < 0 {
+            return Err(WireError::NegativeLength {
+                what: "method name",
+                value: method_len,
+            });
+        }
+        let method = self.read_string_body(method_len as usize).await?;
+        let type_byte = self.read_u8().await?;
+        let message_type = MessageType::from_u8(type_byte)
+            .ok_or(WireError::InvalidMessageType { value: type_byte })?;
+        let seqid = self.read_i32().await?;
+        Ok(MessageHeader {
+            method,
+            message_type,
+            seqid,
+        })
+    }
+
+    pub(crate) async fn read_field_begin(&mut self) -> Result<Option<FieldHeader>, WireError> {
+        let type_byte = self.read_u8().await?;
+        if type_byte == 0 {
+            return Ok(None);
+        }
+        let ty =
+            WireType::from_u8(type_byte).ok_or(WireError::InvalidWireType { value: type_byte })?;
+        let id = self.read_i16().await?;
+        Ok(Some(FieldHeader { ty, id }))
+    }
+
+    /// Mark the start of a field value. Returns the byte offset to pass to
+    /// [`Self::end_field`].
+    pub(crate) fn begin_field(&self) -> usize {
+        self.bytes_read
+    }
+
+    pub(crate) fn end_field(&self, start: usize) -> Result<(), WireError> {
+        let consumed = self.bytes_read.saturating_sub(start);
+        if consumed > self.config.max_field_bytes {
+            return Err(WireError::FieldBytesLimitExceeded {
+                limit: self.config.max_field_bytes,
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn enter_struct(&mut self) -> Result<(), WireError> {
+        self.enter_nested()
+    }
+
+    pub(crate) fn leave_struct(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    pub(crate) fn enter_container(&mut self) -> Result<(), WireError> {
+        self.enter_nested()
+    }
+
+    pub(crate) fn leave_container(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn enter_nested(&mut self) -> Result<(), WireError> {
+        self.depth += 1;
+        if self.depth > self.config.max_depth {
+            self.depth -= 1;
+            return Err(WireError::DepthLimitExceeded {
+                limit: self.config.max_depth,
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn read_list_begin(&mut self) -> Result<(WireType, usize), WireError> {
+        let type_byte = self.read_u8().await?;
+        let element = WireType::from_u8(type_byte)
+            .ok_or(WireError::InvalidElementType { value: type_byte })?;
+        let len = self.read_container_len("list").await?;
+        self.enter_container()?;
+        self.check_container_capacity(len, element.minimum_size())?;
+        Ok((element, len))
+    }
+
+    pub(crate) async fn read_set_begin(&mut self) -> Result<(WireType, usize), WireError> {
+        let type_byte = self.read_u8().await?;
+        let element = WireType::from_u8(type_byte)
+            .ok_or(WireError::InvalidElementType { value: type_byte })?;
+        let len = self.read_container_len("set").await?;
+        self.enter_container()?;
+        self.check_container_capacity(len, element.minimum_size())?;
+        Ok((element, len))
+    }
+
+    pub(crate) async fn read_map_begin(
+        &mut self,
+    ) -> Result<(WireType, WireType, usize), WireError> {
+        let key_byte = self.read_u8().await?;
+        let key =
+            WireType::from_u8(key_byte).ok_or(WireError::InvalidElementType { value: key_byte })?;
+        let value_byte = self.read_u8().await?;
+        let value = WireType::from_u8(value_byte)
+            .ok_or(WireError::InvalidElementType { value: value_byte })?;
+        let len = self.read_container_len("map").await?;
+        self.enter_container()?;
+        self.check_container_capacity(
+            len,
+            key.minimum_size().saturating_add(value.minimum_size()),
+        )?;
+        Ok((key, value, len))
+    }
+
+    async fn read_container_len(&mut self, what: &'static str) -> Result<usize, WireError> {
+        let value = self.read_i32().await?;
+        if value < 0 {
+            return Err(WireError::NegativeLength { what, value });
+        }
+        let len = value as usize;
+        if len > self.config.max_container_len {
+            return Err(WireError::ContainerLengthLimitExceeded {
+                limit: self.config.max_container_len,
+            });
+        }
+        Ok(len)
+    }
+
+    fn check_container_capacity(
+        &self,
+        len: usize,
+        minimum_element_size: usize,
+    ) -> Result<(), WireError> {
+        let required = len.saturating_mul(minimum_element_size);
+        if required > self.remaining_message_bytes() {
+            return Err(WireError::MessageBytesLimitExceeded {
+                limit: self.config.max_message_bytes,
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn read_bool(&mut self) -> Result<bool, WireError> {
+        match self.read_u8().await? {
+            0 => Ok(false),
+            1 => Ok(true),
+            value => Err(WireError::InvalidBool { value }),
+        }
+    }
+
+    pub(crate) async fn read_i8(&mut self) -> Result<i8, WireError> {
+        Ok(self.read_u8().await? as i8)
+    }
+
+    pub(crate) async fn read_i16(&mut self) -> Result<i16, WireError> {
+        Ok(i16::from_be_bytes(self.read_array().await?))
+    }
+
+    pub(crate) async fn read_i32(&mut self) -> Result<i32, WireError> {
+        Ok(i32::from_be_bytes(self.read_array().await?))
+    }
+
+    pub(crate) async fn read_i64(&mut self) -> Result<i64, WireError> {
+        Ok(i64::from_be_bytes(self.read_array().await?))
+    }
+
+    pub(crate) async fn read_f64(&mut self) -> Result<f64, WireError> {
+        Ok(f64::from_bits(u64::from_be_bytes(self.read_array().await?)))
+    }
+
+    pub(crate) async fn read_u8(&mut self) -> Result<u8, WireError> {
+        let mut buf = [0u8; 1];
+        self.read_exact(&mut buf).await?;
+        Ok(buf[0])
+    }
+
+    async fn read_u32(&mut self) -> Result<u32, WireError> {
+        Ok(u32::from_be_bytes(self.read_array().await?))
+    }
+
+    async fn read_array<const N: usize>(&mut self) -> Result<[u8; N], WireError> {
+        let mut buf = [0u8; N];
+        self.read_exact(&mut buf).await?;
+        Ok(buf)
+    }
+
+    pub(crate) async fn read_string(&mut self) -> Result<String, WireError> {
+        let len = self.read_length("string").await?;
+        self.read_string_body(len).await
+    }
+
+    async fn read_string_body(&mut self, len: usize) -> Result<String, WireError> {
+        let bytes = self.read_bytes_owned(len, "string").await?;
+        String::from_utf8(bytes).map_err(|_| WireError::InvalidUtf8)
+    }
+
+    pub(crate) async fn read_binary(&mut self) -> Result<Vec<u8>, WireError> {
+        let len = self.read_length("binary").await?;
+        self.read_bytes_owned(len, "binary").await
+    }
+
+    async fn read_length(&mut self, what: &'static str) -> Result<usize, WireError> {
+        let value = self.read_i32().await?;
+        if value < 0 {
+            return Err(WireError::NegativeLength { what, value });
+        }
+        let len = value as usize;
+        if len > self.config.max_field_bytes {
+            return Err(WireError::FieldBytesLimitExceeded {
+                limit: self.config.max_field_bytes,
+            });
+        }
+        Ok(len)
+    }
+
+    async fn read_bytes_owned(
+        &mut self,
+        len: usize,
+        what: &'static str,
+    ) -> Result<Vec<u8>, WireError> {
+        if len > self.config.max_field_bytes {
+            return Err(WireError::FieldBytesLimitExceeded {
+                limit: self.config.max_field_bytes,
+            });
+        }
+        if len > self.remaining_message_bytes() {
+            return Err(WireError::MessageBytesLimitExceeded {
+                limit: self.config.max_message_bytes,
+            });
+        }
+        self.reserve_allocation(len)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| WireError::AllocationFailed { what, size: len })?;
+        bytes.resize(len, 0);
+        self.read_exact(&mut bytes).await?;
+        Ok(bytes)
+    }
+
+    /// Read the next field as exact value bytes and retain it.
+    pub(crate) async fn read_unknown_field(
+        &mut self,
+        field: FieldHeader,
+        unknown_fields: &mut UnknownFields,
+    ) -> Result<(), WireError> {
+        let start = self.begin_field();
+        let limit = self
+            .config
+            .max_field_bytes
+            .min(self.config.max_unknown_bytes);
+        let bytes = self.capture_value(field.ty, limit).await?;
+        self.reserve_allocation(bytes.len())?;
+        self.end_field(start)?;
+        unknown_fields.insert(field.id, field.ty, bytes, self.config.max_unknown_bytes)
+    }
+
+    async fn capture_value(&mut self, ty: WireType, limit: usize) -> Result<Vec<u8>, WireError> {
+        debug_assert!(self.recorder.is_none());
+        self.recorder = Some(Recorder {
+            bytes: Vec::new(),
+            limit,
+        });
+        let result = self.skip_value(ty).await;
+        let recorder = self.recorder.take().expect("recorder was just installed");
+        result?;
+        Ok(recorder.bytes)
+    }
+
+    pub(crate) async fn skip_struct(&mut self) -> Result<(), WireError> {
+        self.enter_struct()?;
+        self.skip_struct_body().await?;
+        self.leave_struct();
+        Ok(())
+    }
+
+    async fn skip_struct_body(&mut self) -> Result<(), WireError> {
+        while let Some(field) = self.read_field_begin().await? {
+            let start = self.begin_field();
+            Box::pin(self.skip_value(field.ty)).await?;
+            self.end_field(start)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn skip_value(&mut self, ty: WireType) -> Result<(), WireError> {
+        match ty {
+            WireType::Bool | WireType::Byte => {
+                let mut buf = [0u8; 1];
+                self.read_exact(&mut buf).await?;
+            }
+            WireType::I16 => {
+                let mut buf = [0u8; 2];
+                self.read_exact(&mut buf).await?;
+            }
+            WireType::I32 => {
+                let mut buf = [0u8; 4];
+                self.read_exact(&mut buf).await?;
+            }
+            WireType::I64 | WireType::Double => {
+                let mut buf = [0u8; 8];
+                self.read_exact(&mut buf).await?;
+            }
+            WireType::String => {
+                let len = self.read_length("string").await?;
+                self.skip_bytes(len).await?;
+            }
+            WireType::Struct => {
+                self.enter_struct()?;
+                self.skip_struct_body().await?;
+                self.leave_struct();
+            }
+            WireType::List => {
+                let (element, len) = self.read_list_begin().await?;
+                for _ in 0..len {
+                    Box::pin(self.skip_value(element)).await?;
+                }
+                self.leave_container();
+            }
+            WireType::Set => {
+                let (element, len) = self.read_set_begin().await?;
+                for _ in 0..len {
+                    Box::pin(self.skip_value(element)).await?;
+                }
+                self.leave_container();
+            }
+            WireType::Map => {
+                let (key, value, len) = self.read_map_begin().await?;
+                for _ in 0..len {
+                    Box::pin(self.skip_value(key)).await?;
+                    Box::pin(self.skip_value(value)).await?;
+                }
+                self.leave_container();
+            }
+        }
+        Ok(())
+    }
+
+    async fn skip_bytes(&mut self, len: usize) -> Result<(), WireError> {
+        let mut remaining = len;
+        let mut buf = [0u8; SKIP_CHUNK];
+        while remaining > 0 {
+            let chunk = remaining.min(SKIP_CHUNK);
+            self.read_exact(&mut buf[..chunk]).await?;
+            remaining -= chunk;
+        }
+        Ok(())
+    }
+
+    fn remaining_message_bytes(&self) -> usize {
+        self.config
+            .max_message_bytes
+            .saturating_sub(self.bytes_read)
+    }
+
+    fn account_read(&mut self, len: usize) -> Result<(), WireError> {
+        let total =
+            self.bytes_read
+                .checked_add(len)
+                .ok_or(WireError::MessageBytesLimitExceeded {
+                    limit: self.config.max_message_bytes,
+                })?;
+        if total > self.config.max_message_bytes {
+            return Err(WireError::MessageBytesLimitExceeded {
+                limit: self.config.max_message_bytes,
+            });
+        }
+        self.bytes_read = total;
+        Ok(())
+    }
+
+    async fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), WireError> {
+        if buf.is_empty() {
+            return Ok(());
+        }
+        self.account_read(buf.len())?;
+        self.reader.read_exact(buf).await?;
+        if let Some(recorder) = &mut self.recorder {
+            recorder.push(buf)?;
+        }
+        Ok(())
+    }
+}
+
+#[allow(dead_code)]
+fn _assert_send_sync() {
+    fn assert<T: Send + Sync>() {}
+    assert::<UnknownFields>();
+}

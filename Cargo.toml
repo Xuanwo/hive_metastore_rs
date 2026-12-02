@@ -14,3 +14,9 @@ rust-version = "1.85"
 [workspace]
 members = [".", "hive_metastore_kerberos"]
 resolver = "3"
+
+[dependencies]
+tokio = { version = "1", default-features = false, features = ["io-util"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "rt"] }

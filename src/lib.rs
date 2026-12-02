@@ -7,3 +7,5 @@
 //! The repository is currently at the bootstrap stage and this crate does not
 //! expose a client API yet. The published `0.3` release remains available, and
 //! the `release/0.3` branch is frozen at `v0.3.0` for critical fixes only.
+
+pub(crate) mod wire;

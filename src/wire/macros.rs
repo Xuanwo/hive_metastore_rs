@@ -1,0 +1,615 @@
+#![allow(unused_macros)]
+
+//! Declarative wire codecs.
+//!
+//! The macros generate plain Rust structs and enums plus their Thrift binary
+//! codecs. Field ids are always written explicitly. Keep struct fields in
+//! ascending id order, matching the IDL; the encoder checks this and refuses to
+//! emit an ambiguous ordering.
+
+/// Generate a Rust enum and its Thrift codec from a Thrift `enum`.
+///
+/// Unknown numeric values are kept in the `Unknown(i32)` variant, so a value
+/// written by a newer server survives a read/modify/write cycle.
+macro_rules! thrift_enum {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $(
+                $(#[$variant_meta:meta])*
+                $variant:ident = $value:literal
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[allow(non_camel_case_types)]
+        #[allow(clippy::upper_case_acronyms)]
+        $vis enum $name {
+            $(
+                $(#[$variant_meta])*
+                $variant,
+            )*
+            /// A numeric value this model does not know.
+            Unknown(i32),
+        }
+
+        impl $name {
+            pub(crate) const fn from_i32(value: i32) -> Self {
+                match value {
+                    $($value => Self::$variant,)*
+                    other => Self::Unknown(other),
+                }
+            }
+
+            pub(crate) const fn as_i32(&self) -> i32 {
+                match self {
+                    $(Self::$variant => $value,)*
+                    Self::Unknown(value) => *value,
+                }
+            }
+        }
+
+        impl $crate::wire::ThriftValue for $name {
+            const WIRE_TYPE: $crate::wire::WireType = $crate::wire::WireType::I32;
+
+            fn encode(
+                &self,
+                encoder: &mut $crate::wire::TBinaryEncoder,
+            ) -> Result<(), $crate::wire::WireError> {
+                encoder.write_i32(self.as_i32())
+            }
+
+            #[allow(clippy::collapsible_match)]
+            async fn decode<R: $crate::wire::AsyncBufRead + Unpin>(
+                reader: &mut $crate::wire::WireReader<'_, R>,
+            ) -> Result<Self, $crate::wire::WireError> {
+                Ok(Self::from_i32(reader.read_i32().await?))
+            }
+        }
+    };
+}
+
+/// Generate a Rust struct and its Thrift codec from a Thrift `struct`.
+///
+/// Optional fields become `Option<T>`: `None` means the field was absent,
+/// while `Some(false)` is an explicitly encoded default value. Unknown fields
+/// are retained privately as exact value bytes.
+macro_rules! thrift_struct {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident {
+            $(
+                $(#[$field_meta:meta])*
+                $id:literal : $presence:ident $field:ident : $ty:ty
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq)]
+        #[allow(non_snake_case)]
+        $vis struct $name {
+            $(
+                $(#[$field_meta])*
+                $vis $field: $crate::wire::__thrift_field_type!($presence $ty),
+            )*
+            pub(crate) unknown_fields: $crate::wire::UnknownFields,
+        }
+
+        impl $name {
+            pub(crate) fn unknown_fields(&self) -> &$crate::wire::UnknownFields {
+                &self.unknown_fields
+            }
+        }
+
+        impl $crate::wire::ThriftValue for $name {
+            const WIRE_TYPE: $crate::wire::WireType = $crate::wire::WireType::Struct;
+
+            fn encode(
+                &self,
+                encoder: &mut $crate::wire::TBinaryEncoder,
+            ) -> Result<(), $crate::wire::WireError> {
+                let mut last_id: Option<i16> = None;
+                $(
+                    let field_id: i16 = $id;
+                    if let Some(previous) = last_id {
+                        if field_id <= previous {
+                            return Err($crate::wire::WireError::InvalidFieldOrder {
+                                struct_name: stringify!($name),
+                                field_id,
+                            });
+                        }
+                    }
+                    self.unknown_fields.encode_range(last_id, field_id, encoder)?;
+                    $crate::wire::__thrift_encode_field!(
+                        $presence $field, $ty, field_id, self, encoder
+                    );
+                    last_id = Some(field_id);
+                )*
+                match last_id {
+                    Some(field_id) => self.unknown_fields.encode_after(field_id, encoder)?,
+                    None => self.unknown_fields.encode_all(encoder)?,
+                }
+                encoder.field_stop()
+            }
+
+            #[allow(clippy::collapsible_match)]
+            async fn decode<R: $crate::wire::AsyncBufRead + Unpin>(
+                reader: &mut $crate::wire::WireReader<'_, R>,
+            ) -> Result<Self, $crate::wire::WireError> {
+                $(
+                    let mut $field: Option<$ty> = None;
+                )*
+                let mut unknown_fields = $crate::wire::UnknownFields::default();
+                reader.enter_struct()?;
+                loop {
+                    let Some(field) = reader.read_field_begin().await? else {
+                        break;
+                    };
+                    match field.id {
+                        $(
+                            $id => {
+                                if field.ty == <$ty as $crate::wire::ThriftValue>::WIRE_TYPE {
+                                    let start = reader.begin_field();
+                                    let value =
+                                        <$ty as $crate::wire::ThriftValue>::decode(reader).await?;
+                                    reader.end_field(start)?;
+                                    $field = Some(value);
+                                } else {
+                                    reader.read_unknown_field(field, &mut unknown_fields).await?;
+                                }
+                            }
+                        )*
+                        _ => {
+                            reader.read_unknown_field(field, &mut unknown_fields).await?;
+                        }
+                    }
+                }
+                reader.leave_struct();
+                $(
+                    $crate::wire::__thrift_finish_field!($presence $field, $name);
+                )*
+                Ok(Self {
+                    $($field,)*
+                    unknown_fields,
+                })
+            }
+        }
+    };
+}
+
+/// Generate a Rust struct and its Thrift codec from a Thrift `union`.
+///
+/// Exactly one branch may be set when encoding. Unknown branches are retained
+/// as raw value bytes and re-emitted when no known branch is set.
+macro_rules! thrift_union {
+    (
+        $(#[$meta:meta])*
+        $vis:vis union $name:ident {
+            $(
+                $(#[$field_meta:meta])*
+                $id:literal : optional $field:ident : $ty:ty
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq)]
+        #[allow(non_snake_case)]
+        $vis struct $name {
+            $(
+                $(#[$field_meta])*
+                $vis $field: Option<$ty>,
+            )*
+            pub(crate) unknown_fields: $crate::wire::UnknownFields,
+        }
+
+        impl $name {
+            pub(crate) fn unknown_fields(&self) -> &$crate::wire::UnknownFields {
+                &self.unknown_fields
+            }
+
+            fn clear_known(&mut self) {
+                $(
+                    self.$field = None;
+                )*
+            }
+
+            fn known_count(&self) -> usize {
+                let mut count = 0usize;
+                $(
+                    if self.$field.is_some() {
+                        count += 1;
+                    }
+                )*
+                count
+            }
+        }
+
+        impl $crate::wire::ThriftValue for $name {
+            const WIRE_TYPE: $crate::wire::WireType = $crate::wire::WireType::Struct;
+
+            fn encode(
+                &self,
+                encoder: &mut $crate::wire::TBinaryEncoder,
+            ) -> Result<(), $crate::wire::WireError> {
+                let known = self.known_count();
+                if known == 0 {
+                    if self.unknown_fields.len() != 1 {
+                        return Err(if self.unknown_fields.is_empty() {
+                            $crate::wire::WireError::EmptyUnion {
+                                name: stringify!($name),
+                            }
+                        } else {
+                            $crate::wire::WireError::AmbiguousUnion {
+                                name: stringify!($name),
+                                fields: self.unknown_fields.len(),
+                            }
+                        });
+                    }
+                    self.unknown_fields.encode_all(encoder)?;
+                    return encoder.field_stop();
+                }
+                if known != 1 {
+                    return Err($crate::wire::WireError::AmbiguousUnion {
+                        name: stringify!($name),
+                        fields: known,
+                    });
+                }
+                $(
+                    if let Some(value) = &self.$field {
+                        encoder.field_begin(
+                            <$ty as $crate::wire::ThriftValue>::WIRE_TYPE,
+                            $id,
+                        )?;
+                        value.encode(encoder)?;
+                    }
+                )*
+                encoder.field_stop()
+            }
+
+            #[allow(clippy::collapsible_match)]
+            async fn decode<R: $crate::wire::AsyncBufRead + Unpin>(
+                reader: &mut $crate::wire::WireReader<'_, R>,
+            ) -> Result<Self, $crate::wire::WireError> {
+                let mut result = Self {
+                    $($field: None,)*
+                    unknown_fields: $crate::wire::UnknownFields::default(),
+                };
+                reader.enter_struct()?;
+                loop {
+                    let Some(field) = reader.read_field_begin().await? else {
+                        break;
+                    };
+                    match field.id {
+                        $(
+                            $id => {
+                                if field.ty == <$ty as $crate::wire::ThriftValue>::WIRE_TYPE {
+                                    let start = reader.begin_field();
+                                    let value =
+                                        <$ty as $crate::wire::ThriftValue>::decode(reader).await?;
+                                    reader.end_field(start)?;
+                                    result.clear_known();
+                                    result.unknown_fields.clear();
+                                    result.$field = Some(value);
+                                } else {
+                                    let mut captured =
+                                        $crate::wire::UnknownFields::default();
+                                    reader
+                                        .read_unknown_field(field, &mut captured)
+                                        .await?;
+                                    result.clear_known();
+                                    result.unknown_fields = captured;
+                                }
+                            }
+                        )*
+                        _ => {
+                            let mut captured = $crate::wire::UnknownFields::default();
+                            reader.read_unknown_field(field, &mut captured).await?;
+                            result.clear_known();
+                            result.unknown_fields = captured;
+                        }
+                    }
+                }
+                reader.leave_struct();
+                if result.known_count() == 0 && result.unknown_fields.is_empty() {
+                    return Err($crate::wire::WireError::EmptyUnion {
+                        name: stringify!($name),
+                    });
+                }
+                Ok(result)
+            }
+        }
+    };
+}
+
+/// Generate a Thrift service result struct and its declared-exception enum.
+///
+/// The field id `0` is reserved for the success value. Every `throws` entry is
+/// encoded under its declared id, and a reply with none of them is reported as
+/// `MISSING_RESULT` by the response reader (except for `void` results).
+macro_rules! thrift_result {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident {
+            success: $success:ty,
+            throws $exception_enum:ident {
+                $(
+                    $id:literal : $variant:ident ( $exception:ty )
+                ),* $(,)?
+            }
+        }
+    ) => {
+        $crate::wire::thrift_result! {
+            @impl
+            $(#[$meta])*
+            $vis struct $name {
+                success: $success,
+                throws $exception_enum {
+                    $($id : $variant ( $exception )),*
+                }
+            }
+        }
+    };
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident {
+            void,
+            throws $exception_enum:ident {
+                $(
+                    $id:literal : $variant:ident ( $exception:ty )
+                ),* $(,)?
+            }
+        }
+    ) => {
+        $crate::wire::thrift_result! {
+            @impl
+            $(#[$meta])*
+            $vis struct $name {
+                throws $exception_enum {
+                    $($id : $variant ( $exception )),*
+                }
+            }
+        }
+    };
+    (
+        @impl
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident {
+            $(success: $success:ty,)?
+            throws $exception_enum:ident {
+                $(
+                    $id:literal : $variant:ident ( $exception:ty )
+                ),* $(,)?
+            }
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq)]
+        #[allow(non_snake_case)]
+        $vis struct $name {
+            $vis success: Option<$crate::wire::__thrift_success_type!($($success)?)>,
+            $vis exception: Option<$exception_enum>,
+            pub(crate) unknown_fields: $crate::wire::UnknownFields,
+        }
+
+        #[derive(Clone, Debug, PartialEq)]
+        $vis enum $exception_enum {
+            $(
+                $variant($exception),
+            )*
+        }
+
+        impl $name {
+            pub(crate) fn unknown_fields(&self) -> &$crate::wire::UnknownFields {
+                &self.unknown_fields
+            }
+
+            pub(crate) fn empty() -> Self {
+                Self {
+                    success: None,
+                    exception: None,
+                    unknown_fields: $crate::wire::UnknownFields::default(),
+                }
+            }
+
+            $(
+                pub(crate) fn success(value: $success) -> Self {
+                    Self {
+                        success: Some(value),
+                        exception: None,
+                        unknown_fields: $crate::wire::UnknownFields::default(),
+                    }
+                }
+            )?
+
+            pub(crate) fn declared(exception: $exception_enum) -> Self {
+                Self {
+                    success: None,
+                    exception: Some(exception),
+                    unknown_fields: $crate::wire::UnknownFields::default(),
+                }
+            }
+        }
+
+        impl $crate::wire::ThriftValue for $name {
+            const WIRE_TYPE: $crate::wire::WireType = $crate::wire::WireType::Struct;
+
+            fn encode(
+                &self,
+                encoder: &mut $crate::wire::TBinaryEncoder,
+            ) -> Result<(), $crate::wire::WireError> {
+                $(
+                    if let Some(value) = &self.success {
+                        encoder.field_begin(
+                            <$success as $crate::wire::ThriftValue>::WIRE_TYPE,
+                            0,
+                        )?;
+                        value.encode(encoder)?;
+                    }
+                )?
+                if let Some(exception) = &self.exception {
+                    match exception {
+                        $(
+                            $exception_enum::$variant(value) => {
+                                encoder.field_begin(
+                                    <$exception as $crate::wire::ThriftValue>::WIRE_TYPE,
+                                    $id,
+                                )?;
+                                value.encode(encoder)?;
+                            }
+                        )*
+                    }
+                }
+                let excluded: &[i16] = &[0, $($id),*];
+                self.unknown_fields.encode_filtered(encoder, excluded)?;
+                encoder.field_stop()
+            }
+
+            #[allow(clippy::collapsible_match)]
+            async fn decode<R: $crate::wire::AsyncBufRead + Unpin>(
+                reader: &mut $crate::wire::WireReader<'_, R>,
+            ) -> Result<Self, $crate::wire::WireError> {
+                let mut success: Option<$crate::wire::__thrift_success_type!($($success)?)> = None;
+                let mut exception: Option<$exception_enum> = None;
+                let mut unknown_fields = $crate::wire::UnknownFields::default();
+                reader.enter_struct()?;
+                loop {
+                    let Some(field) = reader.read_field_begin().await? else {
+                        break;
+                    };
+                    match field.id {
+                        $(
+                            0 => {
+                                if field.ty
+                                    == <$success as $crate::wire::ThriftValue>::WIRE_TYPE
+                                {
+                                    let start = reader.begin_field();
+                                    let value =
+                                        <$success as $crate::wire::ThriftValue>::decode(reader)
+                                            .await?;
+                                    reader.end_field(start)?;
+                                    success = Some(value);
+                                    exception = None;
+                                } else {
+                                    reader
+                                        .read_unknown_field(field, &mut unknown_fields)
+                                        .await?;
+                                }
+                            }
+                        )?
+                        $(
+                            $id => {
+                                if field.ty
+                                    == <$exception as $crate::wire::ThriftValue>::WIRE_TYPE
+                                {
+                                    let start = reader.begin_field();
+                                    let value =
+                                        <$exception as $crate::wire::ThriftValue>::decode(reader)
+                                            .await?;
+                                    reader.end_field(start)?;
+                                    exception = Some($exception_enum::$variant(value));
+                                    success = None;
+                                } else {
+                                    reader
+                                        .read_unknown_field(field, &mut unknown_fields)
+                                        .await?;
+                                }
+                            }
+                        )*
+                        _ => {
+                            reader.read_unknown_field(field, &mut unknown_fields).await?;
+                        }
+                    }
+                }
+                reader.leave_struct();
+                Ok(Self {
+                    success,
+                    exception,
+                    unknown_fields,
+                })
+            }
+        }
+
+        impl $crate::wire::ThriftResult for $name {
+            type Success = $crate::wire::__thrift_success_type!($($success)?);
+            type Declared = $exception_enum;
+
+            const VOID: bool = $crate::wire::__thrift_is_void!($($success)?);
+
+            fn into_outcome(
+                self,
+            ) -> Option<Result<Self::Success, Self::Declared>> {
+                if let Some(value) = self.success {
+                    return Some(Ok(value));
+                }
+                if let Some(exception) = self.exception {
+                    return Some(Err(exception));
+                }
+                $crate::wire::__thrift_void_outcome!($($success)?)
+            }
+        }
+    };
+}
+
+macro_rules! __thrift_field_type {
+    (required $ty:ty) => { $ty };
+    (optional $ty:ty) => { Option<$ty> };
+}
+
+macro_rules! __thrift_encode_field {
+    (optional $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
+        if let Some(value) = &$self.$field {
+            $encoder.field_begin(<$ty as $crate::wire::ThriftValue>::WIRE_TYPE, $id)?;
+            value.encode($encoder)?;
+        } else {
+            $self.unknown_fields.encode_at($id, $encoder)?;
+        }
+    };
+    (required $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
+        $encoder.field_begin(<$ty as $crate::wire::ThriftValue>::WIRE_TYPE, $id)?;
+        $self.$field.encode($encoder)?;
+    };
+}
+
+macro_rules! __thrift_finish_field {
+    (required $field:ident, $name:ident) => {
+        let $field = $field.ok_or($crate::wire::WireError::MissingRequiredField {
+            struct_name: stringify!($name),
+            field: stringify!($field),
+        })?;
+    };
+    (optional $field:ident, $name:ident) => {};
+}
+
+macro_rules! __thrift_success_type {
+    () => {
+        ()
+    };
+    ($ty:ty) => {
+        $ty
+    };
+}
+
+macro_rules! __thrift_is_void {
+    () => {
+        true
+    };
+    ($ty:ty) => {
+        false
+    };
+}
+
+macro_rules! __thrift_void_outcome {
+    () => {
+        Some(Ok(()))
+    };
+    ($ty:ty) => {
+        None
+    };
+}
+
+pub(crate) use {
+    __thrift_encode_field, __thrift_field_type, __thrift_finish_field, __thrift_is_void,
+    __thrift_success_type, __thrift_void_outcome, thrift_enum, thrift_result, thrift_struct,
+    thrift_union,
+};

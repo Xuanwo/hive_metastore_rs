@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 
 use crate::client::connection::{BoxFuture, ConnectionKind};
 use crate::client::connector::{Connector, NoAuthConnector};
-use crate::client::{Client, Endpoint};
-use crate::error::{ConfigError, Error};
+use crate::client::{Client, Endpoint, RpcSemantics};
+use crate::error::{ConfigError, Error, ProtocolErrorKind};
 use crate::transport::{AuthMode, Framing, TransportConfig};
 
 use super::fake::FakeHms;
+use super::models::{EchoResult, TestArgs, args};
 use super::{builder, echo, lock, write_once};
 
 fn dead_endpoint() -> Endpoint {
@@ -206,6 +207,36 @@ async fn overall_deadline_caps_the_last_attempt() {
     assert!(matches!(error, Error::Timeout(_)));
     assert_eq!(primary.accepts(), 1);
     assert_eq!(secondary.accepts(), 1);
+}
+
+#[tokio::test]
+async fn unknown_method_reply_is_definitive_and_reuses_the_connection() {
+    let primary = FakeHms::start(Framing::Buffered).await;
+    let secondary = FakeHms::start(Framing::Buffered).await;
+    let client = builder(&[&primary.uri(), &secondary.uri()])
+        .build()
+        .expect("client");
+
+    for semantics in [RpcSemantics::ReadOnly, RpcSemantics::Mutating] {
+        let error = client
+            .execute::<TestArgs, EchoResult>("unsupported_method", &args("x"), semantics)
+            .await
+            .expect_err("the server must reject the method");
+        match error {
+            Error::Protocol(error) => {
+                assert_eq!(error.kind(), ProtocolErrorKind::ApplicationException);
+                assert_eq!(error.application_error_code(), Some(1));
+            }
+            other => panic!("expected the original protocol error, got {other}"),
+        }
+    }
+
+    // The complete exception reply left the connection protocol-clean, and
+    // the definitive result did not fail over.
+    assert_eq!(primary.accepts(), 1);
+    assert_eq!(secondary.accepts(), 0);
+    assert_eq!(echo(&client, "after").await.expect("echo"), "after");
+    assert_eq!(primary.accepts(), 1);
 }
 
 #[test]

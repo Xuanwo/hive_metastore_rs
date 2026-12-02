@@ -68,6 +68,45 @@ const DEFAULT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_MAX_IDLE_PER_ENDPOINT: usize = 8;
 
+/// The clock used for request deadlines.
+trait Clock: Send + Sync {
+    fn now(&self) -> Instant;
+}
+
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+#[cfg(test)]
+struct TestClock {
+    now: std::sync::Mutex<Instant>,
+}
+
+#[cfg(test)]
+impl TestClock {
+    fn new() -> Self {
+        Self {
+            now: std::sync::Mutex::new(Instant::now()),
+        }
+    }
+
+    fn advance(&self, duration: Duration) {
+        let mut now = self.now.lock().unwrap_or_else(|err| err.into_inner());
+        *now += duration;
+    }
+}
+
+#[cfg(test)]
+impl Clock for TestClock {
+    fn now(&self) -> Instant {
+        *self.now.lock().unwrap_or_else(|err| err.into_inner())
+    }
+}
+
 /// The user and group identity for non-secure `set_ugi` initialization.
 ///
 /// Hive receives this identity once per new connection, before the connection
@@ -125,6 +164,7 @@ pub struct ClientBuilder {
     max_idle_per_endpoint: usize,
     ugi: Option<Ugi>,
     connector: Option<Arc<dyn Connector>>,
+    clock: Option<Arc<dyn Clock>>,
     wire_config: WireConfig,
 }
 
@@ -139,6 +179,7 @@ impl Default for ClientBuilder {
             max_idle_per_endpoint: DEFAULT_MAX_IDLE_PER_ENDPOINT,
             ugi: None,
             connector: None,
+            clock: None,
             wire_config: WireConfig::default(),
         }
     }
@@ -242,6 +283,13 @@ impl ClientBuilder {
         self
     }
 
+    /// Replaces the deadline clock. Test-only.
+    #[cfg(test)]
+    fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
     /// Validates the configuration and creates the client.
     pub fn build(self) -> Result<Client, Error> {
         let Self {
@@ -253,6 +301,7 @@ impl ClientBuilder {
             max_idle_per_endpoint,
             ugi,
             connector,
+            clock,
             wire_config,
         } = self;
 
@@ -276,6 +325,7 @@ impl ClientBuilder {
         }
 
         let identity = ConnectionIdentity::new(connector.identity(), ugi.clone());
+        let clock = clock.unwrap_or_else(|| Arc::new(SystemClock));
         Ok(Client {
             inner: Arc::new(ClientInner {
                 endpoints: endpoints.into(),
@@ -283,6 +333,7 @@ impl ClientBuilder {
                 identity,
                 ugi,
                 pool: Pool::new(max_idle_per_endpoint),
+                clock,
                 connect_timeout,
                 attempt_timeout,
                 request_timeout,
@@ -306,6 +357,7 @@ struct ClientInner {
     identity: ConnectionIdentity,
     ugi: Option<Ugi>,
     pool: Pool,
+    clock: Arc<dyn Clock>,
     connect_timeout: Duration,
     attempt_timeout: Duration,
     request_timeout: Duration,
@@ -318,6 +370,12 @@ impl fmt::Debug for Client {
             .field("endpoints", &self.inner.endpoints)
             .field("identity", &self.inner.identity)
             .finish_non_exhaustive()
+    }
+}
+
+impl ClientInner {
+    fn now(&self) -> Instant {
+        self.clock.now()
     }
 }
 
@@ -347,11 +405,11 @@ impl Client {
         Args: ThriftValue,
         Res: ThriftResult,
     {
-        let overall_deadline = deadline_from_now(self.inner.request_timeout);
+        let overall_deadline = deadline_from(self.inner.now(), self.inner.request_timeout);
         let mut last_error = None;
 
         for endpoint in self.inner.endpoints.iter() {
-            if overall_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            if deadline_expired(overall_deadline, self.inner.now()) {
                 break;
             }
 
@@ -361,6 +419,12 @@ impl Client {
             {
                 Ok(reply) => return Ok(reply),
                 Err(failure) => {
+                    // A complete, identity-matched UNKNOWN_METHOD reply is a
+                    // definitive protocol result, not an uncertain transport
+                    // failure. Preserve it for capability detection.
+                    if failure.definitive {
+                        return Err(failure.error);
+                    }
                     if semantics == RpcSemantics::Mutating && failure.may_have_sent {
                         return Err(Error::UncertainOutcome(UncertainOutcome::new(
                             method,
@@ -394,7 +458,7 @@ impl Client {
     {
         let setup_deadline = earlier_deadline(
             overall_deadline,
-            deadline_from_now(self.inner.connect_timeout),
+            deadline_from(self.inner.now(), self.inner.connect_timeout),
         );
         let mut connection = self
             .acquire(endpoint, setup_deadline)
@@ -417,8 +481,20 @@ impl Client {
 
         let attempt_deadline = earlier_deadline(
             overall_deadline,
-            deadline_from_now(self.inner.attempt_timeout),
+            deadline_from(self.inner.now(), self.inner.attempt_timeout),
         );
+
+        // Setup and encoding may have consumed the whole deadline. Do not
+        // begin business IO in that case: report an ordinary timeout rather
+        // than an uncertain write.
+        if deadline_expired(attempt_deadline, self.inner.now()) {
+            return Err(AttemptFailure::before_send(Error::Timeout(
+                TimeoutError::new(
+                    TimeoutStage::Write,
+                    format!("the deadline expired before sending the request to {endpoint}"),
+                ),
+            )));
+        }
 
         connection.begin_request();
         match within_deadline(attempt_deadline, connection.send(&payload)).await {
@@ -431,12 +507,14 @@ impl Client {
                     // A send timeout may have written a prefix or the whole
                     // request. Never retry a mutating RPC from this state.
                     may_have_sent: true,
+                    definitive: false,
                 });
             }
             Ok(Err(error)) => {
                 return Err(AttemptFailure {
                     error: error.error,
                     may_have_sent: error.may_have_sent,
+                    definitive: false,
                 });
             }
             Ok(Ok(())) => {}
@@ -454,11 +532,21 @@ impl Client {
                     format!("waiting for the reply from {endpoint}"),
                 )),
                 may_have_sent: true,
+                definitive: false,
             }),
-            Ok(Err(error)) => Err(AttemptFailure {
-                error,
-                may_have_sent: true,
-            }),
+            Ok(Err(receive)) => {
+                if receive.definitive {
+                    // The complete reply was consumed and explicitly rejected
+                    // the method; the connection is still reusable.
+                    connection.complete_reply();
+                    self.inner.pool.put(connection);
+                }
+                Err(AttemptFailure {
+                    error: receive.error,
+                    may_have_sent: true,
+                    definitive: receive.definitive,
+                })
+            }
             Ok(Ok(reply)) => {
                 connection.complete_reply();
                 self.inner.pool.put(connection);
@@ -507,6 +595,7 @@ impl Client {
 struct AttemptFailure {
     error: Error,
     may_have_sent: bool,
+    definitive: bool,
 }
 
 impl AttemptFailure {
@@ -514,6 +603,7 @@ impl AttemptFailure {
         Self {
             error,
             may_have_sent: false,
+            definitive: false,
         }
     }
 }
@@ -528,8 +618,12 @@ fn validate_timeout(field: &'static str, value: Duration) -> Result<(), Error> {
     Ok(())
 }
 
-fn deadline_from_now(timeout: Duration) -> Option<Instant> {
-    Instant::now().checked_add(timeout)
+fn deadline_from(now: Instant, timeout: Duration) -> Option<Instant> {
+    now.checked_add(timeout)
+}
+
+fn deadline_expired(deadline: Option<Instant>, now: Instant) -> bool {
+    deadline.is_some_and(|deadline| now >= deadline)
 }
 
 fn earlier_deadline(first: Option<Instant>, second: Option<Instant>) -> Option<Instant> {

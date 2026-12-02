@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 mod cancel;
+mod deadline;
 mod failover;
 mod fake;
 mod lifecycle;

@@ -76,7 +76,8 @@ pub(crate) async fn initialize(
             TimeoutStage::ReadReply,
             "timed out while waiting for the set_ugi reply",
         ))
-    })??;
+    })?
+    .map_err(|receive| receive.error)?;
 
     connection.complete_reply();
 

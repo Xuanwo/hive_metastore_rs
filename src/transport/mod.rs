@@ -254,6 +254,26 @@ impl Transport {
         }
     }
 
+    /// Returns whether this transport is protected by TLS.
+    ///
+    /// This matters for write-error classification: a buffered TLS write that
+    /// reports zero plaintext bytes may already have produced encrypted bytes
+    /// on the wire, so it cannot be treated as a proven pre-send failure.
+    pub fn is_tls(&self) -> bool {
+        #[cfg(feature = "tls")]
+        {
+            let stream = match &self.inner {
+                TransportInner::Buffered(inner) => inner.get_ref(),
+                TransportInner::Framed(inner) => inner.get_ref(),
+            };
+            matches!(stream, Stream::Tls(_))
+        }
+        #[cfg(not(feature = "tls"))]
+        {
+            false
+        }
+    }
+
     /// Returns whether the current frame has been fully consumed.
     ///
     /// This is always `true` for the buffered transport, which has no frame

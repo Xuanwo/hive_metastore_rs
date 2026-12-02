@@ -41,7 +41,7 @@ jobs:
       - name: Update
         run: rustup update
       - name: Build
-        run: cargo build
+        run: cargo build --workspace
 
   unit:
     runs-on: ${{ matrix.os }}

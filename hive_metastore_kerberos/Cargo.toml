@@ -1,0 +1,14 @@
+[package]
+categories = ["authentication", "network-programming"]
+description = "Kerberos/GSSAPI authentication for the hive_metastore client"
+documentation = "https://docs.rs/hive_metastore_kerberos"
+keywords = ["hive", "metastore", "kerberos", "gssapi"]
+repository = "https://github.com/Xuanwo/hive_metastore_rs"
+edition = "2024"
+license = "Apache-2.0"
+name = "hive_metastore_kerberos"
+version = "0.4.0-alpha.0"
+rust-version = "1.85"
+
+[dependencies]
+hive_metastore = { version = "0.4.0-alpha.0", path = ".." }

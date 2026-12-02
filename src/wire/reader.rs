@@ -4,9 +4,17 @@ use super::config::WireConfig;
 use super::error::WireError;
 use super::message::MessageHeader;
 use super::types::{MessageType, VERSION_1, VERSION_MASK, WireType};
-use super::unknown::UnknownFields;
+use super::unknown::{UNKNOWN_FIELD_ENTRY_BYTES, UnknownFields};
 
 const SKIP_CHUNK: usize = 8 * 1024;
+
+/// Conservative heap charge for one nested decoder frame.
+///
+/// `skip_value` boxes recursive futures, and nested struct/container decoding
+/// keeps state on the heap. The exact frame size depends on the generated
+/// model, so the decoder charges a fixed upper-bound allowance per nesting
+/// level instead of assuming a layout.
+const NESTING_ALLOCATION_BYTES: usize = 256;
 
 /// One field header read from the wire.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,23 +23,47 @@ pub(crate) struct FieldHeader {
     pub(crate) id: i16,
 }
 
+#[derive(Clone, Copy)]
+enum CaptureLimitKind {
+    Field,
+    Unknown,
+    Allocation,
+}
+
 struct Recorder {
     bytes: Vec<u8>,
     limit: usize,
+    limit_kind: CaptureLimitKind,
 }
 
 impl Recorder {
+    fn remaining(&self) -> usize {
+        self.limit.saturating_sub(self.bytes.len())
+    }
+
+    fn limit_error(&self) -> WireError {
+        match self.limit_kind {
+            CaptureLimitKind::Field => WireError::FieldBytesLimitExceeded { limit: self.limit },
+            CaptureLimitKind::Unknown => {
+                WireError::UnknownRetentionLimitExceeded { limit: self.limit }
+            }
+            CaptureLimitKind::Allocation => {
+                WireError::AllocationLimitExceeded { limit: self.limit }
+            }
+        }
+    }
+
     fn push(&mut self, bytes: &[u8]) -> Result<(), WireError> {
         let required = self
             .bytes
             .len()
             .checked_add(bytes.len())
-            .ok_or(WireError::FieldBytesLimitExceeded { limit: self.limit })?;
+            .ok_or_else(|| self.limit_error())?;
         if required > self.limit {
-            return Err(WireError::FieldBytesLimitExceeded { limit: self.limit });
+            return Err(self.limit_error());
         }
         self.bytes
-            .try_reserve(bytes.len())
+            .try_reserve_exact(bytes.len())
             .map_err(|_| WireError::AllocationFailed {
                 what: "unknown field",
                 size: bytes.len(),
@@ -52,7 +84,9 @@ pub(crate) struct WireReader<'a, R> {
     config: WireConfig,
     bytes_read: usize,
     allocated_bytes: usize,
+    unknown_bytes: usize,
     depth: usize,
+    field_ends: Vec<(usize, usize)>,
     recorder: Option<Recorder>,
 }
 
@@ -63,7 +97,9 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
             config,
             bytes_read: 0,
             allocated_bytes: 0,
+            unknown_bytes: 0,
             depth: 0,
+            field_ends: Vec::new(),
             recorder: None,
         }
     }
@@ -80,6 +116,12 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
         self.config
             .max_allocated_bytes
             .saturating_sub(self.allocated_bytes)
+    }
+
+    fn remaining_field_bytes(&self) -> usize {
+        self.field_ends
+            .last()
+            .map_or(usize::MAX, |(_, end)| end.saturating_sub(self.bytes_read))
     }
 
     pub(crate) fn reserve_allocation(&mut self, bytes: usize) -> Result<(), WireError> {
@@ -153,15 +195,37 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
         Ok(Some(FieldHeader { ty, id }))
     }
 
-    /// Mark the start of a field value. Returns the byte offset to pass to
-    /// [`Self::end_field`].
-    pub(crate) fn begin_field(&self) -> usize {
-        self.bytes_read
+    /// Mark the start of a field value and install its byte ceiling.
+    ///
+    /// Nested field ceilings are intersected with the enclosing one, so a
+    /// composite field cannot exceed its own limit by reading deeper values.
+    pub(crate) fn begin_field(&mut self) -> Result<usize, WireError> {
+        let start = self.bytes_read;
+        let mut end = start.saturating_add(self.config.max_field_bytes);
+        if let Some((_, parent_end)) = self.field_ends.last() {
+            end = end.min(*parent_end);
+        }
+        self.field_ends
+            .try_reserve_exact(1)
+            .map_err(|_| WireError::AllocationFailed {
+                what: "field scope stack",
+                size: std::mem::size_of::<usize>(),
+            })?;
+        self.field_ends.push((start, end));
+        Ok(start)
     }
 
-    pub(crate) fn end_field(&self, start: usize) -> Result<(), WireError> {
+    pub(crate) fn end_field(&mut self, start: usize) -> Result<(), WireError> {
+        let (scope_start, end) = self.field_ends.pop().ok_or(WireError::Internal {
+            reason: "field scope underflow",
+        })?;
+        if scope_start != start {
+            return Err(WireError::Internal {
+                reason: "field scope mismatch",
+            });
+        }
         let consumed = self.bytes_read.saturating_sub(start);
-        if consumed > self.config.max_field_bytes {
+        if self.bytes_read > end || consumed > self.config.max_field_bytes {
             return Err(WireError::FieldBytesLimitExceeded {
                 limit: self.config.max_field_bytes,
             });
@@ -186,13 +250,13 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
     }
 
     fn enter_nested(&mut self) -> Result<(), WireError> {
-        self.depth += 1;
-        if self.depth > self.config.max_depth {
-            self.depth -= 1;
+        if self.depth >= self.config.max_depth {
             return Err(WireError::DepthLimitExceeded {
                 limit: self.config.max_depth,
             });
         }
+        self.reserve_allocation(NESTING_ALLOCATION_BYTES)?;
+        self.depth += 1;
         Ok(())
     }
 
@@ -254,6 +318,11 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
         minimum_element_size: usize,
     ) -> Result<(), WireError> {
         let required = len.saturating_mul(minimum_element_size);
+        if required > self.remaining_field_bytes() {
+            return Err(WireError::FieldBytesLimitExceeded {
+                limit: self.config.max_field_bytes,
+            });
+        }
         if required > self.remaining_message_bytes() {
             return Err(WireError::MessageBytesLimitExceeded {
                 limit: self.config.max_message_bytes,
@@ -327,7 +396,7 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
             return Err(WireError::NegativeLength { what, value });
         }
         let len = value as usize;
-        if len > self.config.max_field_bytes {
+        if len > self.config.max_field_bytes || len > self.remaining_field_bytes() {
             return Err(WireError::FieldBytesLimitExceeded {
                 limit: self.config.max_field_bytes,
             });
@@ -340,7 +409,7 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
         len: usize,
         what: &'static str,
     ) -> Result<Vec<u8>, WireError> {
-        if len > self.config.max_field_bytes {
+        if len > self.config.max_field_bytes || len > self.remaining_field_bytes() {
             return Err(WireError::FieldBytesLimitExceeded {
                 limit: self.config.max_field_bytes,
             });
@@ -366,23 +435,53 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
         field: FieldHeader,
         unknown_fields: &mut UnknownFields,
     ) -> Result<(), WireError> {
-        let start = self.begin_field();
-        let limit = self
+        let start = self.begin_field()?;
+        let existing_charge = unknown_fields.charge_for(field.id);
+        let remaining_unknown = self
             .config
-            .max_field_bytes
-            .min(self.config.max_unknown_bytes)
-            .min(self.remaining_allocation());
-        let bytes = self.capture_value(field.ty, limit).await?;
-        self.reserve_allocation(bytes.len())?;
+            .max_unknown_bytes
+            .saturating_sub(self.unknown_bytes.saturating_sub(existing_charge));
+        let field_limit = self.config.max_field_bytes;
+        let allocation_limit = self.remaining_allocation();
+        let (limit, limit_kind) =
+            if remaining_unknown <= field_limit && remaining_unknown <= allocation_limit {
+                (remaining_unknown, CaptureLimitKind::Unknown)
+            } else if allocation_limit < field_limit {
+                (allocation_limit, CaptureLimitKind::Allocation)
+            } else {
+                (field_limit, CaptureLimitKind::Field)
+            };
+        let bytes = self.capture_value(field.ty, limit, limit_kind).await?;
+        self.reserve_allocation(bytes.capacity().saturating_sub(bytes.len()))?;
+        let new_charge = bytes.capacity().saturating_add(UNKNOWN_FIELD_ENTRY_BYTES);
+        let total = self
+            .unknown_bytes
+            .saturating_sub(existing_charge)
+            .saturating_add(new_charge);
+        if total > self.config.max_unknown_bytes {
+            return Err(WireError::UnknownRetentionLimitExceeded {
+                limit: self.config.max_unknown_bytes,
+            });
+        }
+        if existing_charge == 0 {
+            self.reserve_allocation(UNKNOWN_FIELD_ENTRY_BYTES)?;
+        }
+        self.unknown_bytes = total;
         self.end_field(start)?;
-        unknown_fields.insert(field.id, field.ty, bytes, self.config.max_unknown_bytes)
+        unknown_fields.insert(field.id, field.ty, bytes)
     }
 
-    async fn capture_value(&mut self, ty: WireType, limit: usize) -> Result<Vec<u8>, WireError> {
+    async fn capture_value(
+        &mut self,
+        ty: WireType,
+        limit: usize,
+        limit_kind: CaptureLimitKind,
+    ) -> Result<Vec<u8>, WireError> {
         debug_assert!(self.recorder.is_none());
         self.recorder = Some(Recorder {
             bytes: Vec::new(),
             limit,
+            limit_kind,
         });
         let result = self.skip_value(ty).await;
         let recorder = self.recorder.take().expect("recorder was just installed");
@@ -399,7 +498,7 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
 
     async fn skip_struct_body(&mut self) -> Result<(), WireError> {
         while let Some(field) = self.read_field_begin().await? {
-            let start = self.begin_field();
+            let start = self.begin_field()?;
             Box::pin(self.skip_value(field.ty)).await?;
             self.end_field(start)?;
         }
@@ -495,6 +594,21 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
     async fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), WireError> {
         if buf.is_empty() {
             return Ok(());
+        }
+        if buf.len() > self.remaining_field_bytes() {
+            return Err(WireError::FieldBytesLimitExceeded {
+                limit: self.config.max_field_bytes,
+            });
+        }
+        if let Some(recorder) = &self.recorder {
+            if buf.len() > recorder.remaining() {
+                return Err(recorder.limit_error());
+            }
+        }
+        if self.recorder.is_some() {
+            // Captured unknown values are retained byte-for-byte. Charge the
+            // buffer before it is allocated, not after the field is complete.
+            self.reserve_allocation(buf.len())?;
         }
         self.account_read(buf.len())?;
         self.reader.read_exact(buf).await?;

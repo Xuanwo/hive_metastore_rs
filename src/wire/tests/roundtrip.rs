@@ -14,7 +14,7 @@ async fn struct_roundtrip() {
         id: "outer".to_owned(),
         inner: Some(inner),
         inners: None,
-        tags: Some(["a".to_owned(), "b".to_owned()].into_iter().collect()),
+        tags: Some(WireSet::from(["a".to_owned(), "b".to_owned()])),
         by_name: None,
         kind: Some(Kind::BETA),
         numbers: None,

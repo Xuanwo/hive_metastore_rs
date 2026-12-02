@@ -34,5 +34,7 @@ Coverage:
 | `reply.bin`, `reply_declared.bin`, `reply_missing.bin`, `reply_void.bin`, `exception_unknown_method.bin` | Reply, declared exception, missing result, void success, application exception |
 
 Map and set values in the generated object are inserted in sorted order so the
-byte-exact Spark/Java-style encoding order can be compared directly. Unknown
-fields are retained as exact value bytes by the Rust codec.
+byte-exact encoding order can be compared directly. The Rust wire models use
+Vec-backed `WireMap` and `WireSet` values, which preserve encoded order and have
+an explainable element-storage bound. Unknown fields are retained as exact value
+bytes by the Rust codec.

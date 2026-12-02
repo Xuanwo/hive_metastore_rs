@@ -75,6 +75,16 @@ macro_rules! thrift_enum {
 /// Optional fields become `Option<T>`: `None` means the field was absent,
 /// while `Some(false)` is an explicitly encoded default value. Unknown fields
 /// are retained privately as exact value bytes.
+///
+/// Duplicate and mismatched field ids are deterministic:
+///
+/// - A known field is decoded only when both its id and wire type match.
+/// - Matching duplicate fields are last-wins.
+/// - A field with a known id but a mismatched wire type is retained as an
+///   unknown field instead of being decoded.
+/// - On encode, a set known field wins. If an optional known field is unset,
+///   the retained raw value at that id is re-emitted. Duplicate unknown ids
+///   keep only the last value.
 macro_rules! thrift_struct {
     (
         $(#[$meta:meta])*
@@ -150,7 +160,7 @@ macro_rules! thrift_struct {
                         $(
                             $id => {
                                 if field.ty == <$ty as $crate::wire::ThriftValue>::WIRE_TYPE {
-                                    let start = reader.begin_field();
+                                    let start = reader.begin_field()?;
                                     let value =
                                         <$ty as $crate::wire::ThriftValue>::decode(reader).await?;
                                     reader.end_field(start)?;
@@ -182,6 +192,16 @@ macro_rules! thrift_struct {
 ///
 /// Exactly one branch may be set when encoding. Unknown branches are retained
 /// as raw value bytes and re-emitted when no known branch is set.
+///
+/// Every field occurrence competes for the single branch:
+///
+/// - A matching known field sets that branch and clears all earlier branches.
+/// - A mismatched known id, or an unknown id, becomes the retained unknown
+///   branch and clears all earlier known branches.
+/// - The last occurrence wins.
+/// - On encode, exactly one set known branch is emitted and unknown retention
+///   is suppressed. If no known branch is set, exactly one retained unknown
+///   branch is emitted. No branch, or more than one known branch, is an error.
 macro_rules! thrift_union {
     (
         $(#[$meta:meta])*
@@ -284,7 +304,7 @@ macro_rules! thrift_union {
                         $(
                             $id => {
                                 if field.ty == <$ty as $crate::wire::ThriftValue>::WIRE_TYPE {
-                                    let start = reader.begin_field();
+                                    let start = reader.begin_field()?;
                                     let value =
                                         <$ty as $crate::wire::ThriftValue>::decode(reader).await?;
                                     reader.end_field(start)?;
@@ -327,6 +347,18 @@ macro_rules! thrift_union {
 /// The field id `0` is reserved for the success value. Every `throws` entry is
 /// encoded under its declared id, and a reply with none of them is reported as
 /// `MISSING_RESULT` by the response reader (except for `void` results).
+///
+/// Result fields follow the same deterministic fidelity rules as structs:
+///
+/// - A matching success or declared-exception field is decoded and clears the
+///   other outcome. Matching duplicates are last-wins.
+/// - A reserved id with a mismatched wire type is retained as an unknown field
+///   and does not change an outcome that was already decoded.
+/// - On encode, a set success or exception wins and reserved ids (`0` and all
+///   declared exception ids) are suppressed from unknown retention.
+/// - If no outcome is set, all retained unknown fields are re-emitted,
+///   including reserved ids, so a malformed or missing raw result round-trips
+///   until a semantic outcome is set.
 macro_rules! thrift_result {
     (
         $(#[$meta:meta])*
@@ -460,8 +492,12 @@ macro_rules! thrift_result {
                         )*
                     }
                 }
-                let excluded: &[i16] = &[0, $($id),*];
-                self.unknown_fields.encode_filtered(encoder, excluded)?;
+                if self.success.is_some() || self.exception.is_some() {
+                    let excluded: &[i16] = &[0, $($id),*];
+                    self.unknown_fields.encode_filtered(encoder, excluded)?;
+                } else {
+                    self.unknown_fields.encode_all(encoder)?;
+                }
                 encoder.field_stop()
             }
 
@@ -483,7 +519,7 @@ macro_rules! thrift_result {
                                 if field.ty
                                     == <$success as $crate::wire::ThriftValue>::WIRE_TYPE
                                 {
-                                    let start = reader.begin_field();
+                                    let start = reader.begin_field()?;
                                     let value =
                                         <$success as $crate::wire::ThriftValue>::decode(reader)
                                             .await?;
@@ -502,7 +538,7 @@ macro_rules! thrift_result {
                                 if field.ty
                                     == <$exception as $crate::wire::ThriftValue>::WIRE_TYPE
                                 {
-                                    let start = reader.begin_field();
+                                    let start = reader.begin_field()?;
                                     let value =
                                         <$exception as $crate::wire::ThriftValue>::decode(reader)
                                             .await?;

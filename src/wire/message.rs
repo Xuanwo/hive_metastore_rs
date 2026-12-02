@@ -68,17 +68,17 @@ impl ThriftValue for ApplicationException {
             };
             match field.id {
                 1 if field.ty == WireType::String => {
-                    let start = reader.begin_field();
+                    let start = reader.begin_field()?;
                     message = Some(reader.read_string().await?);
                     reader.end_field(start)?;
                 }
                 2 if field.ty == WireType::I32 => {
-                    let start = reader.begin_field();
+                    let start = reader.begin_field()?;
                     kind = Some(reader.read_i32().await?);
                     reader.end_field(start)?;
                 }
                 _ => {
-                    let start = reader.begin_field();
+                    let start = reader.begin_field()?;
                     reader.skip_value(field.ty).await?;
                     reader.end_field(start)?;
                 }
@@ -112,16 +112,26 @@ where
     Args: ThriftValue,
 {
     let payload = read_frame_payload(reader, config, frame_len).await?;
-    let mut input = payload.as_slice();
-    let mut parser = WireReader::new(&mut input, frame_config(config, frame_len)?);
+    read_request_payload(&payload, config).await
+}
+
+/// Decode one request from an already-read frame payload.
+///
+/// `payload` must be exactly the frame payload, without the 4-byte length
+/// prefix. This entry point avoids a second copy when the transport already
+/// owns the payload buffer.
+pub(crate) async fn read_request_payload<Args>(
+    payload: &[u8],
+    config: WireConfig,
+) -> Result<(MessageHeader, Args), WireError>
+where
+    Args: ThriftValue,
+{
+    let mut input = payload;
+    let mut parser = WireReader::new(&mut input, frame_config(config, payload.len())?);
     let header = parser.read_message_begin().await?;
     let args = decode_request_args(&mut parser, header.message_type).await?;
-    if parser.bytes_read() != frame_len {
-        return Err(WireError::FrameBoundaryViolation {
-            expected: frame_len,
-            actual: parser.bytes_read(),
-        });
-    }
+    ensure_exact(payload.len(), parser.bytes_read())?;
     Ok((header, args))
 }
 
@@ -144,19 +154,48 @@ where
     Res: ThriftResult,
 {
     let payload = read_frame_payload(reader, config, frame_len).await?;
-    let mut input = payload.as_slice();
-    let mut parser = WireReader::new(&mut input, frame_config(config, frame_len)?);
+    read_response_payload::<Res>(&payload, config, method, seqid).await
+}
+
+/// Decode one response from an already-read frame payload.
+///
+/// `payload` must be exactly the frame payload, without the 4-byte length
+/// prefix. A fully decoded reply, including an application exception or a
+/// `MISSING_RESULT` outcome, must consume the whole payload before it is
+/// exposed. Parse, I/O, and budget errors are returned unchanged.
+pub(crate) async fn read_response_payload<Res>(
+    payload: &[u8],
+    config: WireConfig,
+    method: &str,
+    seqid: i32,
+) -> Result<Reply<Res::Success, Res::Declared>, WireError>
+where
+    Res: ThriftResult,
+{
+    let mut input = payload;
+    let mut parser = WireReader::new(&mut input, frame_config(config, payload.len())?);
     let header = parser.read_message_begin().await?;
     validate_identity(&header, method, seqid)?;
-    let reply =
-        decode_response_body::<&[u8], Res>(&mut parser, method, header.message_type).await?;
-    if parser.bytes_read() != frame_len {
-        return Err(WireError::FrameBoundaryViolation {
-            expected: frame_len,
-            actual: parser.bytes_read(),
-        });
+    let result = decode_response_body::<&[u8], Res>(&mut parser, method, header.message_type).await;
+    if is_semantic_outcome(&result) {
+        ensure_exact(payload.len(), parser.bytes_read())?;
     }
-    Ok(reply)
+    result
+}
+
+fn is_semantic_outcome<T, E>(result: &Result<Reply<T, E>, WireError>) -> bool {
+    matches!(
+        result,
+        Ok(_) | Err(WireError::ApplicationException { .. }) | Err(WireError::MissingResult { .. })
+    )
+}
+
+fn ensure_exact(expected: usize, actual: usize) -> Result<(), WireError> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(WireError::FrameBoundaryViolation { expected, actual })
+    }
 }
 
 async fn read_frame_payload<R>(
@@ -193,6 +232,11 @@ fn frame_config(mut config: WireConfig, frame_len: usize) -> Result<WireConfig, 
     if frame_len > config.max_message_bytes {
         return Err(WireError::MessageBytesLimitExceeded {
             limit: config.max_message_bytes,
+        });
+    }
+    if frame_len > config.max_allocated_bytes {
+        return Err(WireError::AllocationLimitExceeded {
+            limit: config.max_allocated_bytes,
         });
     }
     config.max_message_bytes = frame_len;

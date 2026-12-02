@@ -3,6 +3,27 @@
 /// All limits are per message. A message is one Thrift envelope plus its
 /// argument or result struct. Connections may carry many messages; the
 /// transport layer creates a fresh reader for each one.
+///
+/// Decoder allocation accounting is conservative and happens before the
+/// allocation:
+///
+/// - `string` / `binary`: the payload length.
+/// - `list`: `len * size_of::<T>()`.
+/// - `map`: `len * size_of::<(K, V)>()`; `WireMap` is Vec-backed, so no BTree
+///   node layout is assumed.
+/// - `set`: `len * size_of::<T>()`; `WireSet` is Vec-backed for the same
+///   reason.
+/// - `Box<T>`: `size_of::<T>()` plus a fixed allowance for the boxed recursive
+///   decode future.
+/// - every nested struct or container: a fixed per-level allowance for
+///   decoder state and boxed skip futures.
+/// - retained unknown fields: captured value bytes as they are read, plus one
+///   `UnknownField` slot per distinct id.
+/// - framed payload: the whole payload length, then the remaining decoder
+///   budget excludes that buffer.
+///
+/// These are conservative bounds on the heap the decoder requests, not exact
+/// allocator bookkeeping. `try_reserve_exact` may round a request up slightly.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WireConfig {
     /// Reject legacy unversioned message headers.
@@ -27,7 +48,11 @@ pub(crate) struct WireConfig {
     /// can limit its wire bytes without also limiting the Rust values that fit
     /// within those bytes.
     pub(crate) max_allocated_bytes: usize,
-    /// Maximum total bytes of unknown fields retained by one model.
+    /// Maximum total retained unknown-field storage for one message.
+    ///
+    /// This budget is shared by every nested struct and union in the message;
+    /// it includes captured value bytes and one `UnknownField` slot per
+    /// distinct field id.
     pub(crate) max_unknown_bytes: usize,
 }
 

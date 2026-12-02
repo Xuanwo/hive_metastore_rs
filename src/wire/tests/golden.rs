@@ -1,5 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use super::models::*;
 use super::support::{decode, encode};
 use super::*;
@@ -41,15 +39,29 @@ async fn outer_golden_roundtrip() {
     assert!(inners[1].unknown_fields().is_empty());
 
     assert_eq!(
-        outer.tags.as_ref().unwrap(),
-        &BTreeSet::from(["tag-a".to_owned()])
+        outer
+            .tags
+            .as_ref()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec!["tag-a".to_owned()]
     );
 
     let by_name = outer.by_name.as_ref().unwrap();
     assert_eq!(by_name.len(), 2);
-    assert_eq!(by_name["a"].value, Some(10));
+    assert_eq!(by_name.get(&"a".to_owned()).unwrap().value, Some(10));
     assert_eq!(
-        string_from_unknown(by_name["b"].unknown_fields().get(99).unwrap().bytes()),
+        string_from_unknown(
+            by_name
+                .get(&"b".to_owned())
+                .unwrap()
+                .unknown_fields()
+                .get(99)
+                .unwrap()
+                .bytes()
+        ),
         "map-future"
     );
 
@@ -57,8 +69,8 @@ async fn outer_golden_roundtrip() {
     assert_eq!(outer.kind, Some(Kind::Unknown(99)));
 
     let numbers = outer.numbers.as_ref().unwrap();
-    assert_eq!(numbers[&1], vec!["one"]);
-    assert_eq!(numbers[&2], vec!["two", "second"]);
+    assert_eq!(numbers.get(&1).unwrap(), &vec!["one"]);
+    assert_eq!(numbers.get(&2).unwrap(), &vec!["two", "second"]);
 
     assert_eq!(
         outer.payload.as_ref().unwrap().as_ref(),
@@ -121,7 +133,7 @@ async fn database_golden_roundtrip() {
     assert_eq!(database.location_uri, "hdfs:///warehouse/db");
     assert_eq!(
         database.parameters,
-        BTreeMap::from([("owner".to_owned(), "alice".to_owned())])
+        WireMap::from([("owner".to_owned(), "alice".to_owned())])
     );
     assert_eq!(database.owner_name.as_deref(), Some("alice"));
     assert_eq!(database.owner_type, Some(PrincipalType::ROLE));

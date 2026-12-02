@@ -27,13 +27,38 @@
 //! the exact payload length from the frame header; the wire engine cannot
 //! recover from a wrong length.
 //!
+//! [`read_request_payload`] and [`read_response_payload`] accept a payload the
+//! transport already owns, avoiding another copy. A fully decoded reply,
+//! including an application exception or a `MISSING_RESULT` outcome, must
+//! consume the whole payload before it is returned. Genuine parse, I/O, and
+//! budget errors are returned unchanged.
+//!
 //! On the write side, [`encode_message`] returns the payload for a framed
 //! transport to prefix with its 4-byte big-endian length. [`read_request`] and
 //! [`read_response`] remain the unframed entry points: they stop at the Thrift
 //! `STOP` byte and give each message its own [`WireConfig`] budgets.
+//!
+//! # Field fidelity
+//!
+//! - Structs decode a known field only when its id and wire type match.
+//!   Matching duplicates are last-wins; a mismatched id is retained as raw
+//!   unknown bytes. On encode, a set known field wins, otherwise the retained
+//!   raw value for that id is re-emitted.
+//! - Unions treat every occurrence as a bid for the single branch. A matching
+//!   known field sets the branch and clears earlier branches; a mismatched or
+//!   unknown id becomes the retained unknown branch and clears earlier known
+//!   branches. The last occurrence wins. Encode emits exactly one branch.
+//! - Results are last-wins among matching success/declared-exception fields,
+//!   and a matching outcome clears the other one. A set outcome suppresses
+//!   reserved result ids from unknown retention; with no outcome, retained raw
+//!   fields are re-emitted.
+//!
+//! Unknown retention is charged against one message-wide budget, including
+//! fields retained by nested structs and unions.
 
 #![allow(dead_code)]
 
+mod collections;
 mod config;
 mod error;
 mod macros;
@@ -44,6 +69,8 @@ mod unknown;
 mod value;
 mod writer;
 
+#[allow(unused_imports)]
+pub(crate) use collections::{WireMap, WireSet};
 #[allow(unused_imports)]
 pub(crate) use config::WireConfig;
 #[allow(unused_imports)]
@@ -56,8 +83,9 @@ pub(crate) use macros::{
 };
 #[allow(unused_imports)]
 pub(crate) use message::{
-    MessageHeader, Reply, ThriftResult, read_request, read_request_framed, read_response,
-    read_response_framed, write_application_exception, write_request, write_response,
+    MessageHeader, Reply, ThriftResult, read_request, read_request_framed, read_request_payload,
+    read_response, read_response_framed, read_response_payload, write_application_exception,
+    write_request, write_response,
 };
 #[allow(unused_imports)]
 pub(crate) use reader::WireReader;

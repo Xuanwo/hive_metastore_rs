@@ -1,8 +1,9 @@
 use crate::wire::{
-    Binary, TBinaryEncoder, ThriftValue, UnknownFields, WireConfig, WireReader, WireType,
-    thrift_enum, thrift_result, thrift_struct, thrift_union,
+    Binary, TBinaryEncoder, ThriftValue, UnknownFields, WireConfig, WireMap, WireReader, WireSet,
+    WireType, thrift_enum, thrift_result, thrift_struct, thrift_union,
 };
 
+mod defensive;
 mod envelope;
 mod fidelity;
 mod framed;

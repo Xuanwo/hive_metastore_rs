@@ -166,6 +166,9 @@ pub(crate) enum WireError {
         struct_name: &'static str,
         field_id: i16,
     },
+    Internal {
+        reason: &'static str,
+    },
     FrameBoundaryViolation {
         expected: usize,
         actual: usize,
@@ -279,6 +282,7 @@ impl fmt::Display for WireError {
                 f,
                 "Thrift struct {struct_name} declares field {field_id} out of ascending id order"
             ),
+            Self::Internal { reason } => write!(f, "internal Thrift decoder error: {reason}"),
             Self::FrameBoundaryViolation { expected, actual } => write!(
                 f,
                 "Thrift frame payload is {expected} bytes, decoded message is {actual} bytes"

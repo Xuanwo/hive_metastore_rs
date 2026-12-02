@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::ops::Deref;
 
 use tokio::io::AsyncBufRead;
@@ -181,8 +181,15 @@ impl<T: ThriftValue> ThriftValue for Vec<T> {
                 actual: element,
             });
         }
-        reader.reserve_allocation(len.saturating_mul(std::mem::size_of::<T>()))?;
-        let mut values = Vec::with_capacity(len);
+        let allocation = len.saturating_mul(mem::size_of::<T>());
+        reader.reserve_allocation(allocation)?;
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(len)
+            .map_err(|_| WireError::AllocationFailed {
+                what: "list",
+                size: allocation,
+            })?;
         for _ in 0..len {
             values.push(T::decode(reader).await?);
         }
@@ -191,86 +198,9 @@ impl<T: ThriftValue> ThriftValue for Vec<T> {
     }
 }
 
-impl<T: ThriftValue + Ord> ThriftValue for BTreeSet<T> {
-    const WIRE_TYPE: WireType = WireType::Set;
-
-    fn encode(&self, encoder: &mut TBinaryEncoder) -> Result<(), WireError> {
-        encoder.set_begin(T::WIRE_TYPE, self.len())?;
-        for value in self {
-            value.encode(encoder)?;
-        }
-        Ok(())
-    }
-
-    async fn decode<R: AsyncBufRead + Unpin>(
-        reader: &mut WireReader<'_, R>,
-    ) -> Result<Self, WireError> {
-        let (element, len) = reader.read_set_begin().await?;
-        if element != T::WIRE_TYPE {
-            return Err(WireError::FieldTypeMismatch {
-                context: "set element",
-                expected: T::WIRE_TYPE,
-                actual: element,
-            });
-        }
-        reader
-            .reserve_allocation(len.saturating_mul(std::mem::size_of::<T>().saturating_add(32)))?;
-        let mut values = BTreeSet::new();
-        for _ in 0..len {
-            values.insert(T::decode(reader).await?);
-        }
-        reader.leave_container();
-        Ok(values)
-    }
-}
-
-impl<K: ThriftValue + Ord, V: ThriftValue> ThriftValue for BTreeMap<K, V> {
-    const WIRE_TYPE: WireType = WireType::Map;
-
-    fn encode(&self, encoder: &mut TBinaryEncoder) -> Result<(), WireError> {
-        encoder.map_begin(K::WIRE_TYPE, V::WIRE_TYPE, self.len())?;
-        for (key, value) in self {
-            key.encode(encoder)?;
-            value.encode(encoder)?;
-        }
-        Ok(())
-    }
-
-    async fn decode<R: AsyncBufRead + Unpin>(
-        reader: &mut WireReader<'_, R>,
-    ) -> Result<Self, WireError> {
-        let (key_type, value_type, len) = reader.read_map_begin().await?;
-        if key_type != K::WIRE_TYPE {
-            return Err(WireError::FieldTypeMismatch {
-                context: "map key",
-                expected: K::WIRE_TYPE,
-                actual: key_type,
-            });
-        }
-        if value_type != V::WIRE_TYPE {
-            return Err(WireError::FieldTypeMismatch {
-                context: "map value",
-                expected: V::WIRE_TYPE,
-                actual: value_type,
-            });
-        }
-        reader.reserve_allocation(
-            len.saturating_mul(
-                std::mem::size_of::<K>()
-                    .saturating_add(std::mem::size_of::<V>())
-                    .saturating_add(32),
-            ),
-        )?;
-        let mut values = BTreeMap::new();
-        for _ in 0..len {
-            let key = K::decode(reader).await?;
-            let value = V::decode(reader).await?;
-            values.insert(key, value);
-        }
-        reader.leave_container();
-        Ok(values)
-    }
-}
+/// Conservative heap charge for the boxed future used to break recursive
+/// decoding cycles.
+const BOXED_FUTURE_BYTES: usize = 256;
 
 impl<T: ThriftValue> ThriftValue for Box<T> {
     const WIRE_TYPE: WireType = T::WIRE_TYPE;
@@ -282,6 +212,7 @@ impl<T: ThriftValue> ThriftValue for Box<T> {
     async fn decode<R: AsyncBufRead + Unpin>(
         reader: &mut WireReader<'_, R>,
     ) -> Result<Self, WireError> {
+        reader.reserve_allocation(mem::size_of::<T>().saturating_add(BOXED_FUTURE_BYTES))?;
         Ok(Box::new(Box::pin(T::decode(reader)).await?))
     }
 }

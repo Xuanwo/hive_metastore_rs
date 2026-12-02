@@ -160,9 +160,6 @@ export HMS_TEST_TRANSPORT="$TRANSPORT"
 export HMS_TEST_LOCK_TIMEOUT_SECS="$LOCK_TIMEOUT_SECS"
 export HMS_TEST_CAPABILITIES="$CAPABILITIES"
 export HMS_TEST_REQUIRE=1
-# Debug-build struct decoders use deep async state machines. Keep the L3 suite
-# deterministic without changing the library's runtime stack requirements.
-export RUST_MIN_STACK="${RUST_MIN_STACK:-16777216}"
 
 echo "declared capabilities: ${CAPABILITIES}"
 cargo test --workspace --tests -- --nocapture

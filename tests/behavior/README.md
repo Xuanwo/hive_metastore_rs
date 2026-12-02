@@ -14,8 +14,7 @@ HMS_TEST_HIVE_VERSION=4.0.0 HMS_TEST_TRANSPORT=framed tests/behavior/run.sh
 The runner starts `apache/hive:<version>` with Derby, waits for a real Thrift
 readiness probe, compiles the Java cross-client helper against the container's
 pinned jars, and runs `cargo test --workspace --tests`. It removes the container
-on exit. The runner also sets `RUST_MIN_STACK` (16 MiB by default) because
-debug-build async decoders are stack-heavy; release builds do not need it.
+on exit.
 
 Pinned images:
 

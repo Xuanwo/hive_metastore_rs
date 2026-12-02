@@ -170,12 +170,12 @@ macro_rules! thrift_struct {
                                     reader.end_field(start)?;
                                     $field = Some(value);
                                 } else {
-                                    reader.read_unknown_boxed(field, &mut unknown_fields).await?;
+                                    reader.read_unknown_boxed(field, &mut unknown_fields)?.await?;
                                 }
                             }
                         )*
                         _ => {
-                            reader.read_unknown_boxed(field, &mut unknown_fields).await?;
+                            reader.read_unknown_boxed(field, &mut unknown_fields)?.await?;
                         }
                     }
                 }
@@ -321,7 +321,7 @@ macro_rules! thrift_union {
                                 } else {
                                     let mut captured =
                                         $crate::wire::UnknownFields::default();
-                                    reader.read_unknown_boxed(field, &mut captured).await?;
+                                    reader.read_unknown_boxed(field, &mut captured)?.await?;
                                     result.clear_known();
                                     result.unknown_fields = captured;
                                 }
@@ -329,7 +329,7 @@ macro_rules! thrift_union {
                         )*
                         _ => {
                             let mut captured = $crate::wire::UnknownFields::default();
-                            reader.read_unknown_boxed(field, &mut captured).await?;
+                            reader.read_unknown_boxed(field, &mut captured)?.await?;
                             result.clear_known();
                             result.unknown_fields = captured;
                         }
@@ -541,7 +541,7 @@ macro_rules! thrift_result {
                                     success = Some(value);
                                     exception = None;
                                 } else {
-                                    reader.read_unknown_boxed(field, &mut unknown_fields).await?;
+                                    reader.read_unknown_boxed(field, &mut unknown_fields)?.await?;
                                 }
                             }
                         )?
@@ -558,12 +558,12 @@ macro_rules! thrift_result {
                                     exception = Some($exception_enum::$variant(value));
                                     success = None;
                                 } else {
-                                    reader.read_unknown_boxed(field, &mut unknown_fields).await?;
+                                    reader.read_unknown_boxed(field, &mut unknown_fields)?.await?;
                                 }
                             }
                         )*
                         _ => {
-                            reader.read_unknown_boxed(field, &mut unknown_fields).await?;
+                            reader.read_unknown_boxed(field, &mut unknown_fields)?.await?;
                         }
                     }
                 }

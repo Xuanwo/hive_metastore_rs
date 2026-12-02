@@ -151,15 +151,7 @@ async fn database_crud_against_real_hms() {
     );
 }
 
-#[tokio::test]
-async fn table_crud_against_real_hms() {
-    let Some(config) = Config::from_env() else {
-        return;
-    };
-    if !config.require_capability("table_crud") || !config.require_capability("get_table_req") {
-        return;
-    }
-
+async fn table_crud_workflow(config: Config) {
     let database = TestDatabase::create(&config, "table")
         .await
         .expect("create database");
@@ -235,6 +227,45 @@ async fn table_crud_against_real_hms() {
     );
 
     database.cleanup().await.expect("drop database");
+}
+
+#[tokio::test]
+async fn table_crud_against_real_hms() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if !config.require_capability("table_crud") || !config.require_capability("get_table_req") {
+        return;
+    }
+    table_crud_workflow(config).await;
+}
+
+/// Runs the full CRUD workflow from a spawned task on an ordinary multi-thread
+/// Tokio runtime. This is the execution context that exposed the debug-build
+/// stack footprint; it deliberately uses the default worker stack.
+#[test]
+fn table_crud_on_default_worker_stack() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if !config.require_capability("table_crud") || !config.require_capability("get_table_req") {
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("default Tokio runtime");
+    runtime.block_on(async move {
+        tokio::spawn(async move {
+            eprintln!(
+                "running full table CRUD on default worker {:?}",
+                std::thread::current().name()
+            );
+            table_crud_workflow(config).await;
+        })
+        .await
+        .expect("full table CRUD task must not abort");
+    });
 }
 
 #[tokio::test]

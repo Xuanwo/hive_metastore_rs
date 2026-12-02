@@ -17,8 +17,9 @@ async fn enclosing_field_limit_applies_inside_known_composites() {
     let bytes = fixture!("outer.bin");
     let mut config = config();
     config.max_field_bytes = 12;
+    let budget = AllocationBudget::new(config.max_allocated_bytes);
     let mut input = &bytes[..];
-    let mut reader = WireReader::new(&mut input, config);
+    let mut reader = WireReader::new(&mut input, config, &budget);
     let error = <Outer as ThriftValue>::decode(&mut reader)
         .await
         .unwrap_err();
@@ -196,8 +197,9 @@ async fn payload_entry_points_enforce_exact_consumption() {
 }
 
 async fn try_decode_with<T: ThriftValue>(bytes: &[u8], config: WireConfig) -> Result<T, WireError> {
+    let budget = AllocationBudget::new(config.max_allocated_bytes);
     let mut input = bytes;
-    let mut reader = WireReader::new(&mut input, config);
+    let mut reader = WireReader::new(&mut input, config, &budget);
     T::decode(&mut reader).await
 }
 
@@ -302,10 +304,18 @@ async fn map_and_set_equality_ignores_construction_order() {
     let first = WireSet::from(["b".to_owned(), "a".to_owned()]);
     let second = WireSet::from(["a".to_owned(), "b".to_owned()]);
     assert_eq!(first, second);
+
+    // Batch construction shares canonicalization and keeps the last map value
+    // and first equivalent set member without repeated sorted insertions.
+    let map = WireMap::from([("b", 2), ("a", 1), ("a", 3)]);
+    assert_eq!(map.len(), 2);
+    assert_eq!(map.get(&"a"), Some(&3));
+    let set = WireSet::from(["b", "a", "a"]);
+    assert_eq!(set.iter().copied().collect::<Vec<_>>(), vec!["a", "b"]);
 }
 
 #[tokio::test]
-async fn map_sort_scratch_is_charged() {
+async fn map_entry_and_conversion_storage_is_charged() {
     let mut body = TBinaryEncoder::new(config());
     body.map_begin(WireType::I32, WireType::I32, 2).unwrap();
     body.write_i32(2).unwrap();
@@ -314,13 +324,35 @@ async fn map_sort_scratch_is_charged() {
     body.write_i32(10).unwrap();
     let bytes = body.into_bytes();
 
+    let entry_bytes = crate::wire::collections::map_entry_storage::<i32, i32>() * 2;
+    let canonical_bytes = std::mem::size_of::<(i32, i32)>() * 2;
+    let limit = entry_bytes + canonical_bytes - 1;
     let mut limited = config();
-    limited.max_allocated_bytes = 24;
+    limited.max_allocated_bytes = limit;
     let error = try_decode_with::<WireMap<i32, i32>>(&bytes, limited)
         .await
         .unwrap_err();
     assert!(matches!(
         error,
-        WireError::AllocationLimitExceeded { limit: 24 }
+        WireError::AllocationLimitExceeded { limit: actual } if actual == limit
+    ));
+}
+
+#[tokio::test]
+async fn framed_missing_result_keeps_method_diagnostic() {
+    let payload = fixture!("reply_missing.bin");
+    let mut input = payload.as_slice();
+    let error = read_response_framed::<_, GetOuterResult>(
+        &mut input,
+        config(),
+        "get_outer",
+        7,
+        payload.len(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        WireError::MissingResult { method } if method == "get_outer"
     ));
 }

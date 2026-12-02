@@ -214,7 +214,7 @@ impl<T: ThriftValue> ThriftValue for Box<T> {
         reader: &mut WireReader<'_, R>,
     ) -> Result<Self, WireError> {
         let budget = reader.budget_handle();
-        let future = boxed_decode::<T, R>(reader, budget.clone())?;
+        let future = boxed_decode::<T, R>(reader, budget)?;
         let value = future.await?;
         budget.reserve(mem::size_of::<T>())?;
         Ok(Box::new(value))
@@ -228,7 +228,7 @@ impl<T: ThriftValue> ThriftValue for Box<T> {
 /// reader borrow, so charging it does not conflict with the future.
 fn boxed_decode<'a, T, R>(
     reader: &'a mut WireReader<'_, R>,
-    budget: AllocationBudget,
+    budget: &AllocationBudget,
 ) -> Result<BoxedDecodeFuture<'a, T>, WireError>
 where
     T: ThriftValue + 'a,

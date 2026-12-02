@@ -16,7 +16,9 @@ pub(crate) async fn decode<T: ThriftValue>(bytes: &[u8]) -> T {
 }
 
 pub(crate) async fn try_decode<T: ThriftValue>(bytes: &[u8]) -> Result<T, WireError> {
+    let config = config();
+    let budget = AllocationBudget::new(config.max_allocated_bytes);
     let mut input = bytes;
-    let mut reader = WireReader::new(&mut input, config());
+    let mut reader = WireReader::new(&mut input, config, &budget);
     Box::pin(T::decode(&mut reader)).await
 }

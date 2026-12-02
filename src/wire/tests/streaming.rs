@@ -1,8 +1,8 @@
 use tokio::io::{AsyncBufRead, AsyncWriteExt, BufReader, DuplexStream, duplex};
 
 use crate::wire::{
-    Reply, TBinaryEncoder, ThriftValue, WireConfig, WireError, WireReader, WireType, read_request,
-    read_response, write_request,
+    AllocationBudget, Reply, TBinaryEncoder, ThriftValue, WireConfig, WireError, WireReader,
+    WireType, read_request, read_response, write_request,
 };
 
 use super::models::*;
@@ -50,7 +50,9 @@ async fn write_random_chunks(mut writer: DuplexStream, bytes: Vec<u8>) {
 }
 
 async fn decode_from_stream<T: ThriftValue, R: AsyncBufRead + Send + Unpin>(reader: &mut R) -> T {
-    let mut parser = WireReader::new(reader, config());
+    let config = config();
+    let budget = AllocationBudget::new(config.max_allocated_bytes);
+    let mut parser = WireReader::new(reader, config, &budget);
     Box::pin(T::decode(&mut parser)).await.unwrap()
 }
 
@@ -306,7 +308,8 @@ async fn impossible_container_count_is_rejected_before_allocation() {
 }
 
 async fn try_decode_with<T: ThriftValue>(bytes: &[u8], config: WireConfig) -> Result<T, WireError> {
+    let budget = AllocationBudget::new(config.max_allocated_bytes);
     let mut input = bytes;
-    let mut reader = WireReader::new(&mut input, config);
+    let mut reader = WireReader::new(&mut input, config, &budget);
     Box::pin(T::decode(&mut reader)).await
 }

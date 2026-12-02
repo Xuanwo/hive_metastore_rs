@@ -1,5 +1,6 @@
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite};
 
+use super::budget::AllocationBudget;
 use super::config::WireConfig;
 use super::error::{ApplicationExceptionKind, WireError};
 use super::reader::WireReader;
@@ -127,8 +128,10 @@ pub(crate) async fn read_request_payload<Args>(
 where
     Args: ThriftValue,
 {
+    let config = frame_config(config, payload.len())?;
+    let budget = AllocationBudget::new(config.max_allocated_bytes);
     let mut input = payload;
-    let mut parser = WireReader::new(&mut input, frame_config(config, payload.len())?);
+    let mut parser = WireReader::new(&mut input, config, &budget);
     let header = parser.read_message_begin().await?;
     let args = decode_request_args(&mut parser, header.message_type).await?;
     ensure_exact(payload.len(), parser.bytes_read())?;
@@ -172,11 +175,19 @@ pub(crate) async fn read_response_payload<Res>(
 where
     Res: ThriftResult,
 {
+    let config = frame_config(config, payload.len())?;
+    let budget = AllocationBudget::new(config.max_allocated_bytes);
     let mut input = payload;
-    let mut parser = WireReader::new(&mut input, frame_config(config, payload.len())?);
+    let mut parser = WireReader::new(&mut input, config, &budget);
     let header = parser.read_message_begin().await?;
-    validate_identity(&header, method, seqid)?;
-    let result = decode_response_body::<&[u8], Res>(&mut parser, method, header.message_type).await;
+    let header = validate_identity(header, method, seqid)?;
+    let MessageHeader {
+        method: decoded_method,
+        message_type,
+        ..
+    } = header;
+    let result =
+        decode_response_body::<&[u8], Res>(&mut parser, decoded_method, message_type).await;
     if is_semantic_outcome(&result) {
         ensure_exact(payload.len(), parser.bytes_read())?;
     }
@@ -258,7 +269,8 @@ where
     R: AsyncBufRead + Send + Unpin,
     Args: ThriftValue,
 {
-    let mut parser = WireReader::new(reader, config);
+    let budget = AllocationBudget::new(config.max_allocated_bytes);
+    let mut parser = WireReader::new(reader, config, &budget);
     let header = parser.read_message_begin().await?;
     let args = decode_request_args(&mut parser, header.message_type).await?;
     Ok((header, args))
@@ -320,17 +332,27 @@ where
     R: AsyncBufRead + Send + Unpin,
     Res: ThriftResult,
 {
-    let mut parser = WireReader::new(reader, config);
+    let budget = AllocationBudget::new(config.max_allocated_bytes);
+    let mut parser = WireReader::new(reader, config, &budget);
     let header = parser.read_message_begin().await?;
-    validate_identity(&header, method, seqid)?;
-    decode_response_body::<R, Res>(&mut parser, method, header.message_type).await
+    let header = validate_identity(header, method, seqid)?;
+    let MessageHeader {
+        method: decoded_method,
+        message_type,
+        ..
+    } = header;
+    decode_response_body::<R, Res>(&mut parser, decoded_method, message_type).await
 }
 
-fn validate_identity(header: &MessageHeader, method: &str, seqid: i32) -> Result<(), WireError> {
+fn validate_identity(
+    header: MessageHeader,
+    method: &str,
+    seqid: i32,
+) -> Result<MessageHeader, WireError> {
     if header.method != method {
         return Err(WireError::MethodMismatch {
-            expected: method.to_owned(),
-            actual: header.method.clone(),
+            expected_len: method.len(),
+            actual: header.method,
         });
     }
     if header.seqid != seqid {
@@ -339,12 +361,12 @@ fn validate_identity(header: &MessageHeader, method: &str, seqid: i32) -> Result
             actual: header.seqid,
         });
     }
-    Ok(())
+    Ok(header)
 }
 
 async fn decode_response_body<R, Res>(
     parser: &mut WireReader<'_, R>,
-    method: &str,
+    method: String,
     message_type: MessageType,
 ) -> Result<Reply<Res::Success, Res::Declared>, WireError>
 where
@@ -357,9 +379,7 @@ where
             match result.into_outcome() {
                 Some(Ok(value)) => Ok(Reply::Success(value)),
                 Some(Err(exception)) => Ok(Reply::Declared(exception)),
-                None => Err(WireError::MissingResult {
-                    method: method.to_owned(),
-                }),
+                None => Err(WireError::MissingResult { method }),
             }
         }
         MessageType::Exception => {

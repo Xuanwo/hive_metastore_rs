@@ -96,7 +96,7 @@ pub(crate) enum WireError {
         actual: MessageType,
     },
     MethodMismatch {
-        expected: String,
+        expected_len: usize,
         actual: String,
     },
     SeqIdMismatch {
@@ -212,9 +212,13 @@ impl fmt::Display for WireError {
             Self::UnexpectedMessageType { expected, actual } => {
                 write!(f, "expected Thrift {expected} message, got {actual}")
             }
-            Self::MethodMismatch { expected, actual } => {
-                write!(f, "expected Thrift method {expected:?}, got {actual:?}")
-            }
+            Self::MethodMismatch {
+                expected_len,
+                actual,
+            } => write!(
+                f,
+                "expected a Thrift method of {expected_len} bytes, got {actual:?}"
+            ),
             Self::SeqIdMismatch { expected, actual } => {
                 write!(f, "expected Thrift sequence id {expected}, got {actual}")
             }

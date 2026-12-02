@@ -59,10 +59,11 @@
 //! branches stay charged conservatively.
 //!
 //! Maps and sets are Vec-backed with a canonical sorted representation. Decode
-//! prepays the vector capacity, then performs a stable O(n log n) sort and an
-//! O(n) deduplication pass; the sort scratch is charged separately. A map keeps
-//! the first key position and the last value for duplicate keys, and sorted
-//! equality is order-independent.
+//! prepays an ordinal-tagged entry vector, uses allocation-free in-place
+//! `sort_unstable_by` with the wire ordinal as a total-order tie-break, and then
+//! charges and allocates the canonical Vec. No stable-sort heap scratch is
+//! assumed. A map keeps the first key position and the last value for duplicate
+//! keys; sorted equality is order-independent.
 
 #![allow(dead_code)]
 
@@ -78,6 +79,8 @@ mod unknown;
 mod value;
 mod writer;
 
+#[allow(unused_imports)]
+pub(crate) use budget::AllocationBudget;
 #[allow(unused_imports)]
 pub(crate) use collections::{WireMap, WireSet};
 #[allow(unused_imports)]

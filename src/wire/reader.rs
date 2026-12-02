@@ -81,7 +81,7 @@ pub(crate) struct WireReader<'a, R> {
     reader: &'a mut R,
     config: WireConfig,
     bytes_read: usize,
-    budget: AllocationBudget,
+    budget: &'a AllocationBudget,
     unknown_bytes: usize,
     depth: usize,
     field_ends: Vec<(usize, usize)>,
@@ -89,12 +89,12 @@ pub(crate) struct WireReader<'a, R> {
 }
 
 impl<'a, R: AsyncBufRead + Send + Unpin> WireReader<'a, R> {
-    pub(crate) fn new(reader: &'a mut R, config: WireConfig) -> Self {
+    pub(crate) fn new(reader: &'a mut R, config: WireConfig, budget: &'a AllocationBudget) -> Self {
         Self {
             reader,
             config,
             bytes_read: 0,
-            budget: AllocationBudget::new(config.max_allocated_bytes),
+            budget,
             unknown_bytes: 0,
             depth: 0,
             field_ends: Vec::new(),
@@ -114,8 +114,8 @@ impl<'a, R: AsyncBufRead + Send + Unpin> WireReader<'a, R> {
         self.budget.remaining()
     }
 
-    pub(crate) fn budget_handle(&self) -> AllocationBudget {
-        self.budget.clone()
+    pub(crate) fn budget_handle(&self) -> &'a AllocationBudget {
+        self.budget
     }
 
     fn remaining_field_bytes(&self) -> usize {

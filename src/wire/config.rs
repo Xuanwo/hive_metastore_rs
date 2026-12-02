@@ -9,10 +9,12 @@
 ///
 /// - `string` / `binary`: the payload length.
 /// - `list`: `len * size_of::<T>()`.
-/// - `map`: `len * size_of::<(K, V)>()`; `WireMap` is Vec-backed, so no BTree
-///   node layout is assumed.
-/// - `set`: `len * size_of::<T>()`; `WireSet` is Vec-backed for the same
-///   reason.
+/// - `map`: `len * size_of::<MapEntry>()` for ordinal-tagged decode scratch,
+///   then `unique * size_of::<(K, V)>()` for the canonical Vec. The sort is
+///   in-place `sort_unstable_by`, so no stable-sort heap scratch is assumed.
+/// - `set`: `len * size_of::<SetEntry>()` for ordinal-tagged decode scratch,
+///   then `unique * size_of::<T>()` for the canonical Vec, with the same
+///   in-place sort.
 /// - `Box<T>`: the actual `size_of_val` of its decode future before boxing,
 ///   plus `size_of::<T>()` before boxing the decoded value.
 /// - recursive `skip_value`: the actual `size_of_val` of the skip future before

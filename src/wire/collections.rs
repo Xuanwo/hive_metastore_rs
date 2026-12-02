@@ -9,18 +9,108 @@ use super::types::WireType;
 use super::value::ThriftValue;
 use super::writer::TBinaryEncoder;
 
+struct MapEntry<K, V> {
+    key: K,
+    value: V,
+    ordinal: usize,
+}
+
+struct SetEntry<T> {
+    value: T,
+    ordinal: usize,
+}
+
+/// Decode scratch bytes for one map entry.
+#[cfg(test)]
+pub(crate) fn map_entry_storage<K, V>() -> usize {
+    mem::size_of::<MapEntry<K, V>>()
+}
+
+/// Canonicalize map entries in place: sort by key then wire ordinal, and keep
+/// the first key position with the last duplicate value.
+///
+/// `sort_unstable_by` is in-place and does not allocate heap scratch. The wire
+/// ordinal gives a total order among equal keys, so the result is deterministic
+/// across Rust versions and types.
+fn canonicalize_map<K: Ord, V>(entries: &mut Vec<MapEntry<K, V>>) {
+    entries.sort_unstable_by(|left, right| {
+        left.key
+            .cmp(&right.key)
+            .then_with(|| left.ordinal.cmp(&right.ordinal))
+    });
+    entries.dedup_by(|left, right| {
+        if left.key == right.key {
+            mem::swap(&mut left.value, &mut right.value);
+            true
+        } else {
+            false
+        }
+    });
+}
+
+fn into_map_entries<K, V>(entries: Vec<MapEntry<K, V>>) -> Vec<(K, V)> {
+    entries
+        .into_iter()
+        .map(|entry| (entry.key, entry.value))
+        .collect()
+}
+
+fn try_into_map_entries<K, V>(entries: Vec<MapEntry<K, V>>) -> Result<Vec<(K, V)>, WireError> {
+    let mut canonical = Vec::new();
+    canonical
+        .try_reserve_exact(entries.len())
+        .map_err(|_| WireError::AllocationFailed {
+            what: "canonical map",
+            size: entries.len().saturating_mul(mem::size_of::<(K, V)>()),
+        })?;
+    for entry in entries {
+        canonical.push((entry.key, entry.value));
+    }
+    Ok(canonical)
+}
+
+/// Canonicalize set entries in place: sort by value then wire ordinal, and keep
+/// the first equivalent member.
+fn canonicalize_set<T: Ord>(entries: &mut Vec<SetEntry<T>>) {
+    entries.sort_unstable_by(|left, right| {
+        left.value
+            .cmp(&right.value)
+            .then_with(|| left.ordinal.cmp(&right.ordinal))
+    });
+    entries.dedup_by(|left, right| left.value == right.value);
+}
+
+fn into_set_values<T>(entries: Vec<SetEntry<T>>) -> Vec<T> {
+    entries.into_iter().map(|entry| entry.value).collect()
+}
+
+fn try_into_set_values<T>(entries: Vec<SetEntry<T>>) -> Result<Vec<T>, WireError> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(entries.len())
+        .map_err(|_| WireError::AllocationFailed {
+            what: "canonical set",
+            size: entries.len().saturating_mul(mem::size_of::<T>()),
+        })?;
+    for entry in entries {
+        values.push(entry.value);
+    }
+    Ok(values)
+}
+
 /// Wire map with a canonical, key-sorted representation.
 ///
 /// The wire layer deliberately uses a prepaid `Vec<(K, V)>` instead of a
 /// standard B-tree. Heap usage is the vector capacity times
-/// `size_of::<(K, V)>()`, with no hidden node layout. Decode inserts every wire
-/// entry into that vector, then performs one stable O(n log n) sort by key and
-/// one O(n) deduplication pass. The stable sort keeps wire order among duplicate
-/// keys, and deduplication swaps in the later value, so the last value wins.
+/// `size_of::<(K, V)>()`, with no hidden node layout. Decode pushes every wire
+/// entry into an ordinal-tagged scratch vector, then uses one in-place
+/// `sort_unstable_by` and one in-place deduplication pass. No stable-sort heap
+/// scratch is assumed. The wire ordinal tie-break keeps the first key position
+/// and makes the last duplicate value win deterministically. Conversion to the
+/// canonical `Vec<(K, V)>` is charged separately.
 ///
-/// The stable sort may allocate scratch internally. The decoder charges
-/// `len * size_of::<(K, V)>()` for that scratch before sorting, so it is not
-/// unaccounted. Sorting also makes `PartialEq` order-independent.
+/// The sorted invariant makes `PartialEq` order-independent and encoding
+/// deterministic.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct WireMap<K, V> {
     entries: Vec<(K, V)>,
@@ -88,11 +178,19 @@ impl<K, V> Deref for WireMap<K, V> {
 
 impl<K: Ord, V> FromIterator<(K, V)> for WireMap<K, V> {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
-        let mut map = Self::new();
-        for (key, value) in iter {
-            map.insert(key, value);
+        let mut entries: Vec<MapEntry<K, V>> = iter
+            .into_iter()
+            .enumerate()
+            .map(|(ordinal, (key, value))| MapEntry {
+                key,
+                value,
+                ordinal,
+            })
+            .collect();
+        canonicalize_map(&mut entries);
+        Self {
+            entries: into_map_entries(entries),
         }
-        map
     }
 }
 
@@ -133,46 +231,43 @@ impl<K: ThriftValue + Ord, V: ThriftValue> ThriftValue for WireMap<K, V> {
             });
         }
 
-        let entry_size = mem::size_of::<(K, V)>();
-        let allocation = len.saturating_mul(entry_size);
-        reader.reserve_allocation(allocation)?;
+        let entry_size = mem::size_of::<MapEntry<K, V>>();
+        let entry_allocation = len.saturating_mul(entry_size);
+        reader.reserve_allocation(entry_allocation)?;
         let mut entries = Vec::new();
         entries
             .try_reserve_exact(len)
             .map_err(|_| WireError::AllocationFailed {
-                what: "map",
-                size: allocation,
+                what: "map entries",
+                size: entry_allocation,
             })?;
-        for _ in 0..len {
+        for ordinal in 0..len {
             let key = K::decode(reader).await?;
             let value = V::decode(reader).await?;
-            entries.push((key, value));
+            entries.push(MapEntry {
+                key,
+                value,
+                ordinal,
+            });
         }
         reader.leave_container();
 
-        // Stable sort preserves wire order among duplicate keys. Deduplication
-        // keeps the first key position and swaps the later value in, so the
-        // last value wins deterministically.
-        reader.reserve_allocation(allocation)?;
-        entries.sort_by(|left, right| left.0.cmp(&right.0));
-        entries.dedup_by(|left, right| {
-            if left.0 == right.0 {
-                mem::swap(&mut left.1, &mut right.1);
-                true
-            } else {
-                false
-            }
-        });
+        canonicalize_map(&mut entries);
+
+        let canonical_allocation = entries.len().saturating_mul(mem::size_of::<(K, V)>());
+        reader.reserve_allocation(canonical_allocation)?;
+        let entries = try_into_map_entries(entries)?;
         Ok(Self { entries })
     }
 }
 
 /// Wire set with a canonical, value-sorted representation.
 ///
-/// Decode uses a prepaid `Vec<T>` and one stable O(n log n) sort followed by an
-/// O(n) deduplication pass. The stable sort scratch is charged as
-/// `len * size_of::<T>()` before sorting. The sorted invariant gives
-/// order-independent `PartialEq` and deterministic encoding.
+/// Decode uses an ordinal-tagged prepaid scratch vector and one in-place
+/// `sort_unstable_by` plus one in-place deduplication pass. The first equivalent
+/// wire member is kept. The canonical `Vec<T>` conversion is charged
+/// separately. The sorted invariant gives order-independent `PartialEq` and
+/// deterministic encoding.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct WireSet<T> {
     values: Vec<T>,
@@ -222,11 +317,15 @@ impl<T> Deref for WireSet<T> {
 
 impl<T: Ord> FromIterator<T> for WireSet<T> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        let mut set = Self::new();
-        for value in iter {
-            set.insert(value);
+        let mut entries: Vec<SetEntry<T>> = iter
+            .into_iter()
+            .enumerate()
+            .map(|(ordinal, value)| SetEntry { value, ordinal })
+            .collect();
+        canonicalize_set(&mut entries);
+        Self {
+            values: into_set_values(entries),
         }
-        set
     }
 }
 
@@ -259,23 +358,29 @@ impl<T: ThriftValue + Ord> ThriftValue for WireSet<T> {
             });
         }
 
-        let allocation = len.saturating_mul(mem::size_of::<T>());
-        reader.reserve_allocation(allocation)?;
-        let mut values = Vec::new();
-        values
+        let entry_size = mem::size_of::<SetEntry<T>>();
+        let entry_allocation = len.saturating_mul(entry_size);
+        reader.reserve_allocation(entry_allocation)?;
+        let mut entries = Vec::new();
+        entries
             .try_reserve_exact(len)
             .map_err(|_| WireError::AllocationFailed {
-                what: "set",
-                size: allocation,
+                what: "set entries",
+                size: entry_allocation,
             })?;
-        for _ in 0..len {
-            values.push(T::decode(reader).await?);
+        for ordinal in 0..len {
+            entries.push(SetEntry {
+                value: T::decode(reader).await?,
+                ordinal,
+            });
         }
         reader.leave_container();
 
-        reader.reserve_allocation(allocation)?;
-        values.sort();
-        values.dedup();
+        canonicalize_set(&mut entries);
+
+        let canonical_allocation = entries.len().saturating_mul(mem::size_of::<T>());
+        reader.reserve_allocation(canonical_allocation)?;
+        let values = try_into_set_values(entries)?;
         Ok(Self { values })
     }
 }

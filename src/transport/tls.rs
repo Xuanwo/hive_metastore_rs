@@ -1,44 +1,4 @@
 //! Optional TLS/mTLS support, enabled by the `tls` feature.
-//!
-//! # Crypto provider selection
-//!
-//! The `tls` feature enables `rustls` and `tokio-rustls` with
-//! `default-features = false` and does not enable any crypto provider. That
-//! keeps the default build and the TLS-enabled dependency graph free of C,
-//! assembly and a C toolchain, but it also means TLS cannot start until the
-//! application supplies a provider.
-//!
-//! The configuration below was verified on Rust 1.85 with a nonexistent C
-//! compiler, including a TLS 1.2 mTLS handshake:
-//!
-//! ```toml
-//! [dependencies]
-//! hive_metastore = { version = "0.4.0-alpha.0", features = ["tls"] }
-//! rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
-//! rustls-rustcrypto = "=0.0.2-alpha"
-//! ```
-//!
-//! ```ignore
-//! use std::sync::Arc;
-//!
-//! use hive_metastore::transport::TlsConfig;
-//!
-//! let tls = TlsConfig::new()
-//!     .with_root_certificate(ca_der)
-//!     .with_crypto_provider(Arc::new(rustls_rustcrypto::provider()));
-//! ```
-//!
-//! `rustls-rustcrypto` 0.0.2-alpha is the pure-Rust provider that was verified
-//! to build and complete TLS 1.2 mTLS on Rust 1.85 without a C toolchain. Its
-//! upstream README describes it as incomplete and advises against production
-//! use, so this crate neither enables it nor presents it as a production
-//! default. For production, choose a provider you have reviewed and pass it
-//! through [`TlsConfig::with_crypto_provider`], or install a process-wide
-//! default with [`rustls::crypto::CryptoProvider::install_default`]. For
-//! example, the application can enable `ring` with
-//! `rustls = { default-features = false, features = ["ring", "std", "tls12"] }`
-//! and pass `rustls::crypto::ring::default_provider()`; `ring` brings vendored
-//! C and assembly code and requires a C compiler at build time.
 
 use std::fmt;
 use std::io;
@@ -84,8 +44,36 @@ use crate::error::{ConfigError, Error, TlsError, TlsErrorKind};
 /// }
 /// ```
 ///
-/// See the `transport` module documentation for a verified zero-C dependency
-/// configuration and the upstream provider limitation.
+/// # Crypto provider selection
+///
+/// The `tls` feature enables rustls without a crypto provider. Pass your
+/// application's provider to [`Self::with_crypto_provider`] or install a
+/// process-wide default with [`rustls::crypto::CryptoProvider::install_default`].
+///
+/// The following configuration was verified on Rust 1.85 with TLS 1.2 mutual
+/// authentication and no C compiler. The [RustCrypto provider] is an alpha
+/// release. Its maintainers describe it as incomplete and advise against
+/// production use.
+///
+/// [RustCrypto provider]: https://docs.rs/crate/rustls-rustcrypto/0.0.2-alpha
+///
+/// ```toml
+/// [dependencies]
+/// hive_metastore = { version = "0.4.0-alpha.0", features = ["tls"] }
+/// rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+/// rustls-rustcrypto = "=0.0.2-alpha"
+/// ```
+///
+/// Supply this provider to the `configure` function above:
+///
+/// ```ignore
+/// let provider = std::sync::Arc::new(rustls_rustcrypto::provider());
+/// let tls = configure(provider, ca, client_chain, client_key);
+/// ```
+///
+/// Applications using rustls's `ring` feature can pass
+/// `rustls::crypto::ring::default_provider()` instead. Building `ring`
+/// requires a C compiler for its vendored C and assembly code.
 #[derive(Debug, Clone)]
 pub struct TlsConfig {
     roots: Vec<CertificateDer<'static>>,

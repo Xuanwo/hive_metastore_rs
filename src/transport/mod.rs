@@ -16,14 +16,16 @@
 //! prefix, and the reader only exposes the payload of the current frame.
 //!
 //! TLS is optional and lives behind the `tls` feature. That feature enables
-//! rustls without a crypto provider and without C or assembly dependencies;
-//! `transport::TlsConfig` documents the provider selection and a verified
-//! downstream configuration.
+//! rustls without a crypto provider or native C and assembly dependencies.
 //!
 //! RPC replies on a framed transport must be read through
 //! [`Transport::next_frame`], which bounds the read to one frame. Direct
 //! [`AsyncBufRead`] access concatenates frames and is not a valid reply
 //! boundary.
+#![cfg_attr(
+    feature = "tls",
+    doc = "\nSee the [crypto provider configuration](struct.TlsConfig.html#crypto-provider-selection) for a verified pure-Rust TLS setup."
+)]
 
 mod buffered;
 mod framed;

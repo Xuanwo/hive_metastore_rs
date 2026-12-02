@@ -12,8 +12,9 @@
 The repository is being rewritten for `0.4`: the client will speak the HMS Thrift protocol directly instead of relying on an external Thrift framework, so the default build stays pure Rust with no C or system Kerberos dependencies.
 
 `main` exposes the first typed HMS domain: Database and Table CRUD with
-field-preserving public models. The latest published release is `0.3.0`; its
-API, examples, and documentation remain available:
+field-preserving public models, plus an L3 behavior suite against pinned Hive
+3.1.3 and 4.0.0 images. The latest published release is `0.3.0`; its API,
+examples, and documentation remain available:
 
 - [crates.io](https://crates.io/crates/hive_metastore/0.3.0)
 - [docs.rs](https://docs.rs/hive_metastore/0.3.0)

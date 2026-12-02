@@ -85,12 +85,13 @@ impl SaslConnector {
         // The pool key must include every value that changes the negotiated
         // protection or record limits, not just the authenticated principal.
         let identity: Arc<str> = Arc::from(format!(
-            "sasl:{}:{}:qop={}:confidential={}:limits={}",
+            "sasl:{}:{}:qop={}:confidential={}:limits={}:handshake={}",
             sasl.mechanism_name(),
             sasl.identity(),
             qop_policy_label(sasl.qop_policy()),
             sasl.requires_confidential_transport(),
             sasl.limits(),
+            sasl.max_handshake_payload(),
         ));
         Self {
             transport,

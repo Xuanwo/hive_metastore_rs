@@ -690,6 +690,18 @@ impl Client {
             }
         };
 
+        // Encoding can be expensive for a large request. Re-check the deadline
+        // immediately before the first possible business write; an expired
+        // budget must not turn into a sent request or an uncertain write.
+        if deadline_expired(attempt_deadline, self.inner.now()) {
+            return Err(AttemptFailure::before_send(Error::Timeout(
+                TimeoutError::new(
+                    TimeoutStage::Write,
+                    format!("the deadline expired while encoding the request to {endpoint}"),
+                ),
+            )));
+        }
+
         connection.begin_request();
         match within_deadline(attempt_deadline, connection.send(&payload)).await {
             Err(()) => {
@@ -802,17 +814,28 @@ impl Client {
         let args = crate::client::rpc::catalog::GetCatalogsArgs {
             unknown_fields: Default::default(),
         };
-        let seqid = match connection
-            .send_request(self.inner.wire_config, "get_catalogs", &args)
-            .await
+        let seqid = match within_deadline(
+            attempt_deadline,
+            connection.send_request(self.inner.wire_config, "get_catalogs", &args),
+        )
+        .await
         {
-            Ok(seqid) => seqid,
+            Ok(Ok(seqid)) => seqid,
             // The business request was not sent, so failover is safe even for
             // a mutating RPC. The probe may have reached the server, but only
             // the connection is lost.
-            Err(error) => {
+            Ok(Err(error)) => {
                 return Err(Box::new(CatalogProbeFailure {
                     failure: AttemptFailure::before_send(error.error),
+                    connection: None,
+                }));
+            }
+            Err(()) => {
+                return Err(Box::new(CatalogProbeFailure {
+                    failure: AttemptFailure::before_send(Error::Timeout(TimeoutError::new(
+                        TimeoutStage::Write,
+                        "sending the get_catalogs capability probe",
+                    ))),
                     connection: None,
                 }));
             }

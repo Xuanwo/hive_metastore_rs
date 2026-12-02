@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 mod cancel;
+mod catalog_probe_review;
 mod deadline;
 mod failover;
 mod fake;

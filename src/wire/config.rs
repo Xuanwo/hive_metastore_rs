@@ -13,10 +13,11 @@
 ///   node layout is assumed.
 /// - `set`: `len * size_of::<T>()`; `WireSet` is Vec-backed for the same
 ///   reason.
-/// - `Box<T>`: `size_of::<T>()` plus a fixed allowance for the boxed recursive
-///   decode future.
-/// - every nested struct or container: a fixed per-level allowance for
-///   decoder state and boxed skip futures.
+/// - `Box<T>`: the actual `size_of_val` of its decode future before boxing,
+///   plus `size_of::<T>()` before boxing the decoded value.
+/// - recursive `skip_value`: the actual `size_of_val` of the skip future before
+///   boxing it.
+/// - field scope stack: the actual stack-entry size when the vector grows.
 /// - retained unknown fields: captured value bytes as they are read, plus one
 ///   `UnknownField` slot per distinct id.
 /// - framed payload: the whole payload length, then the remaining decoder
@@ -53,6 +54,11 @@ pub(crate) struct WireConfig {
     /// This budget is shared by every nested struct and union in the message;
     /// it includes captured value bytes and one `UnknownField` slot per
     /// distinct field id.
+    ///
+    /// Replacing a duplicate unknown id in one struct/result releases the older
+    /// slot. Replacing or clearing an unknown union branch does not reclaim the
+    /// earlier captured bytes, so overwritten union branches remain charged
+    /// conservatively.
     pub(crate) max_unknown_bytes: usize,
 }
 

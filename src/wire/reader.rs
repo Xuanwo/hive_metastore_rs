@@ -1,5 +1,9 @@
+use std::future::Future;
+use std::pin::Pin;
+
 use tokio::io::{AsyncBufRead, AsyncReadExt};
 
+use super::budget::AllocationBudget;
 use super::config::WireConfig;
 use super::error::WireError;
 use super::message::MessageHeader;
@@ -8,13 +12,7 @@ use super::unknown::{UNKNOWN_FIELD_ENTRY_BYTES, UnknownFields};
 
 const SKIP_CHUNK: usize = 8 * 1024;
 
-/// Conservative heap charge for one nested decoder frame.
-///
-/// `skip_value` boxes recursive futures, and nested struct/container decoding
-/// keeps state on the heap. The exact frame size depends on the generated
-/// model, so the decoder charges a fixed upper-bound allowance per nesting
-/// level instead of assuming a layout.
-const NESTING_ALLOCATION_BYTES: usize = 256;
+type BoxedSkipFuture<'a> = Pin<Box<dyn Future<Output = Result<(), WireError>> + Send + 'a>>;
 
 /// One field header read from the wire.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,20 +81,20 @@ pub(crate) struct WireReader<'a, R> {
     reader: &'a mut R,
     config: WireConfig,
     bytes_read: usize,
-    allocated_bytes: usize,
+    budget: AllocationBudget,
     unknown_bytes: usize,
     depth: usize,
     field_ends: Vec<(usize, usize)>,
     recorder: Option<Recorder>,
 }
 
-impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
+impl<'a, R: AsyncBufRead + Send + Unpin> WireReader<'a, R> {
     pub(crate) fn new(reader: &'a mut R, config: WireConfig) -> Self {
         Self {
             reader,
             config,
             bytes_read: 0,
-            allocated_bytes: 0,
+            budget: AllocationBudget::new(config.max_allocated_bytes),
             unknown_bytes: 0,
             depth: 0,
             field_ends: Vec::new(),
@@ -113,9 +111,11 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
     }
 
     pub(crate) fn remaining_allocation(&self) -> usize {
-        self.config
-            .max_allocated_bytes
-            .saturating_sub(self.allocated_bytes)
+        self.budget.remaining()
+    }
+
+    pub(crate) fn budget_handle(&self) -> AllocationBudget {
+        self.budget.clone()
     }
 
     fn remaining_field_bytes(&self) -> usize {
@@ -125,19 +125,7 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
     }
 
     pub(crate) fn reserve_allocation(&mut self, bytes: usize) -> Result<(), WireError> {
-        let total =
-            self.allocated_bytes
-                .checked_add(bytes)
-                .ok_or(WireError::AllocationLimitExceeded {
-                    limit: self.config.max_allocated_bytes,
-                })?;
-        if total > self.config.max_allocated_bytes {
-            return Err(WireError::AllocationLimitExceeded {
-                limit: self.config.max_allocated_bytes,
-            });
-        }
-        self.allocated_bytes = total;
-        Ok(())
+        self.budget.reserve(bytes)
     }
 
     pub(crate) async fn read_message_begin(&mut self) -> Result<MessageHeader, WireError> {
@@ -205,11 +193,14 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
         if let Some((_, parent_end)) = self.field_ends.last() {
             end = end.min(*parent_end);
         }
+        if self.field_ends.len() == self.field_ends.capacity() {
+            self.reserve_allocation(std::mem::size_of::<(usize, usize)>())?;
+        }
         self.field_ends
             .try_reserve_exact(1)
             .map_err(|_| WireError::AllocationFailed {
                 what: "field scope stack",
-                size: std::mem::size_of::<usize>(),
+                size: std::mem::size_of::<(usize, usize)>(),
             })?;
         self.field_ends.push((start, end));
         Ok(start)
@@ -255,7 +246,6 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
                 limit: self.config.max_depth,
             });
         }
-        self.reserve_allocation(NESTING_ALLOCATION_BYTES)?;
         self.depth += 1;
         Ok(())
     }
@@ -499,10 +489,24 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
     async fn skip_struct_body(&mut self) -> Result<(), WireError> {
         while let Some(field) = self.read_field_begin().await? {
             let start = self.begin_field()?;
-            Box::pin(self.skip_value(field.ty)).await?;
+            self.skip_nested_value(field.ty)?.await?;
             self.end_field(start)?;
         }
         Ok(())
+    }
+
+    /// Box one recursive skip future and charge its actual size before the
+    /// heap allocation.
+    ///
+    /// This is a synchronous helper so the concrete recursive future is not
+    /// part of an async state machine. The budget handle is cloned before the
+    /// future borrows `self`, so the charge does not conflict with that borrow.
+    fn skip_nested_value<'b>(&'b mut self, ty: WireType) -> Result<BoxedSkipFuture<'b>, WireError> {
+        let budget = self.budget_handle();
+        let future = self.skip_value(ty);
+        let size = std::mem::size_of_val(&future);
+        budget.reserve(size)?;
+        Ok(Box::pin(future))
     }
 
     pub(crate) async fn skip_value(&mut self, ty: WireType) -> Result<(), WireError> {
@@ -535,22 +539,22 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
             WireType::List => {
                 let (element, len) = self.read_list_begin().await?;
                 for _ in 0..len {
-                    Box::pin(self.skip_value(element)).await?;
+                    self.skip_nested_value(element)?.await?;
                 }
                 self.leave_container();
             }
             WireType::Set => {
                 let (element, len) = self.read_set_begin().await?;
                 for _ in 0..len {
-                    Box::pin(self.skip_value(element)).await?;
+                    self.skip_nested_value(element)?.await?;
                 }
                 self.leave_container();
             }
             WireType::Map => {
                 let (key, value, len) = self.read_map_begin().await?;
                 for _ in 0..len {
-                    Box::pin(self.skip_value(key)).await?;
-                    Box::pin(self.skip_value(value)).await?;
+                    self.skip_nested_value(key)?.await?;
+                    self.skip_nested_value(value)?.await?;
                 }
                 self.leave_container();
             }

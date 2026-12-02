@@ -54,10 +54,19 @@
 //!   fields are re-emitted.
 //!
 //! Unknown retention is charged against one message-wide budget, including
-//! fields retained by nested structs and unions.
+//! fields retained by nested structs and unions. Replacing a duplicate unknown
+//! id in one struct or result releases the older slot; overwritten union
+//! branches stay charged conservatively.
+//!
+//! Maps and sets are Vec-backed with a canonical sorted representation. Decode
+//! prepays the vector capacity, then performs a stable O(n log n) sort and an
+//! O(n) deduplication pass; the sort scratch is charged separately. A map keeps
+//! the first key position and the last value for duplicate keys, and sorted
+//! equality is order-independent.
 
 #![allow(dead_code)]
 
+mod budget;
 mod collections;
 mod config;
 mod error;

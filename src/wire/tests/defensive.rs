@@ -219,3 +219,108 @@ async fn unknown_retention_budget_names_the_unknown_limit() {
         WireError::UnknownRetentionLimitExceeded { limit: 8 }
     ));
 }
+
+fn named_inner(name: &str) -> Inner {
+    Inner {
+        name: name.to_owned(),
+        value: None,
+        flag: None,
+        unknown_fields: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn unordered_map_and_set_input_is_canonicalized() {
+    let mut body = TBinaryEncoder::new(config());
+    body.field_begin(WireType::String, 1).unwrap();
+    body.write_string("outer").unwrap();
+
+    body.field_begin(WireType::Set, 4).unwrap();
+    body.set_begin(WireType::String, 3).unwrap();
+    for value in ["b", "a", "b"] {
+        body.write_string(value).unwrap();
+    }
+
+    body.field_begin(WireType::Map, 5).unwrap();
+    body.map_begin(WireType::String, WireType::Struct, 3)
+        .unwrap();
+    body.write_string("b").unwrap();
+    named_inner("b").encode(&mut body).unwrap();
+    body.write_string("a").unwrap();
+    named_inner("a-first").encode(&mut body).unwrap();
+    body.write_string("a").unwrap();
+    named_inner("a-last").encode(&mut body).unwrap();
+
+    body.field_begin(WireType::Map, 7).unwrap();
+    body.map_begin(WireType::I32, WireType::List, 3).unwrap();
+    for (key, value) in [(2, "two"), (1, "one"), (2, "two-last")] {
+        body.write_i32(key).unwrap();
+        body.list_begin(WireType::String, 1).unwrap();
+        body.write_string(value).unwrap();
+    }
+    body.field_stop().unwrap();
+    let bytes = body.into_bytes();
+
+    let outer: Outer = decode(&bytes).await;
+    let tags = outer.tags.as_ref().unwrap();
+    assert_eq!(
+        tags.iter().cloned().collect::<Vec<_>>(),
+        vec!["a".to_owned(), "b".to_owned()]
+    );
+    assert_eq!(tags, &WireSet::from(["b".to_owned(), "a".to_owned()]));
+
+    let by_name = outer.by_name.as_ref().unwrap();
+    assert_eq!(
+        by_name
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a", "b"]
+    );
+    assert_eq!(by_name.get(&"a".to_owned()).unwrap().name, "a-last");
+    let expected = WireMap::from([
+        ("b".to_owned(), named_inner("b")),
+        ("a".to_owned(), named_inner("a-last")),
+    ]);
+    assert_eq!(by_name, &expected);
+
+    let numbers = outer.numbers.as_ref().unwrap();
+    assert_eq!(numbers.get(&2).unwrap(), &vec!["two-last".to_owned()]);
+    assert_eq!(numbers.len(), 2);
+
+    let encoded = encode(&outer);
+    let decoded: Outer = decode(&encoded).await;
+    assert_eq!(decoded, outer);
+}
+
+#[tokio::test]
+async fn map_and_set_equality_ignores_construction_order() {
+    let first = WireMap::from([("b".to_owned(), 2), ("a".to_owned(), 1)]);
+    let second = WireMap::from([("a".to_owned(), 1), ("b".to_owned(), 2)]);
+    assert_eq!(first, second);
+
+    let first = WireSet::from(["b".to_owned(), "a".to_owned()]);
+    let second = WireSet::from(["a".to_owned(), "b".to_owned()]);
+    assert_eq!(first, second);
+}
+
+#[tokio::test]
+async fn map_sort_scratch_is_charged() {
+    let mut body = TBinaryEncoder::new(config());
+    body.map_begin(WireType::I32, WireType::I32, 2).unwrap();
+    body.write_i32(2).unwrap();
+    body.write_i32(20).unwrap();
+    body.write_i32(1).unwrap();
+    body.write_i32(10).unwrap();
+    let bytes = body.into_bytes();
+
+    let mut limited = config();
+    limited.max_allocated_bytes = 24;
+    let error = try_decode_with::<WireMap<i32, i32>>(&bytes, limited)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        WireError::AllocationLimitExceeded { limit: 24 }
+    ));
+}

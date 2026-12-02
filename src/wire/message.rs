@@ -56,7 +56,7 @@ impl ThriftValue for ApplicationException {
         encoder.field_stop()
     }
 
-    async fn decode<R: AsyncBufRead + Unpin>(
+    async fn decode<R: AsyncBufRead + Send + Unpin>(
         reader: &mut WireReader<'_, R>,
     ) -> Result<Self, WireError> {
         let mut message = None;
@@ -108,7 +108,7 @@ pub(crate) async fn read_request_framed<R, Args>(
     frame_len: usize,
 ) -> Result<(MessageHeader, Args), WireError>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncBufRead + Send + Unpin,
     Args: ThriftValue,
 {
     let payload = read_frame_payload(reader, config, frame_len).await?;
@@ -150,7 +150,7 @@ pub(crate) async fn read_response_framed<R, Res>(
     frame_len: usize,
 ) -> Result<Reply<Res::Success, Res::Declared>, WireError>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncBufRead + Send + Unpin,
     Res: ThriftResult,
 {
     let payload = read_frame_payload(reader, config, frame_len).await?;
@@ -204,7 +204,7 @@ async fn read_frame_payload<R>(
     frame_len: usize,
 ) -> Result<Vec<u8>, WireError>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncBufRead + Send + Unpin,
 {
     if frame_len > config.max_message_bytes {
         return Err(WireError::MessageBytesLimitExceeded {
@@ -255,7 +255,7 @@ pub(crate) async fn read_request<R, Args>(
     config: WireConfig,
 ) -> Result<(MessageHeader, Args), WireError>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncBufRead + Send + Unpin,
     Args: ThriftValue,
 {
     let mut parser = WireReader::new(reader, config);
@@ -269,7 +269,7 @@ async fn decode_request_args<R, Args>(
     message_type: MessageType,
 ) -> Result<Args, WireError>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncBufRead + Send + Unpin,
     Args: ThriftValue,
 {
     match message_type {
@@ -317,7 +317,7 @@ pub(crate) async fn read_response<R, Res>(
     seqid: i32,
 ) -> Result<Reply<Res::Success, Res::Declared>, WireError>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncBufRead + Send + Unpin,
     Res: ThriftResult,
 {
     let mut parser = WireReader::new(reader, config);
@@ -348,7 +348,7 @@ async fn decode_response_body<R, Res>(
     message_type: MessageType,
 ) -> Result<Reply<Res::Success, Res::Declared>, WireError>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncBufRead + Send + Unpin,
     Res: ThriftResult,
 {
     match message_type {

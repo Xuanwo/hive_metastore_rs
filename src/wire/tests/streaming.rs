@@ -49,7 +49,7 @@ async fn write_random_chunks(mut writer: DuplexStream, bytes: Vec<u8>) {
     writer.shutdown().await.unwrap();
 }
 
-async fn decode_from_stream<T: ThriftValue, R: AsyncBufRead + Unpin>(reader: &mut R) -> T {
+async fn decode_from_stream<T: ThriftValue, R: AsyncBufRead + Send + Unpin>(reader: &mut R) -> T {
     let mut parser = WireReader::new(reader, config());
     Box::pin(T::decode(&mut parser)).await.unwrap()
 }

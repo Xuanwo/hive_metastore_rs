@@ -61,7 +61,7 @@ macro_rules! thrift_enum {
             }
 
             #[allow(clippy::collapsible_match)]
-            async fn decode<R: $crate::wire::AsyncBufRead + Unpin>(
+            async fn decode<R: $crate::wire::AsyncBufRead + Send + Unpin>(
                 reader: &mut $crate::wire::WireReader<'_, R>,
             ) -> Result<Self, $crate::wire::WireError> {
                 Ok(Self::from_i32(reader.read_i32().await?))
@@ -144,7 +144,7 @@ macro_rules! thrift_struct {
             }
 
             #[allow(clippy::collapsible_match)]
-            async fn decode<R: $crate::wire::AsyncBufRead + Unpin>(
+            async fn decode<R: $crate::wire::AsyncBufRead + Send + Unpin>(
                 reader: &mut $crate::wire::WireReader<'_, R>,
             ) -> Result<Self, $crate::wire::WireError> {
                 $(
@@ -202,6 +202,8 @@ macro_rules! thrift_struct {
 /// - On encode, exactly one set known branch is emitted and unknown retention
 ///   is suppressed. If no known branch is set, exactly one retained unknown
 ///   branch is emitted. No branch, or more than one known branch, is an error.
+/// - Replacing or clearing a retained unknown branch does not reclaim its
+///   message-scoped unknown-retention charge; accounting stays conservative.
 macro_rules! thrift_union {
     (
         $(#[$meta:meta])*
@@ -288,7 +290,7 @@ macro_rules! thrift_union {
             }
 
             #[allow(clippy::collapsible_match)]
-            async fn decode<R: $crate::wire::AsyncBufRead + Unpin>(
+            async fn decode<R: $crate::wire::AsyncBufRead + Send + Unpin>(
                 reader: &mut $crate::wire::WireReader<'_, R>,
             ) -> Result<Self, $crate::wire::WireError> {
                 let mut result = Self {
@@ -502,7 +504,7 @@ macro_rules! thrift_result {
             }
 
             #[allow(clippy::collapsible_match)]
-            async fn decode<R: $crate::wire::AsyncBufRead + Unpin>(
+            async fn decode<R: $crate::wire::AsyncBufRead + Send + Unpin>(
                 reader: &mut $crate::wire::WireReader<'_, R>,
             ) -> Result<Self, $crate::wire::WireError> {
                 let mut success: Option<$crate::wire::__thrift_success_type!($($success)?)> = None;

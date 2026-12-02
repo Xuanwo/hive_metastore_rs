@@ -111,6 +111,7 @@ impl Client {
     /// partition must name the same database, table, and catalog. A mixed batch
     /// is rejected before sending.
     pub async fn add_partitions(&self, partitions: &[Partition]) -> Result<i32> {
+        validate_implicit_batch_catalog("add_partitions", partitions)?;
         let route = CatalogRoute::from_object(
             partitions
                 .first()
@@ -339,10 +340,10 @@ impl Client {
             .await?
         {
             Reply::Success(names) => Ok(names),
-            Reply::Declared(GetPartitionNamesError::NoSuchObject(exception)) => {
+            Reply::Declared(GetPartitionNamesError::Meta(exception)) => {
                 Err(server_error(exception))
             }
-            Reply::Declared(GetPartitionNamesError::Meta(exception)) => {
+            Reply::Declared(GetPartitionNamesError::Hive3Meta(exception)) => {
                 Err(server_error(exception))
             }
         }
@@ -537,6 +538,12 @@ impl Client {
             route.name(),
             partition.cat_name.as_deref(),
         )?;
+        validate_partition_scope(
+            "alter_partition",
+            db_name,
+            table_name,
+            std::slice::from_ref(partition),
+        )?;
         let db_name = catalog_db_name(route, db_name)?;
 
         let mut partition = partition.clone();
@@ -578,6 +585,7 @@ impl Client {
         table_name: &str,
         partitions: &[Partition],
     ) -> Result<()> {
+        validate_implicit_batch_catalog("alter_partitions", partitions)?;
         let route = CatalogRoute::from_object(
             partitions
                 .first()
@@ -721,6 +729,32 @@ impl Client {
             Reply::Declared(DropPartitionError::Meta(exception)) => Err(server_error(exception)),
         }
     }
+}
+
+/// Rejects a mixed implicit batch before a catalog route is chosen.
+///
+/// The convenience batch writers derive the catalog from the first partition.
+/// A later partition with a different catalog presence would otherwise be
+/// silently rewritten to the first catalog, or applied to the wrong table when
+/// the first partition omitted its catalog. Both orderings are rejected.
+fn validate_implicit_batch_catalog(rpc: &str, partitions: &[Partition]) -> Result<()> {
+    let Some(first) = partitions.first() else {
+        return Ok(());
+    };
+    let first_catalog = first.cat_name.as_deref();
+    for (index, partition) in partitions.iter().enumerate().skip(1) {
+        if partition.cat_name.as_deref() != first_catalog {
+            return Err(Error::Config(ConfigError::InvalidPartitionBatch {
+                reason: format!(
+                    "{rpc} mixes catalog {:?} in the first partition with catalog {:?} in \
+                     partition {index}; send an explicit catalog for the whole batch instead",
+                    first_catalog,
+                    partition.cat_name.as_deref()
+                ),
+            }));
+        }
+    }
+    Ok(())
 }
 
 /// Verifies that every partition in a batch names the same catalog.

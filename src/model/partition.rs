@@ -13,12 +13,14 @@ thrift_struct! {
     /// Column statistics are owned by the statistics API, not by a partition
     /// edit.
     ///
-    /// `catName` exists in the Hive 2.3, 3.x, and 4.x partition struct, so it
-    /// is safe to read and write on every supported server. Hive 4 adds fields
-    /// 10 (`writeId`) and 11 (`isStatsCompliant`); they stay `None` when the
-    /// server omits them and are preserved when it sends them. An explicit
-    /// non-default catalog is still subject to the routing rules of the RPC
-    /// that sends this value.
+    /// Field 9 (`catName`) is present in the Hive 2.3 IDL, but Hive 2.3 has no
+    /// catalog support and ignores it. Hive 3.1.3 and later use it to select
+    /// the catalog. The client preserves the value on every version, while an
+    /// explicit non-default catalog is rejected on Hive 2.3 instead of relying
+    /// on this field.
+    ///
+    /// Hive 4 adds fields 10 (`writeId`) and 11 (`isStatsCompliant`); they stay
+    /// `None` when the server omits them and are preserved when it sends them.
     #[non_exhaustive]
     #[derive(Default)]
     pub struct Partition {

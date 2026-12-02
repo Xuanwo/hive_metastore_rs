@@ -89,11 +89,21 @@ thrift_struct! {
 }
 
 thrift_result! {
+    /// Result for `get_partition_names`.
+    ///
+    /// Hive 2.3 declares only `MetaException` at field 1. Hive 3.1.3 and 4.0
+    /// declare `NoSuchObjectException` at field 1 and `MetaException` at field
+    /// 2. The two exception structs have the same wire shape, so a field-1
+    /// exception cannot be classified by its payload alone. This result accepts
+    /// `MetaException` at either declared position, which preserves the
+    /// practical server behavior: Hive raises `MetaException` from this RPC on
+    /// every supported version, while `NoSuchObjectException` is not
+    /// distinguishable from it on Hive 3.1.3+.
     pub(crate) struct GetPartitionNamesResult {
         success: Vec<String>,
         throws GetPartitionNamesError {
-            1: NoSuchObject(NoSuchObjectException),
-            2: Meta(MetaException),
+            1: Meta(MetaException),
+            2: Hive3Meta(MetaException),
         }
     }
 }

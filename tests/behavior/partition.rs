@@ -273,34 +273,74 @@ async fn partition_batch_add_lookup_and_alter() {
         .expect("read partitioned table");
     let first = ["2026-12-02", "us"];
     let second = ["2026-12-02", "eu"];
+    let third = ["2026-12-03", "us"];
 
     let added = client
         .add_partitions(&[
             partition_for(&table, &first),
             partition_for(&table, &second),
+            partition_for(&table, &third),
         ])
         .await
         .expect("add partitions");
-    assert_eq!(added, 2);
+    assert_eq!(added, 3);
 
-    let names = vec![partition_name(&first), partition_name(&second)];
+    let all_names = vec![
+        partition_name(&first),
+        partition_name(&second),
+        partition_name(&third),
+    ];
+    let mut listed_names = client
+        .get_partition_names(&db, &table_name, -1)
+        .await
+        .expect("list partition names");
+    listed_names.sort();
+    let mut expected_names = all_names.clone();
+    expected_names.sort();
+    assert_eq!(listed_names, expected_names);
+
+    let requested = vec![partition_name(&first), partition_name(&third)];
     let read = client
-        .get_partitions_by_names(&db, &table_name, &names)
+        .get_partitions_by_names(&db, &table_name, &requested)
         .await
         .expect("get partitions by name");
     assert_eq!(read.len(), 2);
+    let mut read_values = read
+        .iter()
+        .map(|partition| partition.values.clone())
+        .collect::<Vec<_>>();
+    read_values.sort();
+    assert_eq!(
+        read_values,
+        vec![
+            first.map(str::to_owned).to_vec(),
+            third.map(str::to_owned).to_vec(),
+        ]
+    );
 
     let filtered = client
-        .get_partitions_by_filter(&db, &table_name, &format!("dt = '{}'", first[0]), -1)
+        .get_partitions_by_filter(&db, &table_name, "region = 'us'", -1)
         .await
         .expect("get partitions by filter");
     assert_eq!(filtered.len(), 2);
+    let mut filtered_values = filtered
+        .iter()
+        .map(|partition| partition.values.clone())
+        .collect::<Vec<_>>();
+    filtered_values.sort();
+    assert_eq!(
+        filtered_values,
+        vec![
+            first.map(str::to_owned).to_vec(),
+            third.map(str::to_owned).to_vec(),
+        ]
+    );
 
     let mut mutated = client
         .get_partitions(&db, &table_name, -1)
         .await
         .expect("list partitions");
-    assert_eq!(mutated.len(), 2);
+    assert_eq!(mutated.len(), 3);
     for partition in &mut mutated {
         partition
             .parameters
@@ -315,12 +355,12 @@ async fn partition_batch_add_lookup_and_alter() {
         .get_partitions(&db, &table_name, -1)
         .await
         .expect("list altered partitions");
-    assert_eq!(altered.len(), 2);
+    assert_eq!(altered.len(), 3);
     for partition in &altered {
         assert_eq!(parameter(partition, "hmrs.batch"), Some(&"yes".to_owned()));
     }
 
-    for values in [first, second] {
+    for values in [first, second, third] {
         assert!(
             client
                 .drop_partition(&db, &table_name, &values.map(str::to_owned), false)

@@ -8,16 +8,16 @@ use tokio::net::TcpListener;
 
 use crate::client::rpc::catalog::{GetCatalogsArgs, GetCatalogsResponse, GetCatalogsResult};
 use crate::client::rpc::{
-    AddPartitionArgs, AddPartitionResult, AlterPartitionsArgs, AlterPartitionsResult,
-    DropPartitionArgs, DropPartitionResult, GetPartitionArgs, GetPartitionNamesArgs,
-    GetPartitionNamesResult, GetPartitionResult, GetPartitionsByFilterArgs,
-    GetPartitionsByFilterResult,
+    AddPartitionArgs, AddPartitionResult, AlterPartitionArgs, AlterPartitionResult,
+    AlterPartitionsArgs, AlterPartitionsResult, DropPartitionArgs, DropPartitionResult,
+    GetPartitionArgs, GetPartitionNamesArgs, GetPartitionNamesResult, GetPartitionResult,
+    GetPartitionsByFilterArgs, GetPartitionsByFilterResult,
 };
-use crate::error::Error;
-use crate::model::Partition;
+use crate::error::{ConfigError, Error};
+use crate::model::{MetaException, Partition};
 use crate::wire::{
-    ApplicationExceptionKind, ThriftValue, WireConfig, read_request, write_application_exception,
-    write_response,
+    ApplicationExceptionKind, ThriftValue, WireConfig, WireType, read_request,
+    write_application_exception, write_response,
 };
 
 use super::builder;
@@ -304,4 +304,189 @@ async fn explicit_hive_add_sets_the_catalog_on_the_partition() {
     result.expect("add partition");
     assert_eq!(args.new_part.cat_name.as_deref(), Some("hive"));
     assert_eq!(args.new_part.db_name, "analytics");
+}
+
+// Hive 2.3.7 uses field 1 for MetaException on get_partition_names.
+// Hive 3.1.3 and 4.0.0 use field 2 for MetaException.
+crate::wire::thrift_result! {
+    struct Hive23PartitionNamesResult {
+        success: Vec<String>,
+        throws Hive23PartitionNamesError {
+            1: Meta(MetaException),
+        }
+    }
+}
+
+#[tokio::test]
+async fn partition_names_maps_hive_23_meta_exception() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let result =
+        Hive23PartitionNamesResult::declared(Hive23PartitionNamesError::Meta(MetaException {
+            message: "test authorization failure".to_owned(),
+            unknown_fields: Default::default(),
+        }));
+
+    let (_, error) = tokio::join!(
+        serve::<GetPartitionNamesArgs, _>(listener, "get_partition_names", result),
+        client.get_partition_names("analytics", "events", -1),
+    );
+    assert!(
+        matches!(
+            error,
+            Err(Error::Server(
+                crate::error::ServerError::MetaException { .. }
+            ))
+        ),
+        "expected Hive's MetaException, got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn implicit_add_batch_rejects_mixed_catalog_order() {
+    for (first, second) in [(Some("archive"), None), (None, Some("archive"))] {
+        let mut first_partition = partition("analytics", "events", "old");
+        first_partition.cat_name = first.map(str::to_owned);
+        let mut second_partition = partition("analytics", "events", "new");
+        second_partition.cat_name = second.map(str::to_owned);
+        let client = builder(&["thrift://127.0.0.1:1"]).build().expect("client");
+        let error = client
+            .add_partitions(&[first_partition, second_partition])
+            .await
+            .expect_err("mixed implicit catalogs must be rejected before connecting");
+        assert!(
+            matches!(
+                error,
+                Error::Config(ConfigError::InvalidPartitionBatch { .. })
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn implicit_alter_batch_rejects_mixed_catalog_order() {
+    for (first, second) in [(Some("archive"), None), (None, Some("archive"))] {
+        let mut first_partition = partition("analytics", "events", "old");
+        first_partition.cat_name = first.map(str::to_owned);
+        let mut second_partition = partition("analytics", "events", "new");
+        second_partition.cat_name = second.map(str::to_owned);
+        let client = builder(&["thrift://127.0.0.1:1"]).build().expect("client");
+        let error = client
+            .alter_partitions("analytics", "events", &[first_partition, second_partition])
+            .await
+            .expect_err("mixed implicit catalogs must be rejected before connecting");
+        assert!(
+            matches!(
+                error,
+                Error::Config(ConfigError::InvalidPartitionBatch { .. })
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn alter_partition_rejects_conflicting_table_identity() {
+    let client = builder(&["thrift://127.0.0.1:1"]).build().expect("client");
+    let from_other = partition("analytics", "other_events", "2026-12-02");
+    let error = client
+        .alter_partition("analytics", "events", &from_other)
+        .await
+        .expect_err("a mismatched partition identity must be rejected before connecting");
+    assert!(
+        matches!(
+            error,
+            Error::Config(ConfigError::InvalidPartitionBatch { .. })
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn alter_partition_rejects_conflicting_database_identity() {
+    let client = builder(&["thrift://127.0.0.1:1"]).build().expect("client");
+    let from_other = partition("other_analytics", "events", "2026-12-02");
+    let error = client
+        .alter_partition("analytics", "events", &from_other)
+        .await
+        .expect_err("a mismatched partition identity must be rejected before connecting");
+    assert!(
+        matches!(
+            error,
+            Error::Config(ConfigError::InvalidPartitionBatch { .. })
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn hive4_partition_fields_survive_get_mutate_alter() {
+    let col_stats = [
+        12, 0, 1, // struct statsDesc
+        2, 0, 1, 0, // bool isTblLevel = false
+        11, 0, 2, 0, 0, 0, 9, b'a', b'n', b'a', b'l', b'y', b't', b'i', b'c', b's', 11, 0, 3, 0, 0,
+        0, 6, b'e', b'v', b'e', b'n', b't', b's', 0, // end statsDesc
+        15, 0, 2, 12, 0, 0, 0, 0, // empty list<ColumnStatisticsObj>
+        0, // end ColumnStatistics
+    ];
+    let file_metadata = [
+        3, 0, 1, 1, // byte type
+        3, 0, 2, 1, // byte version
+        15, 0, 3, 11, 0, 0, 0, 1, // one binary entry
+        0, 0, 0, 3, 0, 255, 1, // entry value
+        0, // end FileMetadata
+    ];
+    let mut from_hive = partition("analytics", "events", "a");
+    from_hive.cat_name = Some("archive".to_owned());
+    from_hive.write_id = Some(-1);
+    from_hive.is_stats_compliant = Some(false);
+    from_hive
+        .unknown_fields
+        .insert(12, WireType::Struct, col_stats.to_vec())
+        .unwrap();
+    from_hive
+        .unknown_fields
+        .insert(13, WireType::Struct, file_metadata.to_vec())
+        .unwrap();
+
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let values = vec!["a".to_owned()];
+    let (_, result) = tokio::join!(
+        serve_after_catalog_probe::<GetPartitionArgs, _>(
+            listener,
+            "get_partition",
+            GetPartitionResult::success(from_hive),
+        ),
+        client.get_partition_in("archive", "analytics", "events", &values),
+    );
+    let mut read = result.expect("get partition");
+    read.parameters
+        .insert("edited".to_owned(), "yes".to_owned());
+
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let (args, result) = tokio::join!(
+        serve_after_catalog_probe::<AlterPartitionArgs, _>(
+            listener,
+            "alter_partition",
+            AlterPartitionResult::empty(),
+        ),
+        client.alter_partition("analytics", "events", &read),
+    );
+    result.expect("alter partition");
+    assert_eq!(args.db_name, "@archive#analytics");
+    assert_eq!(args.new_part.cat_name.as_deref(), Some("archive"));
+    assert_eq!(args.new_part.write_id, Some(-1));
+    assert_eq!(args.new_part.is_stats_compliant, Some(false));
+    assert_eq!(args.new_part.parameters.get("edited").unwrap(), "yes");
+    assert_eq!(
+        args.new_part.unknown_fields().get(12).unwrap().bytes(),
+        col_stats
+    );
+    assert_eq!(
+        args.new_part.unknown_fields().get(13).unwrap().bytes(),
+        file_metadata
+    );
 }

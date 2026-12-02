@@ -1,0 +1,295 @@
+# Migrating from `hive_metastore` 0.3 to 0.4
+
+`0.4` replaces the generated `volo` / `volo-thrift` / `pilota` client with a
+native Tokio client. This guide covers the dependency, client, model, RPC, and
+error changes. It does not describe every RPC that the generated 0.3 API
+exposed; the [coverage](#rpc-coverage) section lists what is implemented today.
+
+## Dependency changes
+
+Remove the generated-runtime dependencies from the HMS integration:
+
+```toml
+# 0.3
+[dependencies]
+hive_metastore = "0.3.0"
+volo-thrift = "0.11.2"
+```
+
+```toml
+# 0.4
+[dependencies]
+hive_metastore = "0.4.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+`volo`, `volo-thrift`, and `pilota` are no longer part of the public API.
+Applications may still depend on them for other crates; they are not required
+by `hive_metastore`.
+
+The default feature set is empty. The new `tls` feature adds TLS and mTLS:
+
+```toml
+hive_metastore = { version = "0.4.0", features = ["tls"] }
+```
+
+`0.4` requires Rust 1.85, the same MSRV as `0.3`.
+
+## Client construction
+
+The 0.3 generated client was built from a volo address and codec:
+
+```rust
+use hive_metastore::{GetTableRequest, ThriftHiveMetastoreClientBuilder};
+use volo_thrift::MaybeException;
+
+let address: std::net::SocketAddr = "127.0.0.1:9083".parse()?;
+let client = ThriftHiveMetastoreClientBuilder::new("hms")
+    .address(address)
+    .build();
+
+let response = client
+    .get_table_req(GetTableRequest {
+        db_name: "default".into(),
+        tbl_name: "users".into(),
+        capabilities: None,
+    })
+    .await?;
+
+match response {
+    MaybeException::Ok(result) => {
+        let table = result.table;
+        let database = table.db_name.unwrap_or_default();
+        let name = table.table_name.unwrap_or_default();
+        println!("found {database}.{name}");
+    }
+    MaybeException::Exception(exception) => {
+        eprintln!("get_table_req failed: {exception:?}");
+    }
+}
+```
+
+The native client is configured once and is cheap to clone:
+
+```rust
+use hive_metastore::Client;
+
+let client = Client::builder()
+    .uri("thrift://127.0.0.1:9083")
+    .build()?;
+
+let table = client.get_table("default", "users").await?;
+println!("found {}.{}", table.db_name, table.table_name);
+```
+
+`Client::builder()` owns the endpoint list, connection pool, deadlines, and
+retry policy. `uri` and `uris` accept one or more comma-separated
+`thrift://host:port` endpoints; they are tried in the order supplied. A clone
+shares the same endpoints and pool.
+
+`get_table` uses the `get_table_req` RPC on every supported Hive version, so a
+direct `get_table_req` call in 0.3 becomes `get_table` in 0.4. There is no need
+to construct a `GetTableRequest` for the common lookup.
+
+## Models
+
+The 0.4 models follow the Hive 4.0.0 IDL names and use Rust strings and maps
+instead of `pilota::FastStr` and `pilota::AHashMap`. The common shape change is
+that IDL-required fields are plain values and IDL-optional fields are `Option`.
+0.3 wrapped almost every field in `Option`.
+
+| 0.3 | 0.4 |
+| --- | --- |
+| `Database.name: Option<FastStr>` | `Database.name: String` |
+| `Database.parameters: Option<AHashMap<FastStr, FastStr>>` | `Database.parameters: Map<String, String>` |
+| `Table.table_name: Option<FastStr>` | `Table.table_name: String` |
+| `FieldSchema.r#type: Option<FastStr>` | `FieldSchema.field_type: String` |
+| `StorageDescriptor.cols` | `StorageDescriptor.columns` |
+| `StorageDescriptor.bucket_cols` | `StorageDescriptor.bucket_columns` |
+| `StorageDescriptor.sort_cols` | `StorageDescriptor.sort_columns` |
+| `StorageDescriptor.stored_as_sub_directories` | `StorageDescriptor.stored_as_subdirectories` |
+| `PrincipalType` newtype with `USER`/`ROLE`/`GROUP` constants | `#[non_exhaustive]` enum with the same variants |
+
+Construct models through their builders instead of struct literals:
+
+```rust
+use hive_metastore::model::{Database, StorageDescriptor, Table};
+
+let database = Database::builder("analytics")
+    .description("analytics data")
+    .location_uri("file:/tmp/analytics")
+    .parameter("owner", "data-platform")
+    .build();
+
+let table = Table::builder("analytics", "events")
+    .sd(StorageDescriptor::builder()
+        .location("file:/tmp/analytics/events")
+        .build())
+    .parameter("table_type", "EXTERNAL_TABLE")
+    .build();
+```
+
+All public models are `#[non_exhaustive]`, so downstream code cannot use a
+struct literal to construct them. Read a model, mutate its public fields, and
+write it back:
+
+```rust
+let mut database = client.get_database("analytics").await?;
+database.parameters.insert("owner".to_owned(), "data-platform".to_owned());
+client.alter_database("analytics", &database).await?;
+```
+
+Fields defined by the pinned IDL but not modelled by this client are retained
+as exact wire bytes. An edit therefore does not drop metadata written by a
+newer Hive release. Known optional fields distinguish absent from explicitly
+encoded default values.
+
+## RPC signatures and return values
+
+0.3 methods returned `Result<MaybeException<T, Exception>, volo_thrift::ClientError>`.
+Callers matched `MaybeException::Ok` versus `MaybeException::Exception` and
+handled declared Thrift exceptions themselves.
+
+0.4 methods return `Result<T, hive_metastore::Error>`:
+
+- A declared HMS exception becomes `Error::Server(ServerError::...)`. Variant
+  names match the IDL exception names, for example
+  `ServerError::NoSuchObjectException` and
+  `ServerError::AlreadyExistsException`. An exception this client does not model
+  is `ServerError::Unknown { name, message }`.
+- A version-gated RPC that the connected server does not implement becomes
+  `Error::Unsupported`.
+- Transport, protocol, timeout, and authentication failures use their own
+  `Error` variants instead of `volo_thrift::ClientError`.
+
+String and list arguments use `&str` and slices rather than `FastStr` and
+`Vec<FastStr>`:
+
+```rust
+// 0.3
+client
+    .get_database("analytics".into())
+    .await?;
+
+// 0.4
+client.get_database("analytics").await?;
+```
+
+Methods that create or alter objects take a reference to the typed model:
+`create_database(&database)`, `create_table(&table)`,
+`alter_database(name, &database)`, and
+`alter_table(db_name, table_name, &table)`.
+
+## Catalog routing
+
+0.3 exposed raw IDL model fields such as `Database.catalog_name` and
+`Table.cat_name`, and callers used the `@catalog#database` string convention
+directly. 0.4 keeps those fields and adds explicit routing methods:
+
+- `get_database` / `create_table` and other convenience methods omit the
+  catalog and use the server's configured default catalog.
+- `get_database_in("hive", "analytics")` and the other `*_in` methods always
+  name a catalog.
+- A model read back from a catalog carries `catalog_name` / `cat_name`; the
+  convenience methods honor it so a read/modify/write cycle stays in the same
+  catalog.
+
+Catalog RPCs and explicit routing require Hive 3.1.3 or later. Hive 2.3 returns
+`Error::Unsupported` before a database or table request is sent. Do not pass an
+already encoded `@catalog#database` string to an `*_in` method: the client owns
+that encoding and rejects empty or delimiter-containing values.
+
+## Authentication and TLS
+
+`0.4` makes the transport and authentication policy explicit:
+
+```rust
+use hive_metastore::Client;
+use hive_metastore::sasl::{PlainMechanism, SaslConfig};
+use hive_metastore::transport::{AuthMode, TransportConfig};
+
+let client = Client::builder()
+    .uri("thrift://hms.example.com:9083")
+    .transport(TransportConfig::builder().auth(AuthMode::Sasl).build()?)
+    .sasl(SaslConfig::new(PlainMechanism::new("alice", "secret")))
+    .build()?;
+```
+
+Both the transport's `AuthMode::Sasl` and the `SaslConfig` are required.
+A builder that selects `AuthMode::Sasl` without calling `.sasl(...)` still
+builds, but the first RPC fails with
+`ConfigError::SaslHandshakeRequired` before dialing. SASL cannot be combined
+with `TFramedTransport`; the builder rejects that combination with
+`ConfigError::SaslWithFramedTransport`.
+
+`PLAIN` requires a trusted TLS connection by default. Plaintext credentials
+are sent only after an explicit
+`PlainMechanism::with_allow_plaintext_credentials(true)` opt-in. The `tls`
+feature provides `TlsConfig` and `ClientIdentity`; it does not choose a crypto
+provider. Pass a provider to `TlsConfig::with_crypto_provider` or install a
+rustls process default.
+
+Kerberos/GSSAPI lives in the separate `hive_metastore_kerberos` crate. The core
+crate never links a Kerberos library.
+
+`set_ugi` is a client-level identity, not a per-call argument:
+
+```rust
+let client = Client::builder()
+    .uri("thrift://127.0.0.1:9083")
+    .ugi("alice", ["analytics"])
+    .build()?;
+```
+
+A `ugi` is rejected when the client authenticates with SASL.
+
+## Errors, retries, and failover
+
+The 0.4 client adds connection pooling, endpoint failover, and retry safety.
+Applications should review any retry loop that wrapped 0.3 calls:
+
+- Connection setup failures happen before a request is written and may fail
+  over even for mutating RPCs.
+- Read-only RPCs may fail over after any failure before a complete reply.
+- Mutating RPCs are never retried after request bytes may have reached the
+  server. The failure is returned as `Error::UncertainOutcome`; the operation
+  may or may not have been executed.
+
+`Error::is_uncertain()` reports the last case. Retryability is intentionally
+not encoded as a single flag because it also depends on the RPC semantics and
+the remaining request deadline.
+
+## RPC coverage
+
+`0.4` implements the following domains:
+
+- Database: create, get, list, alter, drop, and catalog-qualified forms.
+- Table: create, get (`get_table_req`), get by name, list, alter, rename through
+  `alter_table`, conditional `alter_table_req`, and drop.
+- Catalog: create, get, list, alter, and drop.
+- Partition: add (single and batch), get, list, name lookup, filtered lookup,
+  batch lookup, alter (single and batch), and drop.
+- Table and partition column statistics: legacy update/read/delete, plus Hive 4
+  engine-scoped requests and write-ID/snapshot request fields.
+- Locks and transaction heartbeats: `lock`, `check_lock`, `unlock`, and
+  `heartbeat`.
+
+The generated 0.3 API exposed every RPC in the IDL. RPCs outside the list above
+(for example functions, roles and privileges, indexes, delegation tokens, or
+`get_meta_conf`) are not part of the 0.4 typed API. Applications that need them
+should stay on `0.3` for now and open an issue describing the missing domain.
+
+## Migration checklist
+
+- Remove direct `volo`, `volo-thrift`, and `pilota` usage from the HMS
+  integration.
+- Replace `ThriftHiveMetastoreClientBuilder` with `Client::builder()`.
+- Replace `MaybeException` matching with `Result` and `Error::Server`.
+- Replace struct literals with `builder()` calls and update renamed fields.
+- Replace `FastStr` / `AHashMap` arguments and fields with `&str`, `String`, and
+  `Map`.
+- Change `get_table_req` lookups to `get_table` unless request-level fields are
+  required.
+- Review retry loops for `Error::UncertainOutcome` on mutating RPCs.
+- Check that any RPC outside the implemented domains is either unused or still
+  served by `0.3`.

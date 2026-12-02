@@ -5,16 +5,13 @@
 [Latest Version]: https://img.shields.io/crates/v/hive_metastore.svg
 [crates.io]: https://crates.io/crates/hive_metastore
 
-`hive_metastore` is a pure-Rust, Tokio-native client for the Apache Hive Metastore (HMS).
+`hive_metastore` is a pure-Rust, Tokio-native client for the Apache Hive Metastore (HMS). It speaks the HMS Thrift binary protocol directly and does not depend on a Thrift framework, a C compiler, or a system Kerberos library.
 
 ## Status
 
-The repository is being rewritten for `0.4`: the client will speak the HMS Thrift protocol directly instead of relying on an external Thrift framework, so the default build stays pure Rust with no C or system Kerberos dependencies.
+`0.4` is the native-client release. It removes the generated `volo` / `volo-thrift` / `pilota` API used by `0.3`, adds typed Database, Table, Catalog, Partition, column-statistics, and lock domains, and keeps unknown IDL fields across a read/modify/write cycle.
 
-`main` exposes the first typed HMS domains: Database and Table CRUD with
-field-preserving public models, Catalog CRUD, and an L3 behavior suite against
-pinned Hive 2.3.7, 3.1.3, and 4.0.0 images. The latest published release is
-`0.3.0`; its API, examples, and documentation remain available:
+The previous `0.3.0` release remains available with its generated API, examples, and documentation:
 
 - [crates.io](https://crates.io/crates/hive_metastore/0.3.0)
 - [docs.rs](https://docs.rs/hive_metastore/0.3.0)
@@ -22,7 +19,7 @@ pinned Hive 2.3.7, 3.1.3, and 4.0.0 images. The latest published release is
 - [0.3 README](https://github.com/Xuanwo/hive_metastore_rs/blob/release/0.3/README.md)
 - [0.3 Quick Start](https://github.com/Xuanwo/hive_metastore_rs/blob/f248cb6916cd3bca8ef6d66cf28d966c124a0802/README.md#quick-start) — the working example was added after the `v0.3.0` tag
 
-The `release/0.3` branch is frozen at `v0.3.0` and receives critical fixes only.
+The `release/0.3` branch is frozen at `v0.3.0` and receives critical fixes only. See [MIGRATION.md](./MIGRATION.md) for the `0.3` to `0.4` changes.
 
 ## Usage
 
@@ -48,22 +45,23 @@ client.alter_table("analytics", "events", &table).await?;
 # }
 ```
 
-Models follow the Hive 4.0.0 IDL and are `#[non_exhaustive]`. Known optional
-fields preserve `None` versus `Some(default)`, and fields this client does not
-model are retained as exact wire bytes across a read/modify/write cycle.
+Models follow the Hive 4.0.0 IDL and are `#[non_exhaustive]`. Known optional fields preserve `None` versus `Some(default)`, and fields this client does not model are retained as exact wire bytes across a read/modify/write cycle.
+
+## Domains
+
+- **Database and Table** CRUD, listing, lookup, rename through `alter_table`, and conditional alter.
+- **Catalog** CRUD and explicit catalog routing.
+- **Partition** create, batch create, lookup, list, filtered list, alter, batch alter, and drop.
+- **Column statistics** for tables and partitions, including Hive 4 engine-scoped requests and write-ID/snapshot request fields.
+- **Locks and transaction heartbeats**, with the renewal and uncertain-outcome contracts documented in the `lock` module.
+- **Transports**: Hive `TBufferedTransport`, `TFramedTransport`, and optional TLS/mTLS.
+- **Authentication**: no authentication, non-secure `set_ugi`, SASL `PLAIN`, and Kerberos `GSSAPI` through the companion crate.
 
 ## Hive versions and catalog routing
 
-Catalog management and explicit catalog routing require Hive 3.1.3 or later.
-The client probes `get_catalogs` on the exact connection that will serve the
-request; a failover or reconnect probes again. Hive 2.3 answers
-`UNKNOWN_METHOD`, so an explicit catalog request fails with
-`Error::Unsupported` before any database or table operation is sent.
+Catalog management and explicit catalog routing require Hive 3.1.3 or later. The client probes `get_catalogs` on the exact connection that will serve the request; a failover or reconnect probes again. Hive 2.3 answers `UNKNOWN_METHOD`, so an explicit catalog request fails with `Error::Unsupported` before any database or table operation is sent.
 
-An omitted catalog and an explicit `"hive"` are different requests. Default
-convenience methods such as `get_database` and `create_table` omit the catalog
-and use the server's configured default, even when that default is not named
-`hive`. The `*_in` methods always name a catalog:
+An omitted catalog and an explicit `"hive"` are different requests. Default convenience methods such as `get_database` and `create_table` omit the catalog and use the server's configured default, even when that default is not named `hive`. The `*_in` methods always name a catalog:
 
 ```rust,no_run
 # async fn example(client: &hive_metastore::Client) -> Result<(), hive_metastore::Error> {
@@ -76,10 +74,7 @@ client.get_database_in("hive", "analytics").await?;
 # }
 ```
 
-Database and Table objects read back from a catalog carry `catalog_name` /
-`cat_name`. The default convenience methods honor those fields, so a
-read/modify/write cycle stays in its original catalog. The `_in` methods reject
-an object whose embedded catalog disagrees with the routing argument.
+Database and Table objects read back from a catalog carry `catalog_name` / `cat_name`. The default convenience methods honor those fields, so a read/modify/write cycle stays in its original catalog. The `_in` methods reject an object whose embedded catalog disagrees with the routing argument.
 
 | Request | Omitted catalog | Explicit catalog |
 | --- | --- | --- |
@@ -92,17 +87,71 @@ an object whose embedded catalog disagrees with the routing argument.
 | `create_table` | No `catName` | `Table.catName` |
 | `alter_table_req` | No `catName` | `AlterTableRequest.catName` |
 
-The catalog name is encoded as `@<catalog>#<database>` for the legacy
-string-addressed RPCs. Because the client owns that encoding, legacy database
-names and patterns must already be unqualified: the `*_in` methods reject
-empty values, values starting with `@`, and values ending with `#` or `!`
-before sending. Those forms would otherwise be parsed as a different Hive
-request. Hive 2.3 keeps working through the omitted-catalog methods.
+The catalog name is encoded as `@<catalog>#<database>` for the legacy string-addressed RPCs. Because the client owns that encoding, legacy database names and patterns must already be unqualified: the `*_in` methods reject empty values, values starting with `@`, and values ending with `#` or `!` before sending. Those forms would otherwise be parsed as a different Hive request. Hive 2.3 keeps working through the omitted-catalog methods.
+
+## Authentication and TLS
+
+`TransportConfig` selects framing, the authentication mode, and optional TLS. `AuthMode::Sasl` is mutually exclusive with `TFramedTransport`, because the SASL handshake runs on the raw byte stream and post-handshake records carry their own framing.
+
+SASL `PLAIN` is built into the core crate. It requires a trusted TLS connection unless the caller explicitly opts in to plaintext credentials:
+
+```rust,no_run
+use hive_metastore::Client;
+use hive_metastore::sasl::{PlainMechanism, SaslConfig};
+use hive_metastore::transport::{AuthMode, TransportConfig};
+
+# fn example() -> Result<(), hive_metastore::Error> {
+// PLAIN requires trusted TLS. A test endpoint without TLS must opt in
+// explicitly with PlainMechanism::with_allow_plaintext_credentials(true).
+let client = Client::builder()
+    .uri("thrift://hms.example.com:9083")
+    .transport(TransportConfig::builder().auth(AuthMode::Sasl).build()?)
+    .sasl(SaslConfig::new(PlainMechanism::new("alice", "secret")))
+    .build()?;
+# Ok(())
+# }
+```
+
+Both `.transport(...auth(AuthMode::Sasl))` and `.sasl(SaslConfig)` are required. `Client::builder().build()` accepts a SASL transport without a `SaslConfig`, but the first RPC then fails with `ConfigError::SaslHandshakeRequired` before dialing.
+
+The `tls` feature adds rustls-based TLS and mTLS. It deliberately does not enable a crypto provider, so the default dependency graph stays free of C and assembly code. Select a provider with `TlsConfig::with_crypto_provider` or install a rustls process default.
+
+Kerberos/GSSAPI lives in the separate [`hive_metastore_kerberos`](https://crates.io/crates/hive_metastore_kerberos) crate. It depends on `hive_metastore`, never the other way around, so applications that do not need Kerberos do not inherit a native GSSAPI dependency through Cargo feature unification. The core crate and its dependency graph stay free of native Kerberos libraries.
+
+## Hive compatibility and test coverage
+
+The CI matrix runs the behavior suite against pinned Hive 2.3.7, 3.1.3, and 4.0.0 images over both buffered and framed transports, plus a non-`hive` default catalog and a Kerberos L4 stack.
+
+| Area | Hive 2.3.7 | Hive 3.1.3 | Hive 4.0.0 |
+| --- | --- | --- | --- |
+| Database, Table, Partition CRUD | Yes | Yes | Yes |
+| `get_table` via `get_table_req` | Yes | Yes | Yes |
+| Catalog CRUD and explicit catalog routing | `Error::Unsupported` | Yes | Yes |
+| Conditional alter (`expectedParameter*`) | `Error::Unsupported` | `Error::Unsupported` | Yes |
+| Column statistics | Legacy update/read; explicit catalog rejected | Legacy update/read/delete; scoped requests rejected | Legacy and engine-scoped |
+| Locks and heartbeats | Not exercised | Yes | Yes |
+| SASL and Kerberos L4 | Not exercised | `auth`, `auth-int`, `auth-conf` | `auth`, `auth-int`, `auth-conf` |
+
+Hive 2.3 exercises the non-transactional table-statistics update and read against the default catalog, then verifies that explicit catalog requests are rejected without changing those statistics. Hive 3.1.3 exercises the legacy table and partition statistics paths and rejects engine- and write-ID/snapshot-scoped requests as `Error::Unsupported`. Hive 4.0.0 exercises the legacy paths and the engine-scoped paths, including per-engine isolation. Write-ID/snapshot-scoped request construction and validation are covered by unit tests, not by a successful real-HMS update in this matrix.
+
+## Errors, retries, and failover
+
+`Error` separates configuration, transport, timeout, protocol, authentication, TLS, server-exception, unsupported-feature, and uncertain-outcome failures. A declared HMS exception maps to `Error::Server` with a typed `ServerError` variant.
+
+The client retries only when it can do so safely:
+
+- Connection setup failures happen before a business request is written and may fail over even for mutating RPCs.
+- Read-only RPCs may fail over after any failure before a complete reply.
+- Mutating RPCs are never retried once request bytes may have reached the server. Such a failure is returned as `Error::UncertainOutcome`.
+
+`connect_timeout`, `attempt_timeout`, and `request_timeout` bound one connection attempt, one request attempt, and the whole logical call across failover attempts.
 
 ## Workspace
 
 - `hive_metastore` — the core client. It stays pure Rust with no C or system Kerberos dependencies.
-- `hive_metastore_kerberos` — companion crate for Kerberos/GSSAPI authentication. It depends on `hive_metastore`, never the other way around. 0.4 supports Linux with the system MIT GSSAPI library; see the [crate README](./hive_metastore_kerberos/README.md) for the credential and service-principal matrix. The core crate and its dependency graph stay free of native Kerberos libraries.
+- `hive_metastore_kerberos` — companion crate for Kerberos/GSSAPI authentication. 0.4 supports Linux with the system MIT GSSAPI library; see the [crate README](./hive_metastore_kerberos/README.md) for the credential and service-principal matrix.
+
+The MSRV is Rust 1.85.
 
 ## Contributing
 

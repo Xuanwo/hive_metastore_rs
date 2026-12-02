@@ -54,6 +54,27 @@ jobs:
             exit 1
           fi
 
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Update
+        run: rustup update
+
+      # This job intentionally does not install libkrb5-dev. The core crate must
+      # build its all-features docs from pure Rust dependencies, like docs.rs.
+      - name: Build core docs with all features
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc -p hive_metastore --all-features --no-deps
+
+      - name: Verify the core package
+        run: cargo package -p hive_metastore
+
+      - name: Check the companion package contents
+        run: cargo package -p hive_metastore_kerberos --list
+
   msrv:
     runs-on: ubuntu-latest
     steps:

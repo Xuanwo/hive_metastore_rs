@@ -8,12 +8,25 @@ repository = "https://github.com/Xuanwo/hive_metastore_rs"
 edition = "2024"
 license = "Apache-2.0"
 name = "hive_metastore"
-version = "0.4.0-alpha.0"
+version = "0.4.0"
 rust-version = "1.85"
+readme = "README.md"
+include = [
+    "/src",
+    "/tests",
+    "/thrift_idl",
+    "/README.md",
+    "/MIGRATION.md",
+    "/LICENSE",
+    "/Cargo.toml",
+]
 
 [workspace]
 members = [".", "hive_metastore_kerberos"]
 resolver = "3"
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = []

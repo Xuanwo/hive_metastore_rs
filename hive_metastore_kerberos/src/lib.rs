@@ -72,3 +72,9 @@ mod negotiation;
 mod session;
 
 pub use mechanism::{DEFAULT_SERVICE_PRINCIPAL, KerberosCredential, KerberosMechanism};
+
+// Run the README example as a doctest so the published setup cannot drift from
+// the API. The cfg keeps this helper out of the rendered docs.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

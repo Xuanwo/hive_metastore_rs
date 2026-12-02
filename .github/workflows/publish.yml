@@ -18,7 +18,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci.yml
 
-  publish:
+  publish-core:
     needs: ci
     runs-on: ubuntu-latest
     # The environment name is part of the crates.io trusted publisher identity.
@@ -27,35 +27,110 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - name: Require a stable version tag
+      - name: Require a stable version tag and matching crate versions
         run: |
           if ! [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "refusing non-stable tag: ${GITHUB_REF_NAME}"
             exit 1
           fi
-
-      - name: Require the tag to match the crate version
-        run: |
-          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "hive_metastore") | .version')"
           tag="${GITHUB_REF_NAME#v}"
-          if [ "$version" != "$tag" ]; then
-            echo "tag ${tag} does not match crate version ${version}"
+          metadata="$(cargo metadata --no-deps --format-version 1)"
+          core="$(jq -r '.packages[] | select(.name == "hive_metastore") | .version' <<<"$metadata")"
+          kerberos="$(jq -r '.packages[] | select(.name == "hive_metastore_kerberos") | .version' <<<"$metadata")"
+          if [ "$core" != "$tag" ] || [ "$kerberos" != "$tag" ]; then
+            echo "tag ${tag} does not match hive_metastore ${core} and hive_metastore_kerberos ${kerberos}"
             exit 1
+          fi
+
+      - name: Check whether this core version is already published
+        id: published
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if curl -fsS -H "User-Agent: hive_metastore_rs-release" \
+            "https://crates.io/api/v1/crates/hive_metastore/${version}" >/dev/null; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
           fi
 
       # Pinned to v1.0.5. This job mints the crates.io token, so it does not follow the moving v1 branch.
       - uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18
+        if: steps.published.outputs.published != 'true'
         id: auth
 
-      - name: Publish to crates.io
+      - name: Publish hive_metastore
+        if: steps.published.outputs.published != 'true'
         run: cargo publish --package hive_metastore
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
+  publish-kerberos:
+    needs: publish-core
+    runs-on: ubuntu-latest
+    # Must match the environment in the companion crate's trusted publisher.
+    environment: release
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Kerberos development files
+        run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
+
+      - name: Require the companion crate to be bootstrapped on crates.io
+        run: |
+          # crates.io cannot configure trusted publishing before a crate exists,
+          # so the first publish of a new crate needs an API token. See RELEASING.md.
+          if ! curl -fsS -H "User-Agent: hive_metastore_rs-release" \
+            "https://crates.io/api/v1/crates/hive_metastore_kerberos" >/dev/null; then
+            echo "::error::hive_metastore_kerberos has no crates.io record. Publish it once with an API token, add its trusted publisher, and rerun this workflow. See RELEASING.md."
+            exit 1
+          fi
+
+      - name: Check whether this companion version is already published
+        id: published
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if curl -fsS -H "User-Agent: hive_metastore_rs-release" \
+            "https://crates.io/api/v1/crates/hive_metastore_kerberos/${version}" >/dev/null; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Wait for the matching hive_metastore version
+        if: steps.published.outputs.published != 'true'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for attempt in $(seq 1 60); do
+            if cargo info "hive_metastore@${version}" >/dev/null 2>&1; then
+              echo "hive_metastore ${version} is available from the registry"
+              exit 0
+            fi
+            echo "waiting for hive_metastore ${version} (attempt ${attempt}/60)"
+            sleep 10
+          done
+          echo "hive_metastore ${version} did not become available within 10 minutes" >&2
+          exit 1
+
+      # Pinned to v1.0.5. This job mints the crates.io token, so it does not follow the moving v1 branch.
+      - uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18
+        if: steps.published.outputs.published != 'true'
+        id: auth
+
+      - name: Publish hive_metastore_kerberos
+        if: steps.published.outputs.published != 'true'
+        run: cargo publish --package hive_metastore_kerberos
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
   github-release:
-    needs: publish
+    needs:
+      - publish-core
+      - publish-kerberos
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -258,6 +258,31 @@ fn builder_rejects_empty_endpoints_and_zero_timeouts() {
 }
 
 #[tokio::test]
+async fn sasl_transport_without_sasl_config_fails_before_dialing() {
+    let client = Client::builder()
+        .uri(dead_endpoint().to_string())
+        .transport(
+            TransportConfig::builder()
+                .auth(AuthMode::Sasl)
+                .build()
+                .expect("SASL transport"),
+        )
+        .build()
+        .expect("the builder accepts a SASL transport without a configuration");
+
+    let error = client
+        .get_all_databases()
+        .await
+        .expect_err("the first RPC must fail");
+    // The configuration check runs before TcpStream::connect, so a dead port
+    // still reports a local configuration error instead of a transport error.
+    assert!(matches!(
+        error,
+        Error::Config(ConfigError::SaslHandshakeRequired)
+    ));
+}
+
+#[tokio::test]
 async fn explicit_catalog_read_skips_hive_2_3_endpoint() {
     let primary = FakeHms::start(Framing::Buffered).await;
     primary.set_catalog_support(false);

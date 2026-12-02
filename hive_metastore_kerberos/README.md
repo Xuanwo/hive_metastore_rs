@@ -8,6 +8,9 @@ top of the core crate's `SaslMechanismFactory` / `SaslSession` extension
 points. The dependency is one-way, so applications that do not need Kerberos
 never inherit a C or system Kerberos library through Cargo feature unification.
 
+API documentation is on [docs.rs](https://docs.rs/hive_metastore_kerberos). The
+crate requires Rust 1.85.
+
 ## Platform requirements
 
 Linux with the system MIT Kerberos GSSAPI library is supported in 0.4.

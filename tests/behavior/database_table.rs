@@ -391,7 +391,7 @@ async fn java_writes_rust_mutates_java_verifies() {
     let Some(config) = Config::from_env() else {
         return;
     };
-    if !config.require_capability("java_cross_client") {
+    if !config.has_capability("java_cross_client") {
         return;
     }
 

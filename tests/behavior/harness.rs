@@ -38,10 +38,16 @@ pub struct Config {
     pub uri: String,
     pub hive_version: String,
     pub hive_major: u32,
+    pub hive_minor: u32,
+    pub hive_patch: u32,
     pub transport: Framing,
     pub declared_capabilities: Vec<String>,
     pub capabilities: Vec<String>,
     pub require: bool,
+    /// The requested runner scope: `full`, `core`, or `default_catalog`.
+    pub scope: String,
+    /// The configured non-`hive` default catalog, when the fixture sets one.
+    pub default_catalog: Option<String>,
     java_container: Option<String>,
     java_uri: Option<String>,
     java_classes: String,
@@ -54,6 +60,7 @@ impl Config {
     /// required. An endpoint without a Hive version is always an error.
     pub fn from_env() -> Option<Self> {
         let require = env_bool("HMS_TEST_REQUIRE");
+        let scope = env::var("HMS_TEST_SCOPE").unwrap_or_else(|_| "full".to_owned());
         let Some(uri) = env::var("HMS_TEST_URI")
             .ok()
             .filter(|value| !value.is_empty())
@@ -70,7 +77,7 @@ impl Config {
 
         let hive_version = env::var("HMS_TEST_HIVE_VERSION")
             .unwrap_or_else(|_| panic!("HMS_TEST_URI is set but HMS_TEST_HIVE_VERSION is missing"));
-        let hive_major = parse_hive_major(&hive_version);
+        let (hive_major, hive_minor, hive_patch) = parse_hive_version(&hive_version);
         let transport = match env::var("HMS_TEST_TRANSPORT").as_deref() {
             Ok("framed") => Framing::Framed,
             Ok("buffered") | Ok("") | Err(_) => Framing::Buffered,
@@ -92,6 +99,9 @@ impl Config {
             .filter(|value| !value.is_empty());
         let java_classes = env::var("HMS_TEST_JAVA_CLASSES")
             .unwrap_or_else(|_| "/tmp/hms-behavior-classes".to_owned());
+        let default_catalog = env::var("HMS_TEST_DEFAULT_CATALOG")
+            .ok()
+            .filter(|value| !value.is_empty());
 
         let mut capabilities = vec![
             "database_crud".to_owned(),
@@ -106,6 +116,11 @@ impl Config {
         ];
         if hive_major >= 4 {
             capabilities.push("conditional_alter".to_owned());
+        }
+        if supports_catalogs(hive_major, hive_minor, hive_patch) {
+            capabilities.push("catalog_crud".to_owned());
+        } else {
+            capabilities.push("catalog_unsupported".to_owned());
         }
         if java_container.is_some() && java_uri.is_some() {
             capabilities.push("java_cross_client".to_owned());
@@ -128,10 +143,14 @@ impl Config {
             uri,
             hive_version,
             hive_major,
+            hive_minor,
+            hive_patch,
             transport,
             declared_capabilities,
             capabilities,
             require,
+            scope,
+            default_catalog,
             java_container,
             java_uri,
             java_classes,
@@ -154,12 +173,23 @@ impl Config {
             .expect("behavior client")
     }
 
+    /// Returns `true` when this server exposes the named capability.
+    pub fn has_capability(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|value| value == capability)
+    }
+
+    /// Returns `true` when the server implements catalog RPCs and
+    /// catalog-qualified database names (Hive 3.1.3 and later).
+    pub fn supports_catalogs(&self) -> bool {
+        supports_catalogs(self.hive_major, self.hive_minor, self.hive_patch)
+    }
+
     /// Fails when the server cannot exercise `capability`.
     ///
     /// In a required CI run this is a hard failure. A local run without
     /// `HMS_TEST_REQUIRE` returns `false` so the caller can skip one scenario.
     pub fn require_capability(&self, capability: &str) -> bool {
-        if self.capabilities.iter().any(|value| value == capability) {
+        if self.has_capability(capability) {
             return true;
         }
         if self.require {
@@ -189,12 +219,19 @@ fn env_bool(name: &str) -> bool {
     )
 }
 
-fn parse_hive_major(version: &str) -> u32 {
-    version
-        .split('.')
+fn parse_hive_version(version: &str) -> (u32, u32, u32) {
+    let mut parts = version.split('.');
+    let major = parts
         .next()
-        .and_then(|major| major.parse().ok())
-        .unwrap_or_else(|| panic!("invalid HMS_TEST_HIVE_VERSION {version:?}"))
+        .and_then(|part| part.parse().ok())
+        .unwrap_or_else(|| panic!("invalid HMS_TEST_HIVE_VERSION {version:?}"));
+    let minor = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+fn supports_catalogs(major: u32, minor: u32, patch: u32) -> bool {
+    (major, minor, patch) >= (3, 1, 3)
 }
 
 /// Returns a unique, Hive-safe identifier for this process and call.

@@ -7,17 +7,25 @@ a failure instead of a silent skip.
 ## Runner
 
 ```bash
+HMS_TEST_HIVE_VERSION=2.3.7 HMS_TEST_SCOPE=core tests/behavior/run.sh
 HMS_TEST_HIVE_VERSION=3.1.3 HMS_TEST_TRANSPORT=buffered tests/behavior/run.sh
 HMS_TEST_HIVE_VERSION=4.0.0 HMS_TEST_TRANSPORT=framed tests/behavior/run.sh
+HMS_TEST_HIVE_VERSION=4.0.0 HMS_TEST_SCOPE=default_catalog \
+  HMS_TEST_DEFAULT_CATALOG=spark tests/behavior/run.sh
 ```
 
-The runner starts `apache/hive:<version>` with Derby, waits for a real Thrift
+The runner starts the pinned HMS image with Derby, waits for a real Thrift
 readiness probe, compiles the Java cross-client helper against the container's
-pinned jars, and runs `cargo test --workspace --tests`. It removes the container
-on exit.
+pinned jars, and runs `cargo test --workspace --tests`. `HMS_TEST_SCOPE=core`
+runs the `behavior` target and, when present, `behavior_partition` instead; the
+2.3 core-path CI job uses it. `HMS_TEST_SCOPE=default_catalog` starts Hive with
+`metastore.catalog.default` set to `HMS_TEST_DEFAULT_CATALOG` and runs the
+`behavior_default_catalog` target. The runner removes the container on exit.
 
 Pinned images:
 
+- `godatadriven/hive-metastore@sha256:e7ca1a60d7912ab53a8d9d8288f6d9b63a5821e2b9255037d3fc036d8931f8c1`
+  (Hive 2.3.7; there is no official Apache Hive 2.3 image)
 - `apache/hive:3.1.3`
 - `apache/hive:4.0.0`
 
@@ -26,8 +34,10 @@ Pinned images:
 | Variable | Meaning |
 | --- | --- |
 | `HMS_TEST_URI` | Host HMS endpoint, for example `thrift://127.0.0.1:19083`. |
-| `HMS_TEST_HIVE_VERSION` | Server version; the major version selects Hive 4 capabilities. |
+| `HMS_TEST_HIVE_VERSION` | Server version; selects the Hive 2.3, 3.1.3+, and 4 capabilities. |
 | `HMS_TEST_TRANSPORT` | `buffered` (default) or `framed`; must match the server configuration. |
+| `HMS_TEST_SCOPE` | `full` (default), `core`, or `default_catalog`. |
+| `HMS_TEST_DEFAULT_CATALOG` | Non-`hive` server default catalog for the `default_catalog` scope. |
 | `HMS_TEST_CAPABILITIES` | Comma-separated capabilities the run declares. A declared capability the server cannot exercise fails immediately. |
 | `HMS_TEST_REQUIRE` | Fail instead of skipping when a required endpoint or scenario input is absent. |
 | `HMS_TEST_LOCK_TIMEOUT_SECS` | Server transaction/lock timeout. Required by the lock renewal/expiry scenario in a required run. |
@@ -40,9 +50,9 @@ Pinned images:
 seconds, so lock heartbeat expiry is observable in bounded time. It also adds
 the version-specific `AcidHouseKeeperService` to `metastore.task.threads.always`
 for Hive 4.0.0, where the standalone image does not start the remote task list
-by default. Both matrix rows export the same short timeout. Lock scenarios live
-in `tests/behavior/lock.rs` and the `tests/behavior_lock.rs` target and use the
-same harness:
+by default. All full-scope matrix rows export the same short timeout. Lock
+scenarios live in `tests/behavior/lock.rs` and the `tests/behavior_lock.rs`
+target and use the same harness:
 
 ```rust
 #[path = "behavior/harness.rs"]
@@ -64,6 +74,14 @@ mod lock;
 - Java writes a populated Database and Table, Rust reads and mutates a
   parameter, and Java reads back and verifies every persisted field, including
   an absent column comment and absent view texts.
+- Catalog CRUD and two catalogs with identically named databases and tables,
+  read, listed, altered, and dropped without cross-catalog leakage on Hive
+  3.1.3 and 4.0.0.
+- Hive 2.3 rejects every explicit non-default catalog operation with
+  `Error::Unsupported` and leaves the default catalog unchanged.
+- On Hive with a non-`hive` configured default, omitted-catalog and explicit
+  `"hive"` Database/Table operations, lists, pattern matching, and
+  read/modify/write stay in their respective catalogs.
 - Two-client lock contention, repeated standalone unlock, and heartbeat
   renewal/expiry with the waiter acquiring after the holder expires.
 - Buffered and framed transports, each against a matching server.

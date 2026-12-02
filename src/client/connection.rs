@@ -84,6 +84,13 @@ pub(crate) struct Connection {
     kind: ConnectionKind,
     seqid: i32,
     dirty: bool,
+    /// Catalog capability observed on this exact connection.
+    ///
+    /// The client probes `get_catalogs` before the first non-default catalog
+    /// RPC on a connection. A reconnect starts a new `Connection` with `None`,
+    /// so a failover to a Hive 2.3 endpoint cannot reuse a capability learned
+    /// from another endpoint.
+    catalog_support: Option<bool>,
     /// Hive 4 statistics-capability observed on this exact connection.
     ///
     /// The client probes a Hive 4-only read RPC before sending a statistics
@@ -100,6 +107,7 @@ impl Connection {
             kind,
             seqid: 0,
             dirty: false,
+            catalog_support: None,
             hive4_stats_support: None,
         }
     }
@@ -110,6 +118,16 @@ impl Connection {
 
     pub(crate) fn is_clean(&self) -> bool {
         !self.dirty
+    }
+
+    /// Returns the catalog capability observed on this connection.
+    pub(crate) fn catalog_support(&self) -> Option<bool> {
+        self.catalog_support
+    }
+
+    /// Records the catalog capability for this connection.
+    pub(crate) fn set_catalog_support(&mut self, supported: bool) {
+        self.catalog_support = Some(supported);
     }
 
     /// Returns the sequence id for the next request on this connection.

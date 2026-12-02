@@ -6,7 +6,7 @@ thrift_struct! {
     /// A deliberately small request shape. Individual test methods use the
     /// fields they need; unknown fields are retained by the codec.
     pub(crate) struct TestArgs {
-        1: required text: String,
+        1: default text: String,
         2: optional groups: Vec<String>,
     }
 }

@@ -418,6 +418,147 @@ impl Client {
         &self.inner.endpoints
     }
 
+    /// Executes an RPC under an explicit catalog route.
+    ///
+    /// `CatalogRoute::Default` sends the request exactly as before, without a
+    /// catalog name. `CatalogRoute::Explicit` requires catalog support on the
+    /// connection that actually serves each attempt.
+    pub(crate) async fn execute_routed<Args, Res>(
+        &self,
+        route: crate::client::rpc::catalog::CatalogRoute<'_>,
+        feature: &'static str,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+    ) -> Result<Reply<Res::Success, Res::Declared>, Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
+        match route {
+            crate::client::rpc::catalog::CatalogRoute::Default => {
+                self.execute::<Args, Res>(method, args, semantics).await
+            }
+            crate::client::rpc::catalog::CatalogRoute::Explicit(catalog) => {
+                self.execute_in_catalog::<Args, Res>(catalog, feature, method, args, semantics)
+                    .await
+            }
+        }
+    }
+
+    /// Executes an RPC that requires Hive 3.1.3+ catalog support.
+    pub(crate) async fn execute_requiring_catalog<Args, Res>(
+        &self,
+        feature: &'static str,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+    ) -> Result<Reply<Res::Success, Res::Declared>, Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
+        self.execute_impl::<Args, Res>(
+            method,
+            args,
+            semantics,
+            Some(CatalogRequirement {
+                feature,
+                probe: false,
+            }),
+            None,
+        )
+        .await
+    }
+
+    /// Executes `get_catalogs`, which is itself the capability probe.
+    pub(crate) async fn execute_catalog_listing<Args, Res>(
+        &self,
+        feature: &'static str,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+    ) -> Result<Reply<Res::Success, Res::Declared>, Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
+        self.execute_impl::<Args, Res>(
+            method,
+            args,
+            semantics,
+            Some(CatalogRequirement {
+                feature,
+                probe: true,
+            }),
+            None,
+        )
+        .await
+    }
+
+    async fn execute_in_catalog<Args, Res>(
+        &self,
+        catalog: &str,
+        feature: &'static str,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+    ) -> Result<Reply<Res::Success, Res::Declared>, Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
+        crate::client::rpc::catalog::validate_catalog_name(catalog)?;
+        self.execute_impl::<Args, Res>(
+            method,
+            args,
+            semantics,
+            Some(CatalogRequirement {
+                feature,
+                probe: false,
+            }),
+            None,
+        )
+        .await
+    }
+
+    /// Executes an RPC under an explicit catalog route and a Hive 4
+    /// engine/snapshot precondition.
+    ///
+    /// Both capabilities are checked on the connection that serves the
+    /// business request.
+    pub(crate) async fn execute_routed_hive4_stats<Args, Res>(
+        &self,
+        route: crate::client::rpc::catalog::CatalogRoute<'_>,
+        feature: &'static str,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+    ) -> Result<Reply<Res::Success, Res::Declared>, Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
+        let catalog_requirement = match route {
+            crate::client::rpc::catalog::CatalogRoute::Default => None,
+            crate::client::rpc::catalog::CatalogRoute::Explicit(catalog) => {
+                crate::client::rpc::catalog::validate_catalog_name(catalog)?;
+                Some(CatalogRequirement {
+                    feature,
+                    probe: false,
+                })
+            }
+        };
+        self.execute_impl::<Args, Res>(
+            method,
+            args,
+            semantics,
+            catalog_requirement,
+            Some(Hive4StatsRequirement { feature }),
+        )
+        .await
+    }
+
     /// Executes one RPC with the configured retry policy.
     ///
     /// This is the execution core used by the typed HMS methods. `semantics`
@@ -433,33 +574,8 @@ impl Client {
         Args: ThriftValue,
         Res: ThriftResult,
     {
-        self.execute_impl::<Args, Res>(method, args, semantics, None)
+        self.execute_impl::<Args, Res>(method, args, semantics, None, None)
             .await
-    }
-
-    /// Executes an RPC that carries a Hive 4 engine or snapshot precondition.
-    ///
-    /// The capability is checked on the connection that actually serves the
-    /// request. A Hive 3 endpoint would ignore the Hive 4-only fields, so the
-    /// request is rejected with `Error::Unsupported` instead of being sent.
-    pub(crate) async fn execute_hive4_stats<Args, Res>(
-        &self,
-        feature: &'static str,
-        method: &str,
-        args: &Args,
-        semantics: RpcSemantics,
-    ) -> Result<Reply<Res::Success, Res::Declared>, Error>
-    where
-        Args: ThriftValue,
-        Res: ThriftResult,
-    {
-        self.execute_impl::<Args, Res>(
-            method,
-            args,
-            semantics,
-            Some(Hive4StatsRequirement { feature }),
-        )
-        .await
     }
 
     async fn execute_impl<Args, Res>(
@@ -467,6 +583,7 @@ impl Client {
         method: &str,
         args: &Args,
         semantics: RpcSemantics,
+        catalog_requirement: Option<CatalogRequirement>,
         hive4_stats: Option<Hive4StatsRequirement>,
     ) -> Result<Reply<Res::Success, Res::Declared>, Error>
     where
@@ -482,7 +599,14 @@ impl Client {
             }
 
             match self
-                .attempt::<Args, Res>(endpoint, overall_deadline, method, args, hive4_stats)
+                .attempt::<Args, Res>(
+                    endpoint,
+                    overall_deadline,
+                    method,
+                    args,
+                    catalog_requirement,
+                    hive4_stats,
+                )
                 .await
             {
                 Ok(reply) => return Ok(reply),
@@ -519,6 +643,7 @@ impl Client {
         overall_deadline: Option<Instant>,
         method: &str,
         args: &Args,
+        catalog_requirement: Option<CatalogRequirement>,
         hive4_stats: Option<Hive4StatsRequirement>,
     ) -> Result<Reply<Res::Success, Res::Declared>, AttemptFailure>
     where
@@ -538,6 +663,50 @@ impl Client {
             overall_deadline,
             deadline_from(self.inner.now(), self.inner.attempt_timeout),
         );
+
+        // Setup may have consumed the whole deadline. Do not begin any IO in
+        // that case: report an ordinary timeout rather than an uncertain write.
+        if deadline_expired(attempt_deadline, self.inner.now()) {
+            return Err(AttemptFailure::before_send(Error::Timeout(
+                TimeoutError::new(
+                    TimeoutStage::Write,
+                    format!("the deadline expired before sending the request to {endpoint}"),
+                ),
+            )));
+        }
+
+        if let Some(requirement) = catalog_requirement {
+            if requirement.probe {
+                // This request is `get_catalogs` itself. A connection that
+                // already rejected it can be skipped; another endpoint may
+                // still be a Hive 3.1.3+ server.
+                if connection.catalog_support() == Some(false) {
+                    self.inner.pool.put(connection);
+                    return Err(AttemptFailure::before_send(
+                        crate::client::rpc::catalog::unsupported_catalog_cached(
+                            requirement.feature,
+                        ),
+                    ));
+                }
+            } else {
+                connection = match self
+                    .probe_catalog_support(connection, attempt_deadline, requirement)
+                    .await
+                {
+                    Ok(connection) => connection,
+                    Err(failure) => {
+                        let CatalogProbeFailure {
+                            failure,
+                            connection,
+                        } = *failure;
+                        if let Some(connection) = connection {
+                            self.inner.pool.put(connection);
+                        }
+                        return Err(failure);
+                    }
+                };
+            }
+        }
 
         if let Some(requirement) = hive4_stats {
             connection = match self
@@ -559,7 +728,7 @@ impl Client {
         }
 
         // The capability probe consumes part of the attempt deadline. Do not
-        // start the business request if it is already gone.
+        // start the business write if it is already gone.
         if deadline_expired(attempt_deadline, self.inner.now()) {
             return Err(AttemptFailure::before_send(Error::Timeout(
                 TimeoutError::new(
@@ -583,14 +752,14 @@ impl Client {
             }
         };
 
-        // Encoding may have consumed the whole deadline. Do not begin business
-        // IO in that case: report an ordinary timeout rather than an uncertain
-        // write.
+        // Encoding can be expensive for a large request. Re-check the deadline
+        // immediately before the first possible business write; an expired
+        // budget must not turn into a sent request or an uncertain write.
         if deadline_expired(attempt_deadline, self.inner.now()) {
             return Err(AttemptFailure::before_send(Error::Timeout(
                 TimeoutError::new(
                     TimeoutStage::Write,
-                    format!("the deadline expired before sending the request to {endpoint}"),
+                    format!("the deadline expired while encoding the request to {endpoint}"),
                 ),
             )));
         }
@@ -635,9 +804,25 @@ impl Client {
             }),
             Ok(Err(receive)) => {
                 if receive.definitive {
+                    connection.complete_reply();
+                    if let Some(requirement) = catalog_requirement {
+                        if requirement.probe {
+                            // This endpoint is Hive 2.3 for catalog purposes.
+                            // The business request was the probe itself, so no
+                            // database/table operation was sent. Another
+                            // endpoint may still support catalogs.
+                            connection.set_catalog_support(false);
+                            self.inner.pool.put(connection);
+                            return Err(AttemptFailure::before_send(
+                                crate::client::rpc::catalog::unsupported_catalog(
+                                    requirement.feature,
+                                    &receive.error,
+                                ),
+                            ));
+                        }
+                    }
                     // The complete reply was consumed and explicitly rejected
                     // the method; the connection is still reusable.
-                    connection.complete_reply();
                     self.inner.pool.put(connection);
                 }
                 Err(AttemptFailure {
@@ -647,9 +832,131 @@ impl Client {
                 })
             }
             Ok(Ok(reply)) => {
+                if let Some(requirement) = catalog_requirement {
+                    if requirement.probe {
+                        connection.set_catalog_support(true);
+                    }
+                }
                 connection.complete_reply();
                 self.inner.pool.put(connection);
                 Ok(reply)
+            }
+        }
+    }
+
+    /// Probes catalog support on the exact connection that will serve the
+    /// business request.
+    ///
+    /// The probe is a read-only `get_catalogs` sent before the business
+    /// request. Its failure can never make a mutating business request
+    /// uncertain because the business request has not been encoded or sent.
+    /// Returns the same connection on success, or the connection to recycle
+    /// when its probe reply was fully consumed.
+    async fn probe_catalog_support(
+        &self,
+        mut connection: Connection,
+        attempt_deadline: Option<Instant>,
+        requirement: CatalogRequirement,
+    ) -> Result<Connection, Box<CatalogProbeFailure>> {
+        match connection.catalog_support() {
+            Some(true) => return Ok(connection),
+            Some(false) => {
+                return Err(Box::new(CatalogProbeFailure {
+                    failure: AttemptFailure::before_send(
+                        crate::client::rpc::catalog::unsupported_catalog_cached(
+                            requirement.feature,
+                        ),
+                    ),
+                    connection: Some(connection),
+                }));
+            }
+            None => {}
+        }
+
+        let args = crate::client::rpc::catalog::GetCatalogsArgs {
+            unknown_fields: Default::default(),
+        };
+        let seqid = match within_deadline(
+            attempt_deadline,
+            connection.send_request(self.inner.wire_config, "get_catalogs", &args),
+        )
+        .await
+        {
+            Ok(Ok(seqid)) => seqid,
+            // The business request was not sent, so failover is safe even for
+            // a mutating RPC. The probe may have reached the server, but only
+            // the connection is lost.
+            Ok(Err(error)) => {
+                return Err(Box::new(CatalogProbeFailure {
+                    failure: AttemptFailure::before_send(error.error),
+                    connection: None,
+                }));
+            }
+            Err(()) => {
+                return Err(Box::new(CatalogProbeFailure {
+                    failure: AttemptFailure::before_send(Error::Timeout(TimeoutError::new(
+                        TimeoutStage::Write,
+                        "sending the get_catalogs capability probe",
+                    ))),
+                    connection: None,
+                }));
+            }
+        };
+
+        match within_deadline(
+            attempt_deadline,
+            connection.receive::<crate::client::rpc::catalog::GetCatalogsResult>(
+                self.inner.wire_config,
+                "get_catalogs",
+                seqid,
+            ),
+        )
+        .await
+        {
+            Err(()) => Err(Box::new(CatalogProbeFailure {
+                failure: AttemptFailure::before_send(Error::Timeout(TimeoutError::new(
+                    TimeoutStage::ReadReply,
+                    "waiting for the get_catalogs capability probe",
+                ))),
+                connection: None,
+            })),
+            Ok(Err(receive)) => {
+                if receive.definitive {
+                    connection.set_catalog_support(false);
+                    connection.complete_reply();
+                    Err(Box::new(CatalogProbeFailure {
+                        failure: AttemptFailure::before_send(
+                            crate::client::rpc::catalog::unsupported_catalog(
+                                requirement.feature,
+                                &receive.error,
+                            ),
+                        ),
+                        connection: Some(connection),
+                    }))
+                } else {
+                    // The connection may be desynchronized after a transport
+                    // or protocol failure; do not reuse it.
+                    Err(Box::new(CatalogProbeFailure {
+                        failure: AttemptFailure::before_send(receive.error),
+                        connection: None,
+                    }))
+                }
+            }
+            Ok(Ok(Reply::Success(_))) => {
+                connection.set_catalog_support(true);
+                connection.complete_reply();
+                Ok(connection)
+            }
+            Ok(Ok(Reply::Declared(crate::client::rpc::catalog::GetCatalogsError::Meta(
+                exception,
+            )))) => {
+                connection.complete_reply();
+                Err(Box::new(CatalogProbeFailure {
+                    failure: AttemptFailure::before_send(crate::client::rpc::server_error(
+                        exception,
+                    )),
+                    connection: Some(connection),
+                }))
             }
         }
     }
@@ -733,8 +1040,6 @@ impl Client {
                         connection: Some(connection),
                     }))
                 } else {
-                    // The connection may be desynchronized after a transport
-                    // or protocol failure; do not reuse it.
                     Err(Box::new(Hive4StatsProbeFailure {
                         failure: AttemptFailure::before_send(receive.error),
                         connection: None,
@@ -784,6 +1089,18 @@ impl Client {
         }
         Ok(connection)
     }
+}
+
+#[derive(Clone, Copy)]
+struct CatalogRequirement {
+    feature: &'static str,
+    /// True when the business request is `get_catalogs` itself.
+    probe: bool,
+}
+
+struct CatalogProbeFailure {
+    failure: AttemptFailure,
+    connection: Option<Connection>,
 }
 
 struct AttemptFailure {

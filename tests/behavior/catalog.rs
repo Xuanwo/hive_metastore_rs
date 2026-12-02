@@ -3,8 +3,7 @@
 use hive_metastore::Error;
 use hive_metastore::error::ServerError;
 use hive_metastore::model::{
-    AlterTableRequest, Catalog, DEFAULT_CATALOG_NAME, Database, FieldSchema, SerDeInfo,
-    StorageDescriptor, Table,
+    AlterTableRequest, Catalog, Database, FieldSchema, SerDeInfo, StorageDescriptor, Table,
 };
 
 use crate::harness::{Config, TestDatabase, unique_name};
@@ -107,6 +106,10 @@ async fn catalog_crud_workflow() {
     let catalog_b = unique_name("catalog_b");
     let database_name = unique_name("shared_db");
     let table_name = unique_name("shared_table");
+    let only_a_database = unique_name("only_a_db");
+    let only_b_database = unique_name("only_b_db");
+    let only_a_table = unique_name("only_a_table");
+    let only_b_table = unique_name("only_b_table");
 
     let catalog_a_value = Catalog::builder(catalog_a.clone())
         .description("catalog A")
@@ -174,8 +177,25 @@ async fn catalog_crud_workflow() {
         .create_database_in(&catalog_b, &database_b)
         .await
         .expect("create database in catalog B");
+    client
+        .create_database_in(
+            &catalog_a,
+            &catalog_database(&catalog_a, &only_a_database, "only-a"),
+        )
+        .await
+        .expect("create only-A database");
+    client
+        .create_database_in(
+            &catalog_b,
+            &catalog_database(&catalog_b, &only_b_database, "only-b"),
+        )
+        .await
+        .expect("create only-B database");
 
-    for (catalog, marker) in [(&catalog_a, "A"), (&catalog_b, "B")] {
+    for (catalog, marker, own, other) in [
+        (&catalog_a, "A", &only_a_database, &only_b_database),
+        (&catalog_b, "B", &only_b_database, &only_a_database),
+    ] {
         let databases = client
             .get_all_databases_in(catalog)
             .await
@@ -183,6 +203,14 @@ async fn catalog_crud_workflow() {
         assert!(
             databases.contains(&database_name),
             "catalog {catalog} must list {database_name}"
+        );
+        assert!(
+            databases.contains(own),
+            "catalog {catalog} must list its own database {own}"
+        );
+        assert!(
+            !databases.contains(other),
+            "catalog {catalog} must not list {other} from another catalog"
         );
         let read = client
             .get_database_in(catalog, &database_name)
@@ -193,21 +221,34 @@ async fn catalog_crud_workflow() {
             read.parameters.get("catalog.marker"),
             Some(&marker.to_owned())
         );
+
+        let pattern = format!("{own}*");
+        let matched = client
+            .get_databases_in(catalog, &pattern)
+            .await
+            .expect("match database pattern in catalog");
+        assert_eq!(
+            matched,
+            vec![own.clone()],
+            "non-default pattern {pattern:?} must match only {own} in {catalog}"
+        );
     }
 
     assert_no_such_object(
         &client
-            .get_database_in(DEFAULT_CATALOG_NAME, &database_name)
+            .get_database(&database_name)
             .await
             .expect_err("catalog database must not leak into the default catalog"),
     );
+    let default_databases = client
+        .get_all_databases()
+        .await
+        .expect("list default databases");
     assert!(
-        !client
-            .get_all_databases()
-            .await
-            .expect("list default databases")
-            .contains(&database_name),
-        "catalog database must not be listed in the default catalog"
+        !default_databases.contains(&database_name)
+            && !default_databases.contains(&only_a_database)
+            && !default_databases.contains(&only_b_database),
+        "catalog databases must not be listed in the default catalog"
     );
 
     let mut altered_a = client
@@ -253,15 +294,40 @@ async fn catalog_crud_workflow() {
         .create_table_in(&catalog_b, &table_b)
         .await
         .expect("create table in catalog B");
+    client
+        .create_table_in(
+            &catalog_a,
+            &catalog_table(&database_name, &only_a_table, "A-only"),
+        )
+        .await
+        .expect("create only-A table");
+    client
+        .create_table_in(
+            &catalog_b,
+            &catalog_table(&database_name, &only_b_table, "B-only"),
+        )
+        .await
+        .expect("create only-B table");
 
-    for (catalog, marker) in [(&catalog_a, "A"), (&catalog_b, "B")] {
+    for (catalog, marker, own, other) in [
+        (&catalog_a, "A", &only_a_table, &only_b_table),
+        (&catalog_b, "B", &only_b_table, &only_a_table),
+    ] {
+        let tables = client
+            .get_all_tables_in(catalog, &database_name)
+            .await
+            .expect("list tables");
         assert!(
-            client
-                .get_all_tables_in(catalog, &database_name)
-                .await
-                .expect("list tables")
-                .contains(&table_name),
+            tables.contains(&table_name),
             "catalog {catalog} must list {table_name}"
+        );
+        assert!(
+            tables.contains(own),
+            "catalog {catalog} must list its own table {own}"
+        );
+        assert!(
+            !tables.contains(other),
+            "catalog {catalog} must not list {other} from another catalog"
         );
         let read = client
             .get_table_in(catalog, &database_name, &table_name)
@@ -402,6 +468,10 @@ async fn catalog_crud_workflow() {
     );
 
     client
+        .drop_database_in(&catalog_a, &only_a_database, false, true)
+        .await
+        .expect("drop only-A database");
+    client
         .drop_catalog(&catalog_a)
         .await
         .expect("drop catalog A");
@@ -429,6 +499,10 @@ async fn catalog_crud_workflow() {
         .drop_database_in(&catalog_b, &database_name, false, true)
         .await
         .expect("drop database B");
+    client
+        .drop_database_in(&catalog_b, &only_b_database, false, true)
+        .await
+        .expect("drop only-B database");
     client
         .drop_catalog(&catalog_b)
         .await

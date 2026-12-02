@@ -44,6 +44,8 @@ pub struct Config {
     pub declared_capabilities: Vec<String>,
     pub capabilities: Vec<String>,
     pub require: bool,
+    /// The configured non-`hive` default catalog, when the fixture sets one.
+    pub default_catalog: Option<String>,
     java_container: Option<String>,
     java_uri: Option<String>,
     java_classes: String,
@@ -94,6 +96,9 @@ impl Config {
             .filter(|value| !value.is_empty());
         let java_classes = env::var("HMS_TEST_JAVA_CLASSES")
             .unwrap_or_else(|_| "/tmp/hms-behavior-classes".to_owned());
+        let default_catalog = env::var("HMS_TEST_DEFAULT_CATALOG")
+            .ok()
+            .filter(|value| !value.is_empty());
 
         let mut capabilities = vec![
             "database_crud".to_owned(),
@@ -141,6 +146,7 @@ impl Config {
             declared_capabilities,
             capabilities,
             require,
+            default_catalog,
             java_container,
             java_uri,
             java_classes,

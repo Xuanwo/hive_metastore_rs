@@ -111,6 +111,11 @@ jobs:
             transport: framed
             scope: full
             capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,conditional_alter,catalog_crud,java_cross_client,lock_heartbeat,framed
+          - hive: "4.0.0"
+            transport: buffered
+            scope: default_catalog
+            default_catalog: spark
+            capabilities: catalog_crud,buffered
     steps:
       - uses: actions/checkout@v7
       - name: Update
@@ -121,6 +126,7 @@ jobs:
           HMS_TEST_HIVE_VERSION: ${{ matrix.hive }}
           HMS_TEST_TRANSPORT: ${{ matrix.transport }}
           HMS_TEST_SCOPE: ${{ matrix.scope }}
+          HMS_TEST_DEFAULT_CATALOG: ${{ matrix.default_catalog }}
           HMS_TEST_CAPABILITIES: ${{ matrix.capabilities }}
           HMS_TEST_LOCK_TIMEOUT_SECS: "12"
           HMS_TEST_REQUIRE: "1"

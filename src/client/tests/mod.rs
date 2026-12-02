@@ -15,6 +15,7 @@ mod send_stage;
 
 use std::time::Duration;
 
+use crate::client::rpc::catalog::CatalogRoute;
 use crate::client::{Client, ClientBuilder, RpcSemantics};
 use crate::error::Error;
 use crate::transport::{Framing, TransportConfig};
@@ -51,6 +52,47 @@ pub(crate) async fn echo(client: &Client, text: &str) -> Result<String, Error> {
     match reply {
         Reply::Success(text) => Ok(text),
         Reply::Declared(_) => panic!("echo returned an unexpected declared exception"),
+    }
+}
+
+pub(crate) async fn echo_routed(
+    client: &Client,
+    catalog: &str,
+    text: &str,
+) -> Result<String, Error> {
+    let reply = client
+        .execute_routed::<TestArgs, EchoResult>(
+            CatalogRoute::Explicit(catalog),
+            "test routed echo",
+            "echo",
+            &args(text),
+            RpcSemantics::ReadOnly,
+        )
+        .await?;
+    match reply {
+        Reply::Success(text) => Ok(text),
+        Reply::Declared(_) => panic!("echo returned an unexpected declared exception"),
+    }
+}
+
+pub(crate) async fn write_routed(
+    client: &Client,
+    catalog: &str,
+    method: &str,
+    text: &str,
+) -> Result<(), Error> {
+    let reply = client
+        .execute_routed::<TestArgs, VoidResult>(
+            CatalogRoute::Explicit(catalog),
+            "test routed write",
+            method,
+            &args(text),
+            RpcSemantics::Mutating,
+        )
+        .await?;
+    match reply {
+        Reply::Success(()) => Ok(()),
+        Reply::Declared(_) => panic!("{method} returned an unexpected declared exception"),
     }
 }
 

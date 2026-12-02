@@ -6,7 +6,9 @@
 # Optional:
 #   HMS_TEST_TRANSPORT     buffered (default) or framed
 #   HMS_TEST_IMAGE         override the pinned image
-#   HMS_TEST_SCOPE         full (default) or core; core runs the behavior targets only
+#   HMS_TEST_SCOPE         full (default), core, or default_catalog; core runs the
+#                          behavior and partition targets, default_catalog runs the
+#                          non-hive-default routing target
 #   HMS_TEST_CAPABILITIES  override the declared capability list
 #   HMS_TEST_JAVA_LIB_CACHE  directory for extracted Hive/Hadoop jars
 set -euo pipefail
@@ -62,6 +64,14 @@ fi
 # supported custom-conf mount for both versions.
 CONF_DIR="$WORK/conf"
 mkdir -p "$CONF_DIR"
+if [ "$MAJOR" -lt 3 ] && [ -n "${HMS_TEST_DEFAULT_CATALOG:-}" ]; then
+  echo "HMS_TEST_DEFAULT_CATALOG requires Hive 3.1.3 or later" >&2
+  exit 1
+fi
+DEFAULT_CATALOG_PROPERTY=""
+if [ -n "${HMS_TEST_DEFAULT_CATALOG:-}" ]; then
+  DEFAULT_CATALOG_PROPERTY="<property><name>metastore.catalog.default</name><value>${HMS_TEST_DEFAULT_CATALOG}</value></property>"
+fi
 if [ "$MAJOR" -lt 3 ]; then
   cat > "$CONF_DIR/hive-site.xml" <<XML
 <?xml version="1.0"?>
@@ -77,6 +87,7 @@ else
 <?xml version="1.0"?>
 <configuration>
   <property><name>hive.metastore.thrift.framed.transport.enabled</name><value>${FRAMED}</value></property>
+  ${DEFAULT_CATALOG_PROPERTY}
   <property><name>metastore.txn.timeout</name><value>${LOCK_TIMEOUT_SECS}</value></property>
   <property><name>hive.txn.timeout</name><value>${LOCK_TIMEOUT_SECS}</value></property>
   <property><name>metastore.acid.housekeeper.interval</name><value>3</value></property>
@@ -145,7 +156,7 @@ if command -v javac >/dev/null 2>&1; then
   docker exec "$CONTAINER" rm -rf /tmp/hms-behavior-classes
   docker cp "$WORK/classes/." "$CONTAINER:/tmp/hms-behavior-classes/" >/dev/null
   CLASSES="/tmp/hms-behavior-classes"
-  if [ "$SCOPE" != "core" ]; then
+  if [ "$SCOPE" = "full" ]; then
     JAVA_CAPABILITY=",java_cross_client"
   fi
 
@@ -192,13 +203,14 @@ if [ "$MAJOR" -ge 4 ] && [ -z "${HMS_TEST_CAPABILITIES:-}" ]; then
 fi
 
 export HMS_TEST_URI="thrift://127.0.0.1:${PORT}"
-if [ -n "$CLASSES" ] && [ "$SCOPE" != "core" ]; then
+if [ -n "$CLASSES" ] && [ "$SCOPE" = "full" ]; then
   export HMS_TEST_JAVA_URI="thrift://127.0.0.1:9083"
   export HMS_TEST_JAVA_CONTAINER="$CONTAINER"
   export HMS_TEST_JAVA_CLASSES="$CLASSES"
 fi
 export HMS_TEST_HIVE_VERSION="$VERSION"
 export HMS_TEST_TRANSPORT="$TRANSPORT"
+export HMS_TEST_DEFAULT_CATALOG="${HMS_TEST_DEFAULT_CATALOG:-}"
 export HMS_TEST_SCOPE="$SCOPE"
 export HMS_TEST_LOCK_TIMEOUT_SECS="$LOCK_TIMEOUT_SECS"
 export HMS_TEST_CAPABILITIES="$CAPABILITIES"
@@ -211,6 +223,8 @@ if [ "$SCOPE" = "core" ]; then
   if [ -f tests/behavior_partition.rs ]; then
     TEST_ARGS+=(--test behavior_partition)
   fi
+elif [ "$SCOPE" = "default_catalog" ]; then
+  TEST_ARGS=(--test behavior_default_catalog)
 else
   TEST_ARGS=(--workspace --tests)
 fi

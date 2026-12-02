@@ -2,7 +2,9 @@
 
 use crate::client::Client;
 use crate::client::RpcSemantics;
-use crate::client::rpc::catalog::{catalog_db_name, ensure_catalog_matches, is_default_catalog};
+use crate::client::rpc::catalog::{
+    CatalogRoute, catalog_db_name, ensure_catalog_matches, validate_db_name,
+};
 use crate::client::rpc::{
     AlterTableArgs, AlterTableError, AlterTableReqArgs, AlterTableReqError, AlterTableReqResult,
     AlterTableResult, CreateTableArgs, CreateTableError, CreateTableResult, DropTableArgs,
@@ -12,29 +14,40 @@ use crate::client::rpc::{
     server_error,
 };
 use crate::error::{Error, Result, Unsupported};
-use crate::model::{AlterTableRequest, DEFAULT_CATALOG_NAME, Table};
+use crate::model::{AlterTableRequest, Table};
 use crate::wire::Reply;
 
 impl Client {
-    /// Lists every table name in a database in the default catalog.
+    /// Lists every table name in a database in the server's default catalog.
     pub async fn get_all_tables(&self, db_name: &str) -> Result<Vec<String>> {
-        self.get_all_tables_in(DEFAULT_CATALOG_NAME, db_name).await
+        self.get_all_tables_routed(CatalogRoute::Default, db_name)
+            .await
     }
 
-    /// Lists every table name in a database in `catalog`.
-    ///
-    /// Hive 3.1.3 and later route this as `@catalog#database`. Hive 2.3
-    /// returns [`Error::Unsupported`] for a non-default catalog.
+    /// Lists every table name in a database in an explicit `catalog`.
     pub async fn get_all_tables_in(&self, catalog: &str, db_name: &str) -> Result<Vec<String>> {
-        self.ensure_catalog_support(catalog, "table listing in a non-default catalog")
-            .await?;
-        let db_name = catalog_db_name(catalog, db_name)?;
+        self.get_all_tables_routed(CatalogRoute::Explicit(catalog), db_name)
+            .await
+    }
+
+    async fn get_all_tables_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+    ) -> Result<Vec<String>> {
+        let db_name = catalog_db_name(route, db_name)?;
         let args = GetAllTablesArgs {
             db_name: db_name.into_owned(),
             unknown_fields: Default::default(),
         };
         match self
-            .execute::<_, GetAllTablesResult>("get_all_tables", &args, RpcSemantics::ReadOnly)
+            .execute_routed::<_, GetAllTablesResult>(
+                route,
+                "table listing in an explicit catalog",
+                "get_all_tables",
+                &args,
+                RpcSemantics::ReadOnly,
+            )
             .await?
         {
             Reply::Success(names) => Ok(names),
@@ -44,30 +57,41 @@ impl Client {
 
     /// Creates a table in the catalog named by `table.cat_name`.
     ///
-    /// When `table.cat_name` is absent, the default catalog is used. On Hive
-    /// 2.3 an explicit non-default catalog returns [`Error::Unsupported`]
-    /// instead of creating the table in the default catalog.
+    /// An absent `cat_name` omits the catalog and uses the server default; an
+    /// explicit value, including `"hive"`, routes to that catalog.
     pub async fn create_table(&self, table: &Table) -> Result<()> {
-        let catalog = table.cat_name.as_deref().unwrap_or(DEFAULT_CATALOG_NAME);
-        self.create_table_in(catalog, table).await
+        let route = CatalogRoute::from_object(table.cat_name.as_deref());
+        self.create_table_routed(route, table).await
     }
 
-    /// Creates a table in `catalog`.
+    /// Creates a table in an explicit `catalog`.
     pub async fn create_table_in(&self, catalog: &str, table: &Table) -> Result<()> {
-        self.ensure_catalog_support(catalog, "table creation in a non-default catalog")
-            .await?;
-        ensure_catalog_matches("Table.cat_name", catalog, table.cat_name.as_deref())?;
+        self.create_table_routed(CatalogRoute::Explicit(catalog), table)
+            .await
+    }
+
+    async fn create_table_routed(&self, route: CatalogRoute<'_>, table: &Table) -> Result<()> {
+        ensure_catalog_matches("Table.cat_name", route.name(), table.cat_name.as_deref())?;
+        validate_db_name(&table.db_name)?;
 
         let mut table = table.clone();
-        if !is_default_catalog(catalog) && table.cat_name.is_none() {
-            table.cat_name = Some(catalog.to_owned());
+        if let CatalogRoute::Explicit(catalog) = route {
+            if table.cat_name.is_none() {
+                table.cat_name = Some(catalog.to_owned());
+            }
         }
         let args = CreateTableArgs {
             table,
             unknown_fields: Default::default(),
         };
         match self
-            .execute::<_, CreateTableResult>("create_table", &args, RpcSemantics::Mutating)
+            .execute_routed::<_, CreateTableResult>(
+                route,
+                "table creation in an explicit catalog",
+                "create_table",
+                &args,
+                RpcSemantics::Mutating,
+            )
             .await?
         {
             Reply::Success(()) => Ok(()),
@@ -84,28 +108,35 @@ impl Client {
         }
     }
 
-    /// Reads one table from the default catalog through `get_table_req`.
+    /// Reads one table from the server's default catalog through
+    /// `get_table_req`.
     ///
     /// `get_table_req` is the cross-version request form used on Hive 2.3,
     /// 3.x, and 4.x. The deprecated `get_table` RPC is never called.
     pub async fn get_table(&self, db_name: &str, table_name: &str) -> Result<Table> {
-        self.get_table_in(DEFAULT_CATALOG_NAME, db_name, table_name)
+        self.get_table_routed(CatalogRoute::Default, db_name, table_name)
             .await
     }
 
-    /// Reads one table from `catalog` through `get_table_req`.
-    ///
-    /// Hive 3.1.3 and later carry the catalog in `GetTableRequest.catName`.
-    /// Hive 2.3 returns [`Error::Unsupported`] for a non-default catalog.
+    /// Reads one table from an explicit `catalog` through `get_table_req`.
     pub async fn get_table_in(
         &self,
         catalog: &str,
         db_name: &str,
         table_name: &str,
     ) -> Result<Table> {
-        self.ensure_catalog_support(catalog, "table lookup in a non-default catalog")
-            .await?;
-        let cat_name = (!is_default_catalog(catalog)).then(|| catalog.to_owned());
+        self.get_table_routed(CatalogRoute::Explicit(catalog), db_name, table_name)
+            .await
+    }
+
+    async fn get_table_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+    ) -> Result<Table> {
+        validate_db_name(db_name)?;
+        let cat_name = route.name().map(str::to_owned);
         let args = GetTableReqArgs {
             req: GetTableRequest {
                 db_name: db_name.to_owned(),
@@ -116,7 +147,13 @@ impl Client {
             unknown_fields: Default::default(),
         };
         match self
-            .execute::<_, GetTableReqResult>("get_table_req", &args, RpcSemantics::ReadOnly)
+            .execute_routed::<_, GetTableReqResult>(
+                route,
+                "table lookup in an explicit catalog",
+                "get_table_req",
+                &args,
+                RpcSemantics::ReadOnly,
+            )
             .await?
         {
             Reply::Success(result) => Ok(result.table),
@@ -127,7 +164,7 @@ impl Client {
         }
     }
 
-    /// Reads several tables by name from the default catalog.
+    /// Reads several tables by name from the server's default catalog.
     ///
     /// Hive returns only the tables that exist; it does not preserve the order
     /// of `table_names`.
@@ -136,31 +173,37 @@ impl Client {
         db_name: &str,
         table_names: &[String],
     ) -> Result<Vec<Table>> {
-        self.get_table_objects_by_name_in(DEFAULT_CATALOG_NAME, db_name, table_names)
+        self.get_table_objects_by_name_routed(CatalogRoute::Default, db_name, table_names)
             .await
     }
 
-    /// Reads several tables by name from `catalog`.
-    ///
-    /// Hive 3.1.3 and later route the legacy string-addressed RPC as
-    /// `@catalog#database`. Hive 2.3 returns [`Error::Unsupported`] for a
-    /// non-default catalog.
+    /// Reads several tables by name from an explicit `catalog`.
     pub async fn get_table_objects_by_name_in(
         &self,
         catalog: &str,
         db_name: &str,
         table_names: &[String],
     ) -> Result<Vec<Table>> {
-        self.ensure_catalog_support(catalog, "table lookup in a non-default catalog")
-            .await?;
-        let db_name = catalog_db_name(catalog, db_name)?;
+        self.get_table_objects_by_name_routed(CatalogRoute::Explicit(catalog), db_name, table_names)
+            .await
+    }
+
+    async fn get_table_objects_by_name_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_names: &[String],
+    ) -> Result<Vec<Table>> {
+        let db_name = catalog_db_name(route, db_name)?;
         let args = GetTableObjectsByNameArgs {
             db_name: db_name.into_owned(),
             table_names: table_names.to_vec(),
             unknown_fields: Default::default(),
         };
         match self
-            .execute::<_, GetTableObjectsByNameResult>(
+            .execute_routed::<_, GetTableObjectsByNameResult>(
+                route,
+                "table lookup in an explicit catalog",
                 "get_table_objects_by_name",
                 &args,
                 RpcSemantics::ReadOnly,
@@ -183,17 +226,19 @@ impl Client {
     /// Applies an unconditional table alter through the legacy
     /// `alter_table` RPC.
     ///
-    /// The catalog comes from `table.cat_name`, or the default catalog when it
-    /// is absent. This method works on Hive 2.3, 3.x, and 4.x. It cannot
-    /// enforce a conditional update; use [`Client::alter_table_req`] when the
-    /// update must be conditional on a table parameter.
+    /// The catalog comes from `table.cat_name`. An absent field omits the
+    /// catalog and uses the server default; an explicit value, including
+    /// `"hive"`, routes to that catalog. This method works on Hive 2.3, 3.x,
+    /// and 4.x. It cannot enforce a conditional update; use
+    /// [`Client::alter_table_req`] when the update must be conditional on a
+    /// table parameter.
     pub async fn alter_table(&self, db_name: &str, table_name: &str, table: &Table) -> Result<()> {
-        let catalog = table.cat_name.as_deref().unwrap_or(DEFAULT_CATALOG_NAME);
-        self.alter_table_in(catalog, db_name, table_name, table)
+        let route = CatalogRoute::from_object(table.cat_name.as_deref());
+        self.alter_table_routed(route, db_name, table_name, table)
             .await
     }
 
-    /// Applies an unconditional table alter in `catalog`.
+    /// Applies an unconditional table alter in an explicit `catalog`.
     pub async fn alter_table_in(
         &self,
         catalog: &str,
@@ -201,14 +246,25 @@ impl Client {
         table_name: &str,
         table: &Table,
     ) -> Result<()> {
-        self.ensure_catalog_support(catalog, "table alteration in a non-default catalog")
-            .await?;
-        ensure_catalog_matches("Table.cat_name", catalog, table.cat_name.as_deref())?;
+        self.alter_table_routed(CatalogRoute::Explicit(catalog), db_name, table_name, table)
+            .await
+    }
 
-        let db_name = catalog_db_name(catalog, db_name)?;
+    async fn alter_table_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        table: &Table,
+    ) -> Result<()> {
+        ensure_catalog_matches("Table.cat_name", route.name(), table.cat_name.as_deref())?;
+
+        let db_name = catalog_db_name(route, db_name)?;
         let mut table = table.clone();
-        if !is_default_catalog(catalog) && table.cat_name.is_none() {
-            table.cat_name = Some(catalog.to_owned());
+        if let CatalogRoute::Explicit(catalog) = route {
+            if table.cat_name.is_none() {
+                table.cat_name = Some(catalog.to_owned());
+            }
         }
         let args = AlterTableArgs {
             db_name: db_name.into_owned(),
@@ -217,7 +273,13 @@ impl Client {
             unknown_fields: Default::default(),
         };
         match self
-            .execute::<_, AlterTableResult>("alter_table", &args, RpcSemantics::Mutating)
+            .execute_routed::<_, AlterTableResult>(
+                route,
+                "table alteration in an explicit catalog",
+                "alter_table",
+                &args,
+                RpcSemantics::Mutating,
+            )
             .await?
         {
             Reply::Success(()) => Ok(()),
@@ -231,42 +293,53 @@ impl Client {
     /// Applies a table alter through Hive 4's `alter_table_req`.
     ///
     /// The conditional fields `expected_parameter_key` and
-    /// `expected_parameter_value` are sent as-is. If the server does not implement
-    /// `alter_table_req`, this returns [`Error::Unsupported`]; it never
-    /// degrades to the legacy `alter_table` RPC and drops a condition.
+    /// `expected_parameter_value` are sent as-is. If the server does not
+    /// implement `alter_table_req`, this returns [`Error::Unsupported`]; it
+    /// never degrades to the legacy `alter_table` RPC and drops a condition.
     pub async fn alter_table_req(&self, request: &AlterTableRequest) -> Result<()> {
         // Either the request or its nested table may carry the catalog. Use
-        // the request field first; alter_table_req_in rejects a disagreement.
-        let catalog = request
-            .cat_name
-            .as_deref()
-            .or(request.table.cat_name.as_deref())
-            .unwrap_or(DEFAULT_CATALOG_NAME);
-        self.alter_table_req_in(catalog, request).await
+        // the request field first; the routed implementation rejects a
+        // disagreement.
+        let route = CatalogRoute::from_object(
+            request
+                .cat_name
+                .as_deref()
+                .or(request.table.cat_name.as_deref()),
+        );
+        self.alter_table_req_routed(route, request).await
     }
 
-    /// Applies a table alter through Hive 4's `alter_table_req` in `catalog`.
+    /// Applies a table alter through Hive 4's `alter_table_req` in an explicit
+    /// `catalog`.
     pub async fn alter_table_req_in(
         &self,
         catalog: &str,
         request: &AlterTableRequest,
     ) -> Result<()> {
+        self.alter_table_req_routed(CatalogRoute::Explicit(catalog), request)
+            .await
+    }
+
+    async fn alter_table_req_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        request: &AlterTableRequest,
+    ) -> Result<()> {
         request.validate().map_err(Error::Config)?;
-        self.ensure_catalog_support(catalog, "conditional table alter in a non-default catalog")
-            .await?;
         ensure_catalog_matches(
             "AlterTableRequest.cat_name",
-            catalog,
+            route.name(),
             request.cat_name.as_deref(),
         )?;
         ensure_catalog_matches(
             "AlterTableRequest.table.cat_name",
-            catalog,
+            route.name(),
             request.table.cat_name.as_deref(),
         )?;
+        validate_db_name(&request.db_name)?;
 
         let mut request = request.clone();
-        if !is_default_catalog(catalog) {
+        if let CatalogRoute::Explicit(catalog) = route {
             if request.cat_name.is_none() {
                 request.cat_name = Some(catalog.to_owned());
             }
@@ -279,7 +352,13 @@ impl Client {
             unknown_fields: Default::default(),
         };
         match self
-            .execute::<_, AlterTableReqResult>("alter_table_req", &args, RpcSemantics::Mutating)
+            .execute_routed::<_, AlterTableReqResult>(
+                route,
+                "conditional table alter in an explicit catalog",
+                "alter_table_req",
+                &args,
+                RpcSemantics::Mutating,
+            )
             .await
         {
             Ok(Reply::Success(_)) => Ok(()),
@@ -300,21 +379,18 @@ impl Client {
         }
     }
 
-    /// Drops a table from the default catalog.
+    /// Drops a table from the server's default catalog.
     pub async fn drop_table(
         &self,
         db_name: &str,
         table_name: &str,
         delete_data: bool,
     ) -> Result<()> {
-        self.drop_table_in(DEFAULT_CATALOG_NAME, db_name, table_name, delete_data)
+        self.drop_table_routed(CatalogRoute::Default, db_name, table_name, delete_data)
             .await
     }
 
-    /// Drops a table from `catalog`.
-    ///
-    /// Hive 3.1.3 and later route this as `@catalog#database`. Hive 2.3
-    /// returns [`Error::Unsupported`] for a non-default catalog.
+    /// Drops a table from an explicit `catalog`.
     pub async fn drop_table_in(
         &self,
         catalog: &str,
@@ -322,9 +398,23 @@ impl Client {
         table_name: &str,
         delete_data: bool,
     ) -> Result<()> {
-        self.ensure_catalog_support(catalog, "table drop in a non-default catalog")
-            .await?;
-        let db_name = catalog_db_name(catalog, db_name)?;
+        self.drop_table_routed(
+            CatalogRoute::Explicit(catalog),
+            db_name,
+            table_name,
+            delete_data,
+        )
+        .await
+    }
+
+    async fn drop_table_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        delete_data: bool,
+    ) -> Result<()> {
+        let db_name = catalog_db_name(route, db_name)?;
         let args = DropTableArgs {
             db_name: db_name.into_owned(),
             table_name: table_name.to_owned(),
@@ -332,7 +422,13 @@ impl Client {
             unknown_fields: Default::default(),
         };
         match self
-            .execute::<_, DropTableResult>("drop_table", &args, RpcSemantics::Mutating)
+            .execute_routed::<_, DropTableResult>(
+                route,
+                "table drop in an explicit catalog",
+                "drop_table",
+                &args,
+                RpcSemantics::Mutating,
+            )
             .await?
         {
             Reply::Success(()) => Ok(()),

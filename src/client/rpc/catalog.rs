@@ -19,8 +19,8 @@ use crate::client::RpcSemantics;
 use crate::client::rpc::{is_unknown_method, server_error};
 use crate::error::{ConfigError, Error, Result, Unsupported};
 use crate::model::{
-    AlreadyExistsException, Catalog, DEFAULT_CATALOG_NAME, InvalidObjectException,
-    InvalidOperationException, MetaException, NoSuchObjectException,
+    AlreadyExistsException, Catalog, InvalidObjectException, InvalidOperationException,
+    MetaException, NoSuchObjectException,
 };
 use crate::wire::{Reply, thrift_result, thrift_struct};
 
@@ -141,9 +141,36 @@ thrift_result! {
     }
 }
 
-/// Returns `true` when `catalog` is the default Hive catalog name.
-pub(crate) fn is_default_catalog(catalog: &str) -> bool {
-    catalog == DEFAULT_CATALOG_NAME
+/// Where a request gets its catalog.
+///
+/// `Default` is the omission form: the request is sent without a catalog name
+/// and uses whatever catalog the server is configured to use. `Explicit` names
+/// a catalog, including the conventional `hive` name. Keeping these separate
+/// matters on a modern HMS whose configured default is not `hive`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CatalogRoute<'a> {
+    /// The caller did not name a catalog.
+    Default,
+    /// The caller named a catalog explicitly.
+    Explicit(&'a str),
+}
+
+impl<'a> CatalogRoute<'a> {
+    /// Builds a route from a model's optional catalog field.
+    pub(crate) fn from_object(catalog: Option<&'a str>) -> Self {
+        match catalog {
+            Some(catalog) => Self::Explicit(catalog),
+            None => Self::Default,
+        }
+    }
+
+    /// Returns the explicit catalog name, or `None` for an omitted catalog.
+    pub(crate) fn name(self) -> Option<&'a str> {
+        match self {
+            Self::Default => None,
+            Self::Explicit(catalog) => Some(catalog),
+        }
+    }
 }
 
 /// Validates a catalog name before it is placed in a routing argument.
@@ -170,56 +197,112 @@ pub(crate) fn validate_catalog_name(catalog: &str) -> Result<()> {
     Ok(())
 }
 
-/// Rejects an object whose embedded catalog disagrees with the routed one.
-pub(crate) fn ensure_catalog_matches(
-    field: &str,
-    routed: &str,
-    embedded: Option<&str>,
-) -> Result<()> {
-    if let Some(embedded) = embedded {
-        if embedded != routed {
-            return Err(catalog_mismatch(field, routed, embedded));
-        }
+/// Validates a database name or pattern passed to a legacy HMS RPC.
+///
+/// The client owns catalog qualification. A value that already starts with the
+/// catalog marker, or that ends with the separator/empty marker Hive uses in
+/// qualified names, would change meaning when prefixed and is rejected before
+/// any request is sent. This validation applies to both omitted and explicit
+/// catalog routes so the same input cannot silently take different paths.
+fn validate_legacy_name(kind: &str, value: &str) -> Result<()> {
+    if value.is_empty() {
+        return Err(Error::Config(ConfigError::InvalidCatalogRoute {
+            reason: format!("the {kind} is empty"),
+        }));
+    }
+    if value.starts_with('@') {
+        return Err(Error::Config(ConfigError::InvalidCatalogRoute {
+            reason: format!(
+                "the {kind} {value:?} already starts with '@', which Hive uses as its catalog marker"
+            ),
+        }));
+    }
+    if value.ends_with('#') {
+        return Err(Error::Config(ConfigError::InvalidCatalogRoute {
+            reason: format!(
+                "the {kind} {value:?} ends with '#', which Hive uses as its catalog/database separator"
+            ),
+        }));
+    }
+    if value.ends_with('!') {
+        return Err(Error::Config(ConfigError::InvalidCatalogRoute {
+            reason: format!(
+                "the {kind} {value:?} ends with '!', which Hive uses as its empty-name marker"
+            ),
+        }));
     }
     Ok(())
 }
 
+/// Validates an unqualified database name.
+pub(crate) fn validate_db_name(db_name: &str) -> Result<()> {
+    validate_legacy_name("database name", db_name)
+}
+
+/// Validates an unqualified database-name pattern.
+pub(crate) fn validate_db_pattern(pattern: &str) -> Result<()> {
+    validate_legacy_name("database pattern", pattern)
+}
+
+/// Returns the legacy string-addressed database name for `route`.
+///
+/// `Default` keeps the plain name. `Explicit` always produces
+/// `@<catalog>#<database>`, including for the conventional `hive` name.
+pub(crate) fn catalog_db_name<'a>(
+    route: CatalogRoute<'_>,
+    db_name: &'a str,
+) -> Result<Cow<'a, str>> {
+    validate_db_name(db_name)?;
+    match route {
+        CatalogRoute::Default => Ok(Cow::Borrowed(db_name)),
+        CatalogRoute::Explicit(catalog) => {
+            validate_catalog_name(catalog)?;
+            Ok(Cow::Owned(format!("@{catalog}#{db_name}")))
+        }
+    }
+}
+
+/// Returns the legacy database-name pattern for `route`.
+pub(crate) fn catalog_db_pattern<'a>(
+    route: CatalogRoute<'_>,
+    pattern: &'a str,
+) -> Result<Cow<'a, str>> {
+    validate_db_pattern(pattern)?;
+    match route {
+        CatalogRoute::Default => Ok(Cow::Borrowed(pattern)),
+        CatalogRoute::Explicit(catalog) => {
+            validate_catalog_name(catalog)?;
+            Ok(Cow::Owned(format!("@{catalog}#{pattern}")))
+        }
+    }
+}
+
 /// Rejects an object whose embedded catalog disagrees with the routed one.
+pub(crate) fn ensure_catalog_matches(
+    field: &str,
+    routed: Option<&str>,
+    embedded: Option<&str>,
+) -> Result<()> {
+    let Some(embedded) = embedded else {
+        return Ok(());
+    };
+    if routed != Some(embedded) {
+        return Err(catalog_mismatch(
+            field,
+            routed.unwrap_or("<omitted>"),
+            embedded,
+        ));
+    }
+    Ok(())
+}
+
+/// Builds the configuration error for a mismatched embedded catalog.
 pub(crate) fn catalog_mismatch(field: &str, routed: &str, object: &str) -> Error {
     Error::Config(ConfigError::InvalidCatalogRoute {
         reason: format!(
             "{field} names catalog {object:?}, but the request routes to catalog {routed:?}"
         ),
     })
-}
-
-/// Returns the database name to put on the wire for `catalog`.
-///
-/// The default catalog keeps the unqualified name so Hive 2.3 behavior and
-/// existing default-catalog requests are unchanged. A non-default catalog is
-/// encoded as `@<catalog>#<database>` on Hive 3.1.3 and later. Empty database
-/// names and names ending in Hive's empty-database marker would be parsed as a
-/// different request and are rejected before sending.
-pub(crate) fn catalog_db_name<'a>(catalog: &str, db_name: &'a str) -> Result<Cow<'a, str>> {
-    validate_catalog_name(catalog)?;
-    if is_default_catalog(catalog) {
-        return Ok(Cow::Borrowed(db_name));
-    }
-    if db_name.is_empty() {
-        return Err(Error::Config(ConfigError::InvalidCatalogRoute {
-            reason: format!(
-                "the database name is empty; routing it through catalog {catalog:?} would list every database"
-            ),
-        }));
-    }
-    if db_name.ends_with('!') {
-        return Err(Error::Config(ConfigError::InvalidCatalogRoute {
-            reason: format!(
-                "the database name {db_name:?} ends with '!' which Hive uses as its empty-name marker"
-            ),
-        }));
-    }
-    Ok(Cow::Owned(format!("@{catalog}#{db_name}")))
 }
 
 /// Maps a definitive `UNKNOWN_METHOD` reply to an explicit unsupported error.
@@ -257,7 +340,12 @@ impl Client {
             unknown_fields: Default::default(),
         };
         let reply = match self
-            .execute::<_, CreateCatalogResult>("create_catalog", &args, RpcSemantics::Mutating)
+            .execute_requiring_catalog::<_, CreateCatalogResult>(
+                "catalog creation",
+                "create_catalog",
+                &args,
+                RpcSemantics::Mutating,
+            )
             .await
         {
             Ok(reply) => reply,
@@ -291,7 +379,12 @@ impl Client {
             unknown_fields: Default::default(),
         };
         let reply = match self
-            .execute::<_, GetCatalogResult>("get_catalog", &args, RpcSemantics::ReadOnly)
+            .execute_requiring_catalog::<_, GetCatalogResult>(
+                "catalog lookup",
+                "get_catalog",
+                &args,
+                RpcSemantics::ReadOnly,
+            )
             .await
         {
             Ok(reply) => reply,
@@ -318,7 +411,12 @@ impl Client {
             unknown_fields: Default::default(),
         };
         let reply = match self
-            .execute::<_, GetCatalogsResult>("get_catalogs", &args, RpcSemantics::ReadOnly)
+            .execute_catalog_listing::<_, GetCatalogsResult>(
+                "catalog listing",
+                "get_catalogs",
+                &args,
+                RpcSemantics::ReadOnly,
+            )
             .await
         {
             Ok(reply) => reply,
@@ -347,7 +445,12 @@ impl Client {
             unknown_fields: Default::default(),
         };
         let reply = match self
-            .execute::<_, AlterCatalogResult>("alter_catalog", &args, RpcSemantics::Mutating)
+            .execute_requiring_catalog::<_, AlterCatalogResult>(
+                "catalog alteration",
+                "alter_catalog",
+                &args,
+                RpcSemantics::Mutating,
+            )
             .await
         {
             Ok(reply) => reply,
@@ -381,7 +484,12 @@ impl Client {
             unknown_fields: Default::default(),
         };
         let reply = match self
-            .execute::<_, DropCatalogResult>("drop_catalog", &args, RpcSemantics::Mutating)
+            .execute_requiring_catalog::<_, DropCatalogResult>(
+                "catalog drop",
+                "drop_catalog",
+                &args,
+                RpcSemantics::Mutating,
+            )
             .await
         {
             Ok(reply) => reply,
@@ -408,47 +516,92 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_catalog_keeps_unqualified_database_names() {
-        assert_eq!(catalog_db_name("hive", "analytics").unwrap(), "analytics");
+    fn omitted_and_explicit_hive_routes_are_distinct() {
+        assert_eq!(CatalogRoute::from_object(None), CatalogRoute::Default);
+        assert_eq!(
+            CatalogRoute::from_object(Some("hive")),
+            CatalogRoute::Explicit("hive")
+        );
     }
 
     #[test]
-    fn non_default_catalog_uses_hive_catalog_marker() {
+    fn omitted_catalog_keeps_unqualified_database_names() {
         assert_eq!(
-            catalog_db_name("analytics", "events").unwrap(),
+            catalog_db_name(CatalogRoute::Default, "analytics").unwrap(),
+            "analytics"
+        );
+    }
+
+    #[test]
+    fn explicit_catalog_uses_hive_catalog_marker_including_hive() {
+        assert_eq!(
+            catalog_db_name(CatalogRoute::Explicit("analytics"), "events").unwrap(),
             "@analytics#events"
+        );
+        assert_eq!(
+            catalog_db_name(CatalogRoute::Explicit("hive"), "events").unwrap(),
+            "@hive#events"
         );
     }
 
     #[test]
     fn invalid_catalog_routes_are_rejected_before_sending() {
         assert!(matches!(
-            catalog_db_name("", "events"),
+            catalog_db_name(CatalogRoute::Explicit(""), "events"),
             Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
-            catalog_db_name("bad#catalog", "events"),
+            catalog_db_name(CatalogRoute::Explicit("bad#catalog"), "events"),
             Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
-            catalog_db_name("@catalog", "events"),
+            catalog_db_name(CatalogRoute::Explicit("@catalog"), "events"),
             Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
-            catalog_db_name("analytics", ""),
+            catalog_db_name(CatalogRoute::Explicit("analytics"), ""),
             Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
-            catalog_db_name("analytics", "database!"),
+            catalog_db_name(CatalogRoute::Explicit("analytics"), "database!"),
             Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
         ));
+        assert!(matches!(
+            catalog_db_name(CatalogRoute::Explicit("analytics"), "database#"),
+            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+        ));
+        assert!(matches!(
+            catalog_db_name(CatalogRoute::Default, "@other#database"),
+            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+        ));
+        assert!(matches!(
+            catalog_db_pattern(CatalogRoute::Explicit("analytics"), "@other#*"),
+            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+        ));
+        assert!(matches!(
+            catalog_db_pattern(CatalogRoute::Explicit("analytics"), "database#"),
+            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+        ));
+        assert!(matches!(
+            catalog_db_pattern(CatalogRoute::Default, "database!"),
+            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+        ));
+        assert_eq!(
+            catalog_db_pattern(CatalogRoute::Explicit("analytics"), "shared_*").unwrap(),
+            "@analytics#shared_*"
+        );
     }
 
     #[test]
     fn mismatched_embedded_catalog_is_rejected() {
-        assert!(ensure_catalog_matches("Table.cat_name", "a", Some("a")).is_ok());
+        assert!(ensure_catalog_matches("Table.cat_name", Some("a"), Some("a")).is_ok());
+        assert!(ensure_catalog_matches("Table.cat_name", None, None).is_ok());
         assert!(matches!(
-            ensure_catalog_matches("Table.cat_name", "a", Some("b")),
+            ensure_catalog_matches("Table.cat_name", Some("a"), Some("b")),
+            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+        ));
+        assert!(matches!(
+            ensure_catalog_matches("Table.cat_name", None, Some("hive")),
             Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
         ));
     }

@@ -10,13 +10,17 @@ a failure instead of a silent skip.
 HMS_TEST_HIVE_VERSION=2.3.7 HMS_TEST_SCOPE=core tests/behavior/run.sh
 HMS_TEST_HIVE_VERSION=3.1.3 HMS_TEST_TRANSPORT=buffered tests/behavior/run.sh
 HMS_TEST_HIVE_VERSION=4.0.0 HMS_TEST_TRANSPORT=framed tests/behavior/run.sh
+HMS_TEST_HIVE_VERSION=4.0.0 HMS_TEST_SCOPE=default_catalog \
+  HMS_TEST_DEFAULT_CATALOG=spark tests/behavior/run.sh
 ```
 
 The runner starts the pinned HMS image with Derby, waits for a real Thrift
 readiness probe, compiles the Java cross-client helper against the container's
 pinned jars, and runs `cargo test --workspace --tests`. `HMS_TEST_SCOPE=core`
 runs the `behavior` target and, when present, `behavior_partition` instead; the
-2.3 core-path CI job uses it. The runner removes the container on exit.
+2.3 core-path CI job uses it. `HMS_TEST_SCOPE=default_catalog` starts Hive with
+`metastore.catalog.default` set to `HMS_TEST_DEFAULT_CATALOG` and runs the
+`behavior_default_catalog` target. The runner removes the container on exit.
 
 Pinned images:
 
@@ -32,7 +36,8 @@ Pinned images:
 | `HMS_TEST_URI` | Host HMS endpoint, for example `thrift://127.0.0.1:19083`. |
 | `HMS_TEST_HIVE_VERSION` | Server version; selects the Hive 2.3, 3.1.3+, and 4 capabilities. |
 | `HMS_TEST_TRANSPORT` | `buffered` (default) or `framed`; must match the server configuration. |
-| `HMS_TEST_SCOPE` | `full` (default) or `core`; core runs the behavior targets only. |
+| `HMS_TEST_SCOPE` | `full` (default), `core`, or `default_catalog`. |
+| `HMS_TEST_DEFAULT_CATALOG` | Non-`hive` server default catalog for the `default_catalog` scope. |
 | `HMS_TEST_CAPABILITIES` | Comma-separated capabilities the run declares. A declared capability the server cannot exercise fails immediately. |
 | `HMS_TEST_REQUIRE` | Fail instead of skipping when a required endpoint or scenario input is absent. |
 | `HMS_TEST_LOCK_TIMEOUT_SECS` | Server transaction/lock timeout. Required by the lock renewal/expiry scenario in a required run. |
@@ -74,6 +79,9 @@ mod lock;
   3.1.3 and 4.0.0.
 - Hive 2.3 rejects every explicit non-default catalog operation with
   `Error::Unsupported` and leaves the default catalog unchanged.
+- On Hive with a non-`hive` configured default, omitted-catalog and explicit
+  `"hive"` Database/Table operations, lists, pattern matching, and
+  read/modify/write stay in their respective catalogs.
 - Two-client lock contention, repeated standalone unlock, and heartbeat
   renewal/expiry with the waiter acquiring after the holder expires.
 - Buffered and framed transports, each against a matching server.

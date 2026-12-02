@@ -54,35 +54,50 @@ model are retained as exact wire bytes across a read/modify/write cycle.
 
 ## Hive versions and catalog routing
 
-Catalog management and non-default catalog routing require Hive 3.1.3 or
-later. The client detects this once per connection pool by calling
-`get_catalogs`; Hive 2.3 answers `UNKNOWN_METHOD`, and every request that names
-a non-default catalog then fails with `Error::Unsupported` instead of silently
-using the default catalog.
+Catalog management and explicit catalog routing require Hive 3.1.3 or later.
+The client probes `get_catalogs` on the exact connection that will serve the
+request; a failover or reconnect probes again. Hive 2.3 answers
+`UNKNOWN_METHOD`, so an explicit catalog request fails with
+`Error::Unsupported` before any database or table operation is sent.
 
-Use the `*_in` methods for an explicit catalog, for example
-`get_database_in("analytics", "events")` or
-`create_table_in("analytics", &table)`. Database and Table objects read from a
-non-default catalog carry `catalog_name` / `cat_name`; the default convenience
-methods honor those fields, so a read/modify/write cycle stays in its original
-catalog. The `_in` methods reject an object whose embedded catalog disagrees
-with the routing argument.
+An omitted catalog and an explicit `"hive"` are different requests. Default
+convenience methods such as `get_database` and `create_table` omit the catalog
+and use the server's configured default, even when that default is not named
+`hive`. The `*_in` methods always name a catalog:
 
-| Request | Hive 2.3 | Hive 3.1.3+ / 4.x |
+```rust,no_run
+# async fn example(client: &hive_metastore::Client) -> Result<(), hive_metastore::Error> {
+// Omitted: uses the server's configured default catalog.
+client.get_database("analytics").await?;
+
+// Explicit: always targets the catalog named "hive".
+client.get_database_in("hive", "analytics").await?;
+# Ok(())
+# }
+```
+
+Database and Table objects read back from a catalog carry `catalog_name` /
+`cat_name`. The default convenience methods honor those fields, so a
+read/modify/write cycle stays in its original catalog. The `_in` methods reject
+an object whose embedded catalog disagrees with the routing argument.
+
+| Request | Omitted catalog | Explicit catalog |
 | --- | --- | --- |
-| `create_catalog`, `get_catalog`, `get_catalogs`, `alter_catalog`, `drop_catalog` | `Error::Unsupported` | Native RPCs |
-| `create_database` | Default catalog only | `Database.catalogName` |
-| `get_database`, `alter_database`, `drop_database` | Default catalog only | `@catalog#database` |
-| `get_databases`, `get_all_databases_in` | Default catalog only | `@catalog#pattern` / `@catalog#` |
-| `get_all_tables`, `get_table_objects_by_name`, `alter_table`, `drop_table` | Default catalog only | `@catalog#database` |
-| `get_table` | Default catalog only | `GetTableRequest.catName` |
-| `create_table` | Default catalog only | `Table.catName` |
-| `alter_table_req` | `Error::Unsupported` | `AlterTableRequest.catName` |
+| `create_catalog`, `get_catalog`, `get_catalogs`, `alter_catalog`, `drop_catalog` | N/A | Hive 3.1.3+/4.x native RPCs; Hive 2.3 returns `Error::Unsupported` |
+| `create_database` / `create_database_in` | No `catalogName` | `Database.catalogName` |
+| `get_database`, `alter_database`, `drop_database` | Plain database name | `@catalog#database` |
+| `get_databases`, `get_databases_in`, `get_all_databases_in` | Plain pattern | `@catalog#pattern` / `@catalog#` |
+| `get_all_tables`, `get_table_objects_by_name`, `alter_table`, `drop_table` | Plain database name | `@catalog#database` |
+| `get_table` | No `catName` | `GetTableRequest.catName` |
+| `create_table` | No `catName` | `Table.catName` |
+| `alter_table_req` | No `catName` | `AlterTableRequest.catName` |
 
-The catalog name is sent as `@<catalog>#<database>` for the legacy
-string-addressed RPCs. The `_in` methods reject empty names and catalog names
-containing `#` before sending, because those would be parsed as a different
-Hive request.
+The catalog name is encoded as `@<catalog>#<database>` for the legacy
+string-addressed RPCs. Because the client owns that encoding, legacy database
+names and patterns must already be unqualified: the `*_in` methods reject
+empty values, values starting with `@`, and values ending with `#` or `!`
+before sending. Those forms would otherwise be parsed as a different Hive
+request. Hive 2.3 keeps working through the omitted-catalog methods.
 
 ## Workspace
 

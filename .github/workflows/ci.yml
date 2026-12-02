@@ -32,6 +32,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --workspace --all-features -- -D warnings
 
+      - name: README and rustdoc examples
+        run: cargo test --doc --workspace --all-features
+
+      - name: Release preflight tests
+        run: .github/scripts/test-release.sh
+
       - name: Check TLS feature dependency graph
         run: |
           set -euo pipefail
@@ -53,6 +59,37 @@ jobs:
             cat "$RUNNER_TEMP/core-deps" >&2
             exit 1
           fi
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Update
+        run: rustup update
+
+      # This job intentionally does not install libkrb5-dev. The core crate must
+      # build its all-features docs from pure Rust dependencies, like docs.rs.
+      - name: Build core docs with all features
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc -p hive_metastore --all-features --no-deps
+
+      - name: Run the core README doctests without native Kerberos
+        run: cargo test --doc -p hive_metastore --all-features
+
+      - name: Assemble and verify both packages
+        run: cargo package --workspace
+
+      - name: Verify package provenance
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "hive_metastore") | .version')"
+          sha="$(git rev-parse HEAD)"
+          .github/scripts/release.sh verify-local hive_metastore "$version" "$sha" \
+            "target/package/hive_metastore-${version}.crate"
+          .github/scripts/release.sh verify-local hive_metastore_kerberos "$version" "$sha" \
+            "target/package/hive_metastore_kerberos-${version}.crate"
 
   msrv:
     runs-on: ubuntu-latest

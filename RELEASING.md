@@ -1,0 +1,123 @@
+# Releasing
+
+Both workspace crates are released from one stable `vX.Y.Z` tag. The tag push
+runs `.github/workflows/publish.yml`:
+
+1. the full CI workflow,
+2. `hive_metastore`,
+3. `hive_metastore_kerberos`,
+4. the GitHub release.
+
+## Versions and tag
+
+The tag must be stable (`v0.4.0`, not `v0.4.0-alpha.1`) and must equal the
+`version` in both `Cargo.toml` files. The publish workflow rejects a mismatch
+before it requests a crates.io token.
+
+Update both versions and the companion's `hive_metastore` requirement in the
+same commit. `0.4.0` is the current release line.
+
+## crates.io trusted publisher identities
+
+The workflow uses crates.io trusted publishing through the `release`
+environment. The repository-side identity is:
+
+| Crate | Repository | Workflow | Environment |
+| --- | --- | --- | --- |
+| `hive_metastore` | `Xuanwo/hive_metastore_rs` | `publish.yml` | `release` |
+| `hive_metastore_kerberos` | `Xuanwo/hive_metastore_rs` | `publish.yml` | `release` |
+
+Verify the `hive_metastore` entry under the crate's
+**Settings → Trusted Publishing** page before tagging. The
+`hive_metastore_kerberos` entry can be added only after its separate first
+publication is approved and completed. The `release` environment exists in the
+GitHub repository; the environment name is part of the token exchange check.
+
+## First publication is pending
+
+`hive_metastore_kerberos` has no crates.io record. crates.io requires an
+initial publication with an API token before trusted publishing can be
+configured for it. That first publication is a separate maintainer decision;
+this repository does not automate it, add a token path, or assume a local
+token.
+
+Until that decision is made and the companion exists, the tag workflow stops
+before any core upload. Any approved bootstrap must preserve dependency order:
+`hive_metastore` must be available before `hive_metastore_kerberos`. After the
+companion exists and its trusted publisher is configured for
+`Xuanwo/hive_metastore_rs` / `publish.yml` / `release`, later releases use the
+tag workflow and its short-lived OIDC token for both crates.
+
+## Publication order and registry propagation
+
+`hive_metastore_kerberos` depends on `hive_metastore = "0.4.0"` from the
+registry. The workflow publishes the core crate first, then polls the actual
+crates.io sparse index until the exact version is present and unyanked before
+publishing the companion. Do not use a workspace `cargo info` result as proof:
+a local path package can satisfy that lookup before the registry has the
+version.
+
+The publish job also stops before any core upload when
+`hive_metastore_kerberos` has no crates.io record. That is the first-publication
+bootstrap case above; the workflow does not add a token fallback or choose a
+bootstrap policy.
+
+## Package and rerun checks
+
+`cargo package --workspace` assembles and verifies both crates in one command.
+Cargo uses a temporary local registry for the workspace dependency, so this
+works before `hive_metastore 0.4.0` is on crates.io. Use it for local package
+validation; a companion-only `cargo package -p hive_metastore_kerberos` still
+resolves its registry dependency and fails until the core version is published.
+
+When a version is already published, the workflow does not compare a fresh
+local package's checksum: a clean repackage can resolve a different lockfile or
+use a different toolchain. The stable identity is the published archive plus
+the tag payload. It verifies:
+
+- the exact version is present and unyanked in the crates.io sparse index;
+- the downloaded crates.io archive checksum equals the index checksum;
+- the package name and version match the requested crate;
+- the archive's `.cargo_vcs_info.json` revision equals the approved tag commit
+  and the archive was not built from a dirty tree;
+- every committed payload file in the archive equals the tag content.
+  Generated `Cargo.lock`, normalized `Cargo.toml`, and
+  `.cargo_vcs_info.json` are not part of the stable payload identity.
+
+A mismatch fails the job instead of reusing an unknown publication. A 200
+response with an unreadable or incomplete index is an error, never an absent
+version; only a true 404 or a valid parsed index without the target version
+authorizes that outcome. The GitHub release step verifies an existing release's
+tag and target, and uses `--verify-tag` when creating a release so it cannot
+create a new tag.
+
+## Pre-release checks
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-targets --all-features
+cargo test --doc --workspace --all-features
+cargo doc -p hive_metastore --all-features --no-deps
+cargo package --workspace
+.github/scripts/test-release.sh
+```
+
+The core package must stay free of native Kerberos crates:
+
+```bash
+cargo tree -p hive_metastore -e normal,build --all-features --prefix none \
+  | grep -E '^(gssapi|gssapi-sys|krb5|krb5-sys)$' && exit 1 || true
+```
+
+The tag workflow runs the same package assembly and release-helper tests. It
+then checks the real crates.io sparse index, not a workspace `cargo info` path.
+
+## After the tag
+
+Confirm that both crates show the new version on crates.io and docs.rs, and
+that the GitHub release points at the tag. If the core publish succeeded but
+the companion publish failed, fix the companion issue and rerun the failed
+workflow. A rerun verifies an already published version's checksum and VCS
+revision before skipping it; it does not assume that any existing upload came
+from this tag.

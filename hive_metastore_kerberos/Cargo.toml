@@ -1,4 +1,5 @@
 [package]
+authors = ["Xuanwo <github@xuanwo.io>>"]
 categories = ["authentication", "network-programming"]
 description = "Kerberos/GSSAPI authentication for the hive_metastore client"
 documentation = "https://docs.rs/hive_metastore_kerberos"
@@ -7,12 +8,19 @@ repository = "https://github.com/Xuanwo/hive_metastore_rs"
 edition = "2024"
 license = "Apache-2.0"
 name = "hive_metastore_kerberos"
-version = "0.4.0-alpha.0"
+version = "0.4.0"
 rust-version = "1.85"
 readme = "README.md"
+include = [
+    "/src",
+    "/tests",
+    "/README.md",
+    "/LICENSE",
+    "/Cargo.toml",
+]
 
 [dependencies]
-hive_metastore = { version = "0.4.0-alpha.0", path = ".." }
+hive_metastore = { version = "0.4.0", path = ".." }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

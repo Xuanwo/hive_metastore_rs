@@ -27,8 +27,9 @@
 //! encoded) across the same cycle.
 //!
 //! [`Partition`] follows the same rule. Its Hive 4 column-statistics and
-//! file-metadata fields stay unknown until the statistics API owns them, so a
-//! partition edit cannot drop statistics written by another client.
+//! file-metadata fields are owned by the statistics API rather than by a
+//! partition edit, so they stay as unknown bytes and a partition edit cannot
+//! drop statistics written by another client.
 //!
 //! Some IDL fields use Thrift's default requiredness but are omitted by Hive
 //! in practice: [`Database::description`], [`FieldSchema::comment`], and

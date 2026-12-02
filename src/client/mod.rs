@@ -35,10 +35,6 @@
 //! bounds the whole logical call across failover attempts. A failed read-only
 //! attempt may use another endpoint only while the overall deadline remains.
 
-// The typed HMS RPC methods (#42) are the first non-test callers of this
-// execution core. Until they land, the core is exercised by the client tests.
-#![cfg_attr(not(test), allow(dead_code))]
-
 mod connection;
 mod connector;
 mod endpoint;
@@ -308,6 +304,12 @@ impl ClientBuilder {
     }
 
     /// Validates the configuration and creates the client.
+    ///
+    /// A transport that selects [`AuthMode::Sasl`] must be paired with
+    /// [`ClientBuilder::sasl`]. If the SASL configuration is missing, `build`
+    /// still returns a client, but the first RPC fails with
+    /// [`ConfigError::SaslHandshakeRequired`] before dialing. The transport
+    /// rejects the same configuration if it is used directly.
     pub fn build(self) -> Result<Client, Error> {
         let Self {
             uris,
@@ -374,6 +376,19 @@ impl ClientBuilder {
 /// A long-lived HMS client handle.
 ///
 /// Cloning a client shares the same endpoints, connector and connection pool.
+///
+/// ```no_run
+/// use hive_metastore::Client;
+///
+/// # async fn example() -> Result<(), hive_metastore::Error> {
+/// let client = Client::builder()
+///     .uri("thrift://127.0.0.1:9083")
+///     .build()?;
+/// let databases = client.get_all_databases().await?;
+/// println!("{databases:?}");
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<ClientInner>,

@@ -59,7 +59,7 @@ use crate::error::{ConfigError, Error, TlsError, TlsErrorKind};
 ///
 /// ```toml
 /// [dependencies]
-/// hive_metastore = { version = "0.4.0-alpha.0", features = ["tls"] }
+/// hive_metastore = { version = "0.4.0", features = ["tls"] }
 /// rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 /// rustls-rustcrypto = "=0.0.2-alpha"
 /// ```

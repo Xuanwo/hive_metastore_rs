@@ -1,19 +1,86 @@
 //! A pure-Rust, Tokio-native client for the Apache Hive Metastore (HMS).
 //!
-//! This is the `0.4` rewrite. The client will speak the HMS Thrift protocol
-//! directly instead of relying on an external Thrift framework, so the default
-//! build stays pure Rust with no C or system Kerberos dependencies.
+//! `hive_metastore` speaks the HMS Thrift binary protocol directly. The
+//! default build has no Thrift framework, C compiler, or system Kerberos
+//! dependency.
 //!
-//! The typed HMS RPC methods are being added on top of the client execution
-//! core in [`client`]: endpoint failover, an identity-isolated connection
-//! pool, deadlines and retry safety. Database, Table, and Partition models and
-//! RPCs are in [`model`] and [`client`]; Catalog CRUD and the Hive 2.3/3.x/4.x
-//! non-default catalog routing rules are in [`model::Catalog`] and [`client`].
-//! Lock and heartbeat RPCs, including their renewal and uncertain-outcome
-//! contracts, are in [`lock`]. The transport layer, SASL authentication, and the
-//! error model are available in [`transport`], [`sasl`], and [`error`].
-//! The published `0.3` release remains available, and the `release/0.3` branch
-//! is frozen at `v0.3.0` for critical fixes only.
+//! # Quick start
+//!
+//! ```no_run
+//! use hive_metastore::Client;
+//! use hive_metastore::model::{Database, StorageDescriptor, Table};
+//!
+//! # async fn example() -> Result<(), hive_metastore::Error> {
+//! let client = Client::builder()
+//!     .uri("thrift://127.0.0.1:9083")
+//!     .build()?;
+//!
+//! let database = Database::builder("analytics")
+//!     .description("analytics data")
+//!     .location_uri("file:/tmp/analytics")
+//!     .build();
+//! client.create_database(&database).await?;
+//!
+//! let table = Table::builder("analytics", "events")
+//!     .sd(StorageDescriptor::builder().location("file:/tmp/analytics/events").build())
+//!     .build();
+//! client.create_table(&table).await?;
+//!
+//! let mut table = client.get_table("analytics", "events").await?;
+//! table.parameters.insert("owner".to_owned(), "data-platform".to_owned());
+//! client.alter_table("analytics", "events", &table).await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The client owns endpoint failover, an identity-isolated connection pool,
+//! deadlines, and the RPC retry policy described in [`client`]. A [`Client`]
+//! is cheap to clone; clones share the same pool.
+//!
+//! # Domains
+//!
+//! - [`client`] provides Database, Table, Catalog, Partition, column-statistics,
+//!   and lock RPCs.
+//! - [`model`] contains the typed models. They follow the Hive 4.0.0 IDL,
+//!   preserve unknown fields as exact wire bytes, and allow in-place mutation of
+//!   objects read back from HMS.
+//! - [`lock`] documents the lock and transaction-heartbeat lifecycle,
+//!   including when an RPC may have an uncertain outcome.
+//! - [`transport`] implements the buffered, framed, and optional TLS byte
+//!   transports.
+//! - [`sasl`] implements the client side of Hadoop SASL (TSASL) and the
+//!   built-in `PLAIN` mechanism.
+//! - [`error`] separates configuration, transport, protocol, authentication,
+//!   server, unsupported, and uncertain-outcome failures.
+//!
+//! # Hive compatibility
+//!
+//! `0.4` supports Hive 2.3, 3.1.3, and 4.0.0. Catalog RPCs and explicit
+//! catalog routing require Hive 3.1.3 or later; Hive 2.3 returns
+//! [`Error::Unsupported`] instead of silently using its default catalog.
+//! `get_table` uses `get_table_req`, which is available on all three versions.
+//!
+//! # Features
+//!
+//! The default feature set is empty. The `tls` feature adds TLS and mTLS via
+//! rustls without selecting a crypto provider or pulling C and assembly
+//! dependencies. An application selects a provider and passes it to
+//! `transport::TlsConfig::with_crypto_provider`, or installs a rustls process
+//! default.
+//!
+//! # Kerberos
+//!
+//! The core crate never links a Kerberos library. The companion
+//! `hive_metastore_kerberos` crate implements SASL `GSSAPI` on top of the
+//! [`sasl`] extension traits and depends on this crate, never the reverse.
+//!
+//! # Migration from 0.3
+//!
+//! The 0.3 API was generated from the Thrift IDL and used `volo`, `volo-thrift`,
+//! and `pilota`. `0.4` replaces it with the typed API above. See
+//! [MIGRATION.md](https://github.com/Xuanwo/hive_metastore_rs/blob/main/MIGRATION.md)
+//! for the dependency, client, model, and error changes. The published `0.3`
+//! release remains available on the `release/0.3` branch.
 
 pub mod client;
 pub mod error;
@@ -27,3 +94,9 @@ pub use error::Error;
 pub use model::DEFAULT_CATALOG_NAME;
 
 pub(crate) mod wire;
+
+// Run the README examples as doctests so the published quick start cannot
+// drift from the API. The cfg keeps this helper out of the rendered docs.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

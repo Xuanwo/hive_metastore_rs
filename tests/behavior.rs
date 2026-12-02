@@ -8,3 +8,6 @@ mod harness;
 
 #[path = "behavior/database_table.rs"]
 mod database_table;
+
+#[path = "behavior/catalog.rs"]
+mod catalog;

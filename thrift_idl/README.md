@@ -2,7 +2,7 @@
 
 The checked-in IDL files are pinned copies from `apache/hive`.
 
-## Hive 4.0.0 (public Database/Table models)
+## Hive 4.0.0 (public Catalog, Database and Table models)
 
 `hive_metastore-4.0.0.thrift` is pinned from tag
 `rel/release-4.0.0` (commit `98283b20ba8878c0ef4fdcebe5e9351984fad903`),

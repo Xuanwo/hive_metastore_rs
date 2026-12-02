@@ -53,7 +53,7 @@ pub use endpoint::Endpoint;
 
 use std::fmt;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::error::{ConfigError, Error, TimeoutError, TimeoutStage, UncertainOutcome};
@@ -366,6 +366,7 @@ impl ClientBuilder {
                 attempt_timeout,
                 request_timeout,
                 wire_config,
+                catalog_support: Mutex::new(None),
             }),
         })
     }
@@ -390,6 +391,12 @@ struct ClientInner {
     attempt_timeout: Duration,
     request_timeout: Duration,
     wire_config: WireConfig,
+    /// Cached result of the Hive 3.1.3+ catalog capability probe.
+    ///
+    /// `None` means not probed yet, `Some(true)` means `get_catalogs`
+    /// succeeded, and `Some(false)` means the server replied
+    /// `UNKNOWN_METHOD` (Hive 2.3).
+    catalog_support: Mutex<Option<bool>>,
 }
 
 impl fmt::Debug for Client {
@@ -416,6 +423,60 @@ impl Client {
     /// Returns the configured endpoints in failover order.
     pub fn endpoints(&self) -> &[Endpoint] {
         &self.inner.endpoints
+    }
+
+    /// Ensures the server can route requests through `catalog`.
+    ///
+    /// The default catalog always succeeds without a probe. A non-default
+    /// catalog is probed once per client through `get_catalogs`; Hive 2.3
+    /// answers `UNKNOWN_METHOD`, which becomes [`Error::Unsupported`] so a
+    /// database or table operation is never sent against the default catalog.
+    pub(crate) async fn ensure_catalog_support(
+        &self,
+        catalog: &str,
+        feature: &str,
+    ) -> crate::error::Result<()> {
+        crate::client::rpc::catalog::validate_catalog_name(catalog)?;
+        if crate::client::rpc::catalog::is_default_catalog(catalog) {
+            return Ok(());
+        }
+
+        let cached = *self
+            .inner
+            .catalog_support
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match cached {
+            Some(true) => return Ok(()),
+            Some(false) => {
+                return Err(crate::client::rpc::catalog::unsupported_catalog_cached(
+                    feature,
+                ));
+            }
+            None => {}
+        }
+
+        match self.get_catalogs().await {
+            Ok(_) => {
+                *self
+                    .inner
+                    .catalog_support
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(true);
+                Ok(())
+            }
+            Err(error @ Error::Unsupported(_)) => {
+                *self
+                    .inner
+                    .catalog_support
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(false);
+                Err(crate::client::rpc::catalog::unsupported_catalog(
+                    feature, &error,
+                ))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Executes one RPC with the configured retry policy.

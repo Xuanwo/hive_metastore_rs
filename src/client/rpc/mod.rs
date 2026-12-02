@@ -1,6 +1,7 @@
 //! Typed HMS RPCs for the Database and Table domains.
 
 mod args;
+pub(crate) mod catalog;
 mod database;
 mod table;
 

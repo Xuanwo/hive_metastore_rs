@@ -91,18 +91,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - hive: "2.3.7"
+            transport: buffered
+            scope: core
+            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,catalog_unsupported,buffered
           - hive: "3.1.3"
             transport: buffered
-            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,java_cross_client,lock_heartbeat,buffered
+            scope: full
+            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,catalog_crud,java_cross_client,lock_heartbeat,buffered
           - hive: "3.1.3"
             transport: framed
-            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,java_cross_client,lock_heartbeat,framed
+            scope: full
+            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,catalog_crud,java_cross_client,lock_heartbeat,framed
           - hive: "4.0.0"
             transport: buffered
-            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,conditional_alter,java_cross_client,lock_heartbeat,buffered
+            scope: full
+            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,conditional_alter,catalog_crud,java_cross_client,lock_heartbeat,buffered
           - hive: "4.0.0"
             transport: framed
-            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,conditional_alter,java_cross_client,lock_heartbeat,framed
+            scope: full
+            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,conditional_alter,catalog_crud,java_cross_client,lock_heartbeat,framed
     steps:
       - uses: actions/checkout@v7
       - name: Update
@@ -112,6 +120,7 @@ jobs:
         env:
           HMS_TEST_HIVE_VERSION: ${{ matrix.hive }}
           HMS_TEST_TRANSPORT: ${{ matrix.transport }}
+          HMS_TEST_SCOPE: ${{ matrix.scope }}
           HMS_TEST_CAPABILITIES: ${{ matrix.capabilities }}
           HMS_TEST_LOCK_TIMEOUT_SECS: "12"
           HMS_TEST_REQUIRE: "1"

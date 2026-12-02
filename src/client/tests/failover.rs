@@ -11,7 +11,7 @@ use crate::transport::{AuthMode, Framing, TransportConfig};
 
 use super::fake::FakeHms;
 use super::models::{EchoResult, TestArgs, args};
-use super::{builder, echo, lock, write_once};
+use super::{builder, echo, echo_routed, lock, write_once, write_routed};
 
 fn dead_endpoint() -> Endpoint {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind a temporary port");
@@ -255,4 +255,169 @@ fn builder_rejects_empty_endpoints_and_zero_timeouts() {
             field: "request_timeout"
         })
     ));
+}
+
+#[tokio::test]
+async fn explicit_catalog_read_skips_hive_2_3_endpoint() {
+    let primary = FakeHms::start(Framing::Buffered).await;
+    primary.set_catalog_support(false);
+    let secondary = FakeHms::start(Framing::Buffered).await;
+    let client = builder(&[&primary.uri(), &secondary.uri()])
+        .build()
+        .expect("client");
+
+    assert_eq!(
+        echo_routed(&client, "analytics", "hello")
+            .await
+            .expect("routed echo"),
+        "hello"
+    );
+    assert_eq!(primary.catalogs_calls(), 1);
+    assert_eq!(primary.echo_calls(), 0);
+    assert_eq!(secondary.catalogs_calls(), 1);
+    assert_eq!(secondary.echo_calls(), 1);
+}
+
+#[tokio::test]
+async fn explicit_catalog_write_is_never_sent_to_hive_2_3_endpoint() {
+    let primary = FakeHms::start(Framing::Buffered).await;
+    primary.set_catalog_support(false);
+    let secondary = FakeHms::start(Framing::Buffered).await;
+    let client = builder(&[&primary.uri(), &secondary.uri()])
+        .build()
+        .expect("client");
+
+    write_routed(&client, "analytics", "write_once", "value")
+        .await
+        .expect("routed write");
+    assert_eq!(primary.catalogs_calls(), 1);
+    assert_eq!(primary.write_calls(), 0);
+    assert_eq!(secondary.catalogs_calls(), 1);
+    assert_eq!(secondary.write_calls(), 1);
+}
+
+#[tokio::test]
+async fn catalog_probe_transient_failure_fails_over_before_business_request() {
+    let primary = FakeHms::start(Framing::Buffered).await;
+    primary.set_catalog_support(true);
+    primary.drop_catalogs(true);
+    let secondary = FakeHms::start(Framing::Buffered).await;
+    let client = builder(&[&primary.uri(), &secondary.uri()])
+        .build()
+        .expect("client");
+
+    assert_eq!(
+        echo_routed(&client, "analytics", "hello")
+            .await
+            .expect("routed echo"),
+        "hello"
+    );
+    assert_eq!(primary.catalogs_calls(), 1);
+    assert_eq!(primary.echo_calls(), 0);
+    assert_eq!(secondary.catalogs_calls(), 1);
+    assert_eq!(secondary.echo_calls(), 1);
+}
+
+#[tokio::test]
+async fn catalog_listing_fails_over_past_hive_2_3_endpoint() {
+    let primary = FakeHms::start(Framing::Buffered).await;
+    primary.set_catalog_support(false);
+    let secondary = FakeHms::start(Framing::Buffered).await;
+    let client = builder(&[&primary.uri(), &secondary.uri()])
+        .build()
+        .expect("client");
+
+    assert_eq!(
+        client.get_catalogs().await.expect("catalog listing"),
+        vec!["hive".to_owned()]
+    );
+    assert_eq!(primary.catalogs_calls(), 1);
+    assert_eq!(secondary.catalogs_calls(), 1);
+}
+
+#[tokio::test]
+async fn post_probe_write_drop_is_uncertain_and_not_replayed() {
+    let primary = FakeHms::start(Framing::Buffered).await;
+    let secondary = FakeHms::start(Framing::Buffered).await;
+    let client = builder(&[&primary.uri(), &secondary.uri()])
+        .build()
+        .expect("client");
+
+    let error = write_routed(&client, "analytics", "lock", "value")
+        .await
+        .expect_err("must be uncertain");
+    assert!(matches!(error, Error::UncertainOutcome(_)));
+    assert_eq!(primary.catalogs_calls(), 1);
+    assert_eq!(primary.write_calls(), 1);
+    assert_eq!(secondary.catalogs_calls(), 0);
+    assert_eq!(secondary.write_calls(), 0);
+}
+
+#[tokio::test]
+async fn catalog_probe_is_cached_per_connection() {
+    let primary = FakeHms::start(Framing::Buffered).await;
+    let secondary = FakeHms::start(Framing::Buffered).await;
+    let client = builder(&[&primary.uri(), &secondary.uri()])
+        .build()
+        .expect("client");
+
+    assert_eq!(
+        echo_routed(&client, "analytics", "one")
+            .await
+            .expect("first routed echo"),
+        "one"
+    );
+    assert_eq!(
+        echo_routed(&client, "analytics", "two")
+            .await
+            .expect("second routed echo"),
+        "two"
+    );
+    assert_eq!(primary.catalogs_calls(), 1);
+    assert_eq!(primary.echo_calls(), 2);
+    assert_eq!(secondary.catalogs_calls(), 0);
+    assert_eq!(secondary.echo_calls(), 0);
+}
+
+#[tokio::test]
+async fn reconnect_probes_catalog_support_again() {
+    let primary = FakeHms::start(Framing::Buffered).await;
+    let secondary = FakeHms::start(Framing::Buffered).await;
+    let client = builder(&[&primary.uri(), &secondary.uri()])
+        .build()
+        .expect("client");
+
+    assert_eq!(
+        echo_routed(&client, "analytics", "one")
+            .await
+            .expect("first routed echo"),
+        "one"
+    );
+    assert_eq!(primary.catalogs_calls(), 1);
+
+    // The read reply is lost, so the read-only request fails over and the
+    // primary connection is discarded.
+    primary.drop_echo(true);
+    assert_eq!(
+        echo_routed(&client, "analytics", "two")
+            .await
+            .expect("failover routed echo"),
+        "two"
+    );
+    assert_eq!(primary.echo_calls(), 2);
+    assert_eq!(secondary.catalogs_calls(), 1);
+    assert_eq!(secondary.echo_calls(), 1);
+
+    // The next request reconnects to the primary and probes again; it does not
+    // reuse a client-wide capability learned from the old connection.
+    primary.drop_echo(false);
+    assert_eq!(
+        echo_routed(&client, "analytics", "three")
+            .await
+            .expect("reconnected routed echo"),
+        "three"
+    );
+    assert_eq!(primary.catalogs_calls(), 2);
+    assert_eq!(primary.echo_calls(), 3);
+    assert_eq!(secondary.echo_calls(), 1);
 }

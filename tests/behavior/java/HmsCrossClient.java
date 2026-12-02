@@ -1,3 +1,4 @@
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -8,6 +9,7 @@ import org.apache.hadoop.hive.metastore.HiveMetaStoreClient;
 import org.apache.hadoop.hive.metastore.api.Database;
 import org.apache.hadoop.hive.metastore.api.FieldSchema;
 import org.apache.hadoop.hive.metastore.api.Order;
+import org.apache.hadoop.hive.metastore.api.Partition;
 import org.apache.hadoop.hive.metastore.api.PrincipalType;
 import org.apache.hadoop.hive.metastore.api.SerDeInfo;
 import org.apache.hadoop.hive.metastore.api.StorageDescriptor;
@@ -16,7 +18,7 @@ import org.apache.hadoop.hive.metastore.api.Table;
 /**
  * Cross-client fixture writer and verifier for the Rust L3 behavior suite.
  *
- * Usage: HmsCrossClient <uri> write|verify <database> <table>
+ * Usage: HmsCrossClient <uri> ready|write|verify|create_partition <database> <table>
  */
 public final class HmsCrossClient {
   private HmsCrossClient() {}
@@ -24,7 +26,7 @@ public final class HmsCrossClient {
   public static void main(String[] args) throws Exception {
     if (args.length != 4) {
       throw new IllegalArgumentException(
-          "usage: HmsCrossClient <uri> write|verify <database> <table>");
+          "usage: HmsCrossClient <uri> ready|write|verify|create_partition <database> <table>");
     }
     String uri = args[0];
     String operation = args[1];
@@ -46,6 +48,8 @@ public final class HmsCrossClient {
         write(client, database, table);
       } else if ("verify".equals(operation)) {
         verify(client, database, table);
+      } else if ("create_partition".equals(operation)) {
+        createPartition(client, database, table);
       } else {
         throw new IllegalArgumentException("unknown operation " + operation);
       }
@@ -108,6 +112,50 @@ public final class HmsCrossClient {
 
     client.createTable(tbl);
     System.out.println("WRITE_OK");
+  }
+
+  /**
+   * Creates one deterministic partition for an existing Rust-created table.
+   *
+   * The behavior tests need a real partition before they can exercise the
+   * partition column-statistics RPCs. The Rust client's partition API is owned
+   * by a separate change, so this fixture keeps the statistics tests
+   * independent of it. The printed partition name is used by the Rust caller.
+   */
+  private static void createPartition(
+      HiveMetaStoreClient client, String database, String table) throws Exception {
+    Table tbl = client.getTable(database, table);
+    if (tbl.getPartitionKeys() == null || tbl.getPartitionKeys().isEmpty()) {
+      throw new IllegalStateException("table is not partitioned: " + database + "." + table);
+    }
+
+    String nonce = "p" + Long.toHexString(System.nanoTime());
+    List<String> values = new ArrayList<String>();
+    StringBuilder name = new StringBuilder();
+    for (int i = 0; i < tbl.getPartitionKeys().size(); i++) {
+      String value = nonce + "_" + i;
+      values.add(value);
+      if (i > 0) {
+        name.append('/');
+      }
+      name.append(tbl.getPartitionKeys().get(i).getName()).append('=').append(value);
+    }
+
+    Partition partition = new Partition();
+    partition.setDbName(database);
+    partition.setTableName(table);
+    partition.setValues(values);
+    partition.setCreateTime(now());
+    partition.setLastAccessTime(0);
+    StorageDescriptor sd = new StorageDescriptor(tbl.getSd());
+    sd.setLocation(tbl.getSd().getLocation() + "/" + name);
+    partition.setSd(sd);
+    Map<String, String> parameters = new HashMap<String, String>();
+    parameters.put("java.partition.param", "partition-value");
+    partition.setParameters(parameters);
+
+    client.add_partition(partition);
+    System.out.println("PARTITION_OK " + name);
   }
 
   private static void verify(HiveMetaStoreClient client, String database, String table)

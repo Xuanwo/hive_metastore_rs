@@ -3,6 +3,8 @@
 //! The models in this module map to `hive_metastore.thrift` from Apache Hive
 //! 4.0.0 (`rel/release-4.0.0`). Field ids and names follow that IDL so objects
 //! read from Hive 3.x and Hive 4.x can be written back without renumbering.
+//! [`Catalog`] is available from Hive 3.1.3 and uses the Hive 4 optional
+//! `create_time` field.
 //!
 //! # Field preservation
 //!
@@ -32,34 +34,46 @@
 //! semantically still decode to their default value when absent.
 //!
 //! Models are `#[non_exhaustive]`, so downstream code constructs them through
-//! `Default` or the `builder()` helpers on [`Database`], [`Table`],
+//! `Default` or the `builder()` helpers on [`Catalog`], [`Database`], [`Table`],
 //! [`StorageDescriptor`], and [`AlterTableRequest`], then mutates public
 //! fields.
 
 mod alter;
+mod catalog;
 mod collections;
 mod common;
 mod database;
 mod exceptions;
+mod stats;
 mod storage;
 mod table;
 
 #[cfg(test)]
 mod tests;
 
+pub use crate::wire::Binary;
 pub use alter::{AlterTableRequest, AlterTableRequestBuilder, EnvironmentContext};
+pub use catalog::{Catalog, CatalogBuilder, DEFAULT_CATALOG_NAME};
 pub use collections::{Map, Set};
 pub use common::{
     DatabaseType, FieldSchema, Order, PrincipalPrivilegeSet, PrincipalType, PrivilegeGrantInfo,
     SerDeInfo, SkewedInfo,
 };
 pub use database::{Database, DatabaseBuilder};
+pub use stats::{
+    BinaryColumnStatsData, BooleanColumnStatsData, ColumnStatistics, ColumnStatisticsBuilder,
+    ColumnStatisticsData, ColumnStatisticsDesc, ColumnStatisticsObj, Date, DateColumnStatsData,
+    Decimal, DecimalColumnStatsData, DoubleColumnStatsData, LongColumnStatsData,
+    PartitionsStatsRequest, PartitionsStatsResult, SetPartitionsStatsRequest,
+    SetPartitionsStatsResponse, StringColumnStatsData, TableStatsRequest, TableStatsResult,
+    Timestamp, TimestampColumnStatsData,
+};
 pub use storage::{StorageDescriptor, StorageDescriptorBuilder};
 pub use table::{Table, TableBuilder};
 
 pub(crate) use alter::AlterTableResponse;
 
 pub(crate) use exceptions::{
-    AlreadyExistsException, InvalidObjectException, InvalidOperationException, MetaException,
-    NoSuchObjectException, UnknownDbException,
+    AlreadyExistsException, InvalidInputException, InvalidObjectException,
+    InvalidOperationException, MetaException, NoSuchObjectException, UnknownDbException,
 };

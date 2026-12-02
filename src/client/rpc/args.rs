@@ -73,6 +73,21 @@ thrift_result! {
 }
 
 thrift_struct! {
+    pub(crate) struct GetDatabasesArgs {
+        1: required pattern: String,
+    }
+}
+
+thrift_result! {
+    pub(crate) struct GetDatabasesResult {
+        success: Vec<String>,
+        throws GetDatabasesError {
+            1: Meta(MetaException),
+        }
+    }
+}
+
+thrift_struct! {
     pub(crate) struct AlterDatabaseArgs {
         1: required db_name: String,
         2: required database: Database,
@@ -123,11 +138,14 @@ thrift_result! {
 }
 
 thrift_struct! {
-    /// `struct GetTableRequest` from the Hive 4.0.0 IDL, restricted to the
-    /// fields common to Hive 2.3, 3.x, and 4.x.
+    /// `struct GetTableRequest` from the Hive 4.0.0 IDL.
+    ///
+    /// Hive 2.3 and 3.1.3 define the same first two fields. Hive 3.1.3 adds
+    /// the optional `catName` field used for non-default catalog routing.
     pub(crate) struct GetTableRequest {
         1: required db_name: String,
         2: required tbl_name: String,
+        4: optional cat_name: String,
     }
 }
 

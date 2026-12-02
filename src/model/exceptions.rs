@@ -20,4 +20,5 @@ hms_exception!(AlreadyExistsException);
 hms_exception!(InvalidObjectException);
 hms_exception!(NoSuchObjectException);
 hms_exception!(InvalidOperationException);
+hms_exception!(InvalidInputException);
 hms_exception!(UnknownDbException);

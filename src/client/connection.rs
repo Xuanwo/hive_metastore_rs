@@ -84,6 +84,20 @@ pub(crate) struct Connection {
     kind: ConnectionKind,
     seqid: i32,
     dirty: bool,
+    /// Catalog capability observed on this exact connection.
+    ///
+    /// The client probes `get_catalogs` before the first non-default catalog
+    /// RPC on a connection. A reconnect starts a new `Connection` with `None`,
+    /// so a failover to a Hive 2.3 endpoint cannot reuse a capability learned
+    /// from another endpoint.
+    catalog_support: Option<bool>,
+    /// Hive 4 statistics-capability observed on this exact connection.
+    ///
+    /// The client probes a Hive 4-only read RPC before sending a statistics
+    /// request that carries an engine or snapshot precondition. A reconnect
+    /// starts a new `Connection` with `None`, so a failover to a Hive 3
+    /// endpoint cannot reuse a capability learned from another endpoint.
+    hive4_stats_support: Option<bool>,
 }
 
 impl Connection {
@@ -93,6 +107,8 @@ impl Connection {
             kind,
             seqid: 0,
             dirty: false,
+            catalog_support: None,
+            hive4_stats_support: None,
         }
     }
 
@@ -104,6 +120,16 @@ impl Connection {
         !self.dirty
     }
 
+    /// Returns the catalog capability observed on this connection.
+    pub(crate) fn catalog_support(&self) -> Option<bool> {
+        self.catalog_support
+    }
+
+    /// Records the catalog capability for this connection.
+    pub(crate) fn set_catalog_support(&mut self, supported: bool) {
+        self.catalog_support = Some(supported);
+    }
+
     /// Returns the sequence id for the next request on this connection.
     pub(crate) fn next_seqid(&self) -> i32 {
         self.seqid
@@ -112,6 +138,16 @@ impl Connection {
     /// Marks the connection dirty before the first possible write.
     pub(crate) fn begin_request(&mut self) {
         self.dirty = true;
+    }
+
+    /// Returns the Hive 4 statistics capability observed on this connection.
+    pub(crate) fn hive4_stats_support(&self) -> Option<bool> {
+        self.hive4_stats_support
+    }
+
+    /// Records the Hive 4 statistics capability for this connection.
+    pub(crate) fn set_hive4_stats_support(&mut self, supported: bool) {
+        self.hive4_stats_support = Some(supported);
     }
 
     /// Marks the connection clean after the complete matching reply.
@@ -316,6 +352,10 @@ fn map_wire_error(error: WireError) -> Error {
         WireError::MissingResult { method } => Error::Protocol(ProtocolError::new(
             ProtocolErrorKind::MissingResult,
             format!("the reply for {method} has no result"),
+        )),
+        WireError::UnrecognizedResult { method } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::Malformed,
+            format!("the reply for {method} has no recognized result and only unknown fields"),
         )),
         WireError::InvalidMessageVersion { version } => Error::Protocol(ProtocolError::new(
             ProtocolErrorKind::Envelope,

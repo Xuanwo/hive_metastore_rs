@@ -108,6 +108,7 @@ impl Config {
             "table_crud".to_owned(),
             "get_table_req".to_owned(),
             "get_table_objects_by_name".to_owned(),
+            "partition_crud".to_owned(),
             match transport {
                 Framing::Buffered => "buffered".to_owned(),
                 Framing::Framed => "framed".to_owned(),

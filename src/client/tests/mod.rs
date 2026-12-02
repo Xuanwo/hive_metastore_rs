@@ -8,6 +8,7 @@ mod failover;
 mod fake;
 mod lifecycle;
 mod models;
+mod partition_rpc;
 mod rpc;
 mod sasl_combined;
 mod sasl_stub;

@@ -1,0 +1,827 @@
+//! Partition RPCs and their catalog routing.
+//!
+//! The default route omits the catalog and uses whatever catalog the server is
+//! configured to use. An explicit route names a catalog, including the
+//! conventional `hive` name, and keeps that identity even when the server's
+//! configured default is different.
+//!
+//! For the legacy string-addressed RPCs, an explicit catalog is sent as
+//! `@<catalog>#<database>`, which Hive 3.1.3 and later parse. `add_partition`
+//! and `add_partitions` take a partition object instead of a database string;
+//! Hive 3.1.3 and later read the catalog from [`Partition::cat_name`].
+//!
+//! On Hive 2.3, an explicit catalog returns [`Error::Unsupported`] before the
+//! business request is sent. The check is tied to the actual serving
+//! connection, so failover cannot reuse a capability learned from a different
+//! endpoint. The client never silently reads or writes the default catalog
+//! when the caller named another one.
+//!
+//! | RPC | Explicit catalog routing |
+//! | --- | --- |
+//! | `add_partition`, `add_partitions` | `Partition.cat_name` |
+//! | `get_partition`, `get_partitions` | `@catalog#database` |
+//! | `get_partition_names` | `@catalog#database` |
+//! | `get_partitions_by_names` | `@catalog#database` |
+//! | `get_partitions_by_filter` | `@catalog#database` |
+//! | `alter_partition`, `alter_partitions` | `@catalog#database` and `Partition.cat_name` |
+//! | `drop_partition` | `@catalog#database` |
+
+use crate::client::Client;
+use crate::client::RpcSemantics;
+use crate::client::rpc::catalog::{CatalogRoute, catalog_db_name, ensure_catalog_matches};
+use crate::client::rpc::{
+    AddPartitionArgs, AddPartitionError, AddPartitionResult, AddPartitionsArgs, AddPartitionsError,
+    AddPartitionsResult, AlterPartitionArgs, AlterPartitionError, AlterPartitionResult,
+    AlterPartitionsArgs, AlterPartitionsError, AlterPartitionsResult, DropPartitionArgs,
+    DropPartitionError, DropPartitionResult, GetPartitionArgs, GetPartitionError,
+    GetPartitionNamesArgs, GetPartitionNamesError, GetPartitionNamesResult, GetPartitionResult,
+    GetPartitionsArgs, GetPartitionsByFilterArgs, GetPartitionsByFilterError,
+    GetPartitionsByFilterResult, GetPartitionsByNamesArgs, GetPartitionsByNamesError,
+    GetPartitionsByNamesResult, GetPartitionsError, GetPartitionsResult, server_error,
+};
+use crate::error::{ConfigError, Error, Result};
+use crate::model::Partition;
+use crate::wire::Reply;
+
+impl Client {
+    /// Adds one partition in the catalog named by `partition.cat_name`.
+    ///
+    /// When `cat_name` is absent, the server's default catalog is used. On
+    /// Hive 2.3, an explicit non-default catalog returns
+    /// [`Error::Unsupported`] instead of adding the partition to the default
+    /// catalog.
+    pub async fn add_partition(&self, partition: &Partition) -> Result<Partition> {
+        let route = CatalogRoute::from_object(partition.cat_name.as_deref());
+        self.add_partition_routed(route, partition).await
+    }
+
+    /// Adds one partition in `catalog`.
+    pub async fn add_partition_in(
+        &self,
+        catalog: &str,
+        partition: &Partition,
+    ) -> Result<Partition> {
+        self.add_partition_routed(CatalogRoute::Explicit(catalog), partition)
+            .await
+    }
+
+    async fn add_partition_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        partition: &Partition,
+    ) -> Result<Partition> {
+        ensure_catalog_matches(
+            "Partition.cat_name",
+            route.name(),
+            partition.cat_name.as_deref(),
+        )?;
+
+        let mut partition = partition.clone();
+        if let CatalogRoute::Explicit(catalog) = route {
+            partition.cat_name = Some(catalog.to_owned());
+        }
+        let args = AddPartitionArgs {
+            new_part: partition,
+            unknown_fields: Default::default(),
+        };
+        match self
+            .execute_routed::<AddPartitionArgs, AddPartitionResult>(
+                route,
+                "partition creation in a non-default catalog",
+                "add_partition",
+                &args,
+                RpcSemantics::Mutating,
+            )
+            .await?
+        {
+            Reply::Success(partition) => Ok(partition),
+            Reply::Declared(AddPartitionError::InvalidObject(exception)) => {
+                Err(server_error(exception))
+            }
+            Reply::Declared(AddPartitionError::AlreadyExists(exception)) => {
+                Err(server_error(exception))
+            }
+            Reply::Declared(AddPartitionError::Meta(exception)) => Err(server_error(exception)),
+        }
+    }
+
+    /// Adds a batch of partitions in the catalog named by the first partition.
+    ///
+    /// Hive determines the target table from the first partition, so every
+    /// partition must name the same database, table, and catalog. A mixed batch
+    /// is rejected before sending.
+    pub async fn add_partitions(&self, partitions: &[Partition]) -> Result<i32> {
+        let route = CatalogRoute::from_object(
+            partitions
+                .first()
+                .and_then(|partition| partition.cat_name.as_deref()),
+        );
+        self.add_partitions_routed(route, partitions).await
+    }
+
+    /// Adds a batch of partitions in `catalog`.
+    ///
+    /// Hive validates the batch before inserting. A rejected batch does not
+    /// partially add rows.
+    pub async fn add_partitions_in(&self, catalog: &str, partitions: &[Partition]) -> Result<i32> {
+        self.add_partitions_routed(CatalogRoute::Explicit(catalog), partitions)
+            .await
+    }
+
+    async fn add_partitions_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        partitions: &[Partition],
+    ) -> Result<i32> {
+        validate_partition_batch("add_partitions", route, partitions)?;
+
+        let mut partitions = partitions.to_vec();
+        if let CatalogRoute::Explicit(catalog) = route {
+            for partition in &mut partitions {
+                partition.cat_name = Some(catalog.to_owned());
+            }
+        }
+        let args = AddPartitionsArgs {
+            new_parts: partitions,
+            unknown_fields: Default::default(),
+        };
+        match self
+            .execute_routed::<AddPartitionsArgs, AddPartitionsResult>(
+                route,
+                "partition batch creation in a non-default catalog",
+                "add_partitions",
+                &args,
+                RpcSemantics::Mutating,
+            )
+            .await?
+        {
+            Reply::Success(count) => Ok(count),
+            Reply::Declared(AddPartitionsError::InvalidObject(exception)) => {
+                Err(server_error(exception))
+            }
+            Reply::Declared(AddPartitionsError::AlreadyExists(exception)) => {
+                Err(server_error(exception))
+            }
+            Reply::Declared(AddPartitionsError::Meta(exception)) => Err(server_error(exception)),
+        }
+    }
+
+    /// Reads one partition by its values in the server's default catalog.
+    pub async fn get_partition(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        values: &[String],
+    ) -> Result<Partition> {
+        self.get_partition_routed(CatalogRoute::Default, db_name, table_name, values)
+            .await
+    }
+
+    /// Reads one partition by its values in `catalog`.
+    ///
+    /// An explicit catalog is sent as `@catalog#database` and requires Hive
+    /// 3.1.3 or later.
+    pub async fn get_partition_in(
+        &self,
+        catalog: &str,
+        db_name: &str,
+        table_name: &str,
+        values: &[String],
+    ) -> Result<Partition> {
+        self.get_partition_routed(CatalogRoute::Explicit(catalog), db_name, table_name, values)
+            .await
+    }
+
+    async fn get_partition_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        values: &[String],
+    ) -> Result<Partition> {
+        let db_name = catalog_db_name(route, db_name)?;
+        let args = GetPartitionArgs {
+            db_name: db_name.into_owned(),
+            table_name: table_name.to_owned(),
+            part_vals: values.to_vec(),
+            unknown_fields: Default::default(),
+        };
+        match self
+            .execute_routed::<GetPartitionArgs, GetPartitionResult>(
+                route,
+                "partition lookup in a non-default catalog",
+                "get_partition",
+                &args,
+                RpcSemantics::ReadOnly,
+            )
+            .await?
+        {
+            Reply::Success(partition) => Ok(partition),
+            Reply::Declared(GetPartitionError::Meta(exception)) => Err(server_error(exception)),
+            Reply::Declared(GetPartitionError::NoSuchObject(exception)) => {
+                Err(server_error(exception))
+            }
+        }
+    }
+
+    /// Lists the partitions of a table in the server's default catalog.
+    ///
+    /// `max_parts` is passed to Hive as-is; `-1` asks for Hive's default.
+    pub async fn get_partitions(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        max_parts: i16,
+    ) -> Result<Vec<Partition>> {
+        self.get_partitions_routed(CatalogRoute::Default, db_name, table_name, max_parts)
+            .await
+    }
+
+    /// Lists the partitions of a table in `catalog`.
+    pub async fn get_partitions_in(
+        &self,
+        catalog: &str,
+        db_name: &str,
+        table_name: &str,
+        max_parts: i16,
+    ) -> Result<Vec<Partition>> {
+        self.get_partitions_routed(
+            CatalogRoute::Explicit(catalog),
+            db_name,
+            table_name,
+            max_parts,
+        )
+        .await
+    }
+
+    async fn get_partitions_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        max_parts: i16,
+    ) -> Result<Vec<Partition>> {
+        let db_name = catalog_db_name(route, db_name)?;
+        let args = GetPartitionsArgs {
+            db_name: db_name.into_owned(),
+            table_name: table_name.to_owned(),
+            max_parts,
+            unknown_fields: Default::default(),
+        };
+        match self
+            .execute_routed::<GetPartitionsArgs, GetPartitionsResult>(
+                route,
+                "partition listing in a non-default catalog",
+                "get_partitions",
+                &args,
+                RpcSemantics::ReadOnly,
+            )
+            .await?
+        {
+            Reply::Success(partitions) => Ok(partitions),
+            Reply::Declared(GetPartitionsError::NoSuchObject(exception)) => {
+                Err(server_error(exception))
+            }
+            Reply::Declared(GetPartitionsError::Meta(exception)) => Err(server_error(exception)),
+        }
+    }
+
+    /// Lists partition names of a table in the server's default catalog.
+    pub async fn get_partition_names(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        max_parts: i16,
+    ) -> Result<Vec<String>> {
+        self.get_partition_names_routed(CatalogRoute::Default, db_name, table_name, max_parts)
+            .await
+    }
+
+    /// Lists partition names of a table in `catalog`.
+    pub async fn get_partition_names_in(
+        &self,
+        catalog: &str,
+        db_name: &str,
+        table_name: &str,
+        max_parts: i16,
+    ) -> Result<Vec<String>> {
+        self.get_partition_names_routed(
+            CatalogRoute::Explicit(catalog),
+            db_name,
+            table_name,
+            max_parts,
+        )
+        .await
+    }
+
+    async fn get_partition_names_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        max_parts: i16,
+    ) -> Result<Vec<String>> {
+        let db_name = catalog_db_name(route, db_name)?;
+        let args = GetPartitionNamesArgs {
+            db_name: db_name.into_owned(),
+            table_name: table_name.to_owned(),
+            max_parts,
+            unknown_fields: Default::default(),
+        };
+        match self
+            .execute_routed::<GetPartitionNamesArgs, GetPartitionNamesResult>(
+                route,
+                "partition name listing in a non-default catalog",
+                "get_partition_names",
+                &args,
+                RpcSemantics::ReadOnly,
+            )
+            .await?
+        {
+            Reply::Success(names) => Ok(names),
+            Reply::Declared(GetPartitionNamesError::NoSuchObject(exception)) => {
+                Err(server_error(exception))
+            }
+            Reply::Declared(GetPartitionNamesError::Meta(exception)) => {
+                Err(server_error(exception))
+            }
+        }
+    }
+
+    /// Reads several partitions by name in the server's default catalog.
+    ///
+    /// Names use Hive's `key=value/key=value` form. Hive returns only the
+    /// partitions that exist and does not preserve the requested order.
+    pub async fn get_partitions_by_names(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        names: &[String],
+    ) -> Result<Vec<Partition>> {
+        self.get_partitions_by_names_routed(CatalogRoute::Default, db_name, table_name, names)
+            .await
+    }
+
+    /// Reads several partitions by name in `catalog`.
+    pub async fn get_partitions_by_names_in(
+        &self,
+        catalog: &str,
+        db_name: &str,
+        table_name: &str,
+        names: &[String],
+    ) -> Result<Vec<Partition>> {
+        self.get_partitions_by_names_routed(
+            CatalogRoute::Explicit(catalog),
+            db_name,
+            table_name,
+            names,
+        )
+        .await
+    }
+
+    async fn get_partitions_by_names_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        names: &[String],
+    ) -> Result<Vec<Partition>> {
+        let db_name = catalog_db_name(route, db_name)?;
+        let args = GetPartitionsByNamesArgs {
+            db_name: db_name.into_owned(),
+            table_name: table_name.to_owned(),
+            names: names.to_vec(),
+            unknown_fields: Default::default(),
+        };
+        match self
+            .execute_routed::<GetPartitionsByNamesArgs, GetPartitionsByNamesResult>(
+                route,
+                "partition lookup by name in a non-default catalog",
+                "get_partitions_by_names",
+                &args,
+                RpcSemantics::ReadOnly,
+            )
+            .await?
+        {
+            Reply::Success(partitions) => Ok(partitions),
+            Reply::Declared(GetPartitionsByNamesError::Meta(exception)) => {
+                Err(server_error(exception))
+            }
+            Reply::Declared(GetPartitionsByNamesError::NoSuchObject(exception)) => {
+                Err(server_error(exception))
+            }
+            Reply::Declared(GetPartitionsByNamesError::InvalidObject(exception)) => {
+                Err(server_error(exception))
+            }
+        }
+    }
+
+    /// Lists partitions matching a Hive filter in the server's default catalog.
+    ///
+    /// The filter uses Hive's JDO push-down syntax, for example
+    /// `dt = '2026-12-02'`. `max_parts` is passed as-is; `-1` uses Hive's
+    /// default.
+    pub async fn get_partitions_by_filter(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        filter: &str,
+        max_parts: i16,
+    ) -> Result<Vec<Partition>> {
+        self.get_partitions_by_filter_routed(
+            CatalogRoute::Default,
+            db_name,
+            table_name,
+            filter,
+            max_parts,
+        )
+        .await
+    }
+
+    /// Lists partitions matching a Hive filter in `catalog`.
+    pub async fn get_partitions_by_filter_in(
+        &self,
+        catalog: &str,
+        db_name: &str,
+        table_name: &str,
+        filter: &str,
+        max_parts: i16,
+    ) -> Result<Vec<Partition>> {
+        self.get_partitions_by_filter_routed(
+            CatalogRoute::Explicit(catalog),
+            db_name,
+            table_name,
+            filter,
+            max_parts,
+        )
+        .await
+    }
+
+    async fn get_partitions_by_filter_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        filter: &str,
+        max_parts: i16,
+    ) -> Result<Vec<Partition>> {
+        let db_name = catalog_db_name(route, db_name)?;
+        let args = GetPartitionsByFilterArgs {
+            db_name: db_name.into_owned(),
+            table_name: table_name.to_owned(),
+            filter: filter.to_owned(),
+            max_parts,
+            unknown_fields: Default::default(),
+        };
+        match self
+            .execute_routed::<GetPartitionsByFilterArgs, GetPartitionsByFilterResult>(
+                route,
+                "filtered partition listing in a non-default catalog",
+                "get_partitions_by_filter",
+                &args,
+                RpcSemantics::ReadOnly,
+            )
+            .await?
+        {
+            Reply::Success(partitions) => Ok(partitions),
+            Reply::Declared(GetPartitionsByFilterError::Meta(exception)) => {
+                Err(server_error(exception))
+            }
+            Reply::Declared(GetPartitionsByFilterError::NoSuchObject(exception)) => {
+                Err(server_error(exception))
+            }
+        }
+    }
+
+    /// Applies a partition alter in the catalog named by `partition.cat_name`.
+    ///
+    /// Mutate the object returned by [`Client::get_partition`] so unmodelled
+    /// fields and optional-field presence survive the round trip.
+    pub async fn alter_partition(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        partition: &Partition,
+    ) -> Result<()> {
+        let route = CatalogRoute::from_object(partition.cat_name.as_deref());
+        self.alter_partition_routed(route, db_name, table_name, partition)
+            .await
+    }
+
+    /// Applies a partition alter in `catalog`.
+    pub async fn alter_partition_in(
+        &self,
+        catalog: &str,
+        db_name: &str,
+        table_name: &str,
+        partition: &Partition,
+    ) -> Result<()> {
+        self.alter_partition_routed(
+            CatalogRoute::Explicit(catalog),
+            db_name,
+            table_name,
+            partition,
+        )
+        .await
+    }
+
+    async fn alter_partition_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        partition: &Partition,
+    ) -> Result<()> {
+        ensure_catalog_matches(
+            "Partition.cat_name",
+            route.name(),
+            partition.cat_name.as_deref(),
+        )?;
+        let db_name = catalog_db_name(route, db_name)?;
+
+        let mut partition = partition.clone();
+        if let CatalogRoute::Explicit(catalog) = route {
+            partition.cat_name = Some(catalog.to_owned());
+        }
+        let args = AlterPartitionArgs {
+            db_name: db_name.into_owned(),
+            table_name: table_name.to_owned(),
+            new_part: partition,
+            unknown_fields: Default::default(),
+        };
+        match self
+            .execute_routed::<AlterPartitionArgs, AlterPartitionResult>(
+                route,
+                "partition alteration in a non-default catalog",
+                "alter_partition",
+                &args,
+                RpcSemantics::Mutating,
+            )
+            .await?
+        {
+            Reply::Success(()) => Ok(()),
+            Reply::Declared(AlterPartitionError::InvalidOperation(exception)) => {
+                Err(server_error(exception))
+            }
+            Reply::Declared(AlterPartitionError::Meta(exception)) => Err(server_error(exception)),
+        }
+    }
+
+    /// Applies several partition alters atomically in the catalog named by the
+    /// first partition.
+    ///
+    /// Every partition must name the same database, table, and catalog. A mixed
+    /// batch is rejected before sending.
+    pub async fn alter_partitions(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        partitions: &[Partition],
+    ) -> Result<()> {
+        let route = CatalogRoute::from_object(
+            partitions
+                .first()
+                .and_then(|partition| partition.cat_name.as_deref()),
+        );
+        self.alter_partitions_routed(route, db_name, table_name, partitions)
+            .await
+    }
+
+    /// Applies several partition alters atomically in `catalog`.
+    ///
+    /// Hive applies all pre-hooks, the changes, and all post-hooks as one
+    /// operation.
+    pub async fn alter_partitions_in(
+        &self,
+        catalog: &str,
+        db_name: &str,
+        table_name: &str,
+        partitions: &[Partition],
+    ) -> Result<()> {
+        self.alter_partitions_routed(
+            CatalogRoute::Explicit(catalog),
+            db_name,
+            table_name,
+            partitions,
+        )
+        .await
+    }
+
+    async fn alter_partitions_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        partitions: &[Partition],
+    ) -> Result<()> {
+        validate_partition_batch("alter_partitions", route, partitions)?;
+        validate_partition_scope("alter_partitions", db_name, table_name, partitions)?;
+        let db_name = catalog_db_name(route, db_name)?;
+
+        let mut partitions = partitions.to_vec();
+        if let CatalogRoute::Explicit(catalog) = route {
+            for partition in &mut partitions {
+                partition.cat_name = Some(catalog.to_owned());
+            }
+        }
+        let args = AlterPartitionsArgs {
+            db_name: db_name.into_owned(),
+            table_name: table_name.to_owned(),
+            new_parts: partitions,
+            unknown_fields: Default::default(),
+        };
+        match self
+            .execute_routed::<AlterPartitionsArgs, AlterPartitionsResult>(
+                route,
+                "partition batch alteration in a non-default catalog",
+                "alter_partitions",
+                &args,
+                RpcSemantics::Mutating,
+            )
+            .await?
+        {
+            Reply::Success(()) => Ok(()),
+            Reply::Declared(AlterPartitionsError::InvalidOperation(exception)) => {
+                Err(server_error(exception))
+            }
+            Reply::Declared(AlterPartitionsError::Meta(exception)) => Err(server_error(exception)),
+        }
+    }
+
+    /// Drops one partition in the server's default catalog.
+    ///
+    /// Returns Hive's boolean result. When `delete_data` is true, Hive deletes
+    /// the partition directory as part of the same operation.
+    pub async fn drop_partition(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        values: &[String],
+        delete_data: bool,
+    ) -> Result<bool> {
+        self.drop_partition_routed(
+            CatalogRoute::Default,
+            db_name,
+            table_name,
+            values,
+            delete_data,
+        )
+        .await
+    }
+
+    /// Drops one partition in `catalog`.
+    pub async fn drop_partition_in(
+        &self,
+        catalog: &str,
+        db_name: &str,
+        table_name: &str,
+        values: &[String],
+        delete_data: bool,
+    ) -> Result<bool> {
+        self.drop_partition_routed(
+            CatalogRoute::Explicit(catalog),
+            db_name,
+            table_name,
+            values,
+            delete_data,
+        )
+        .await
+    }
+
+    async fn drop_partition_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        values: &[String],
+        delete_data: bool,
+    ) -> Result<bool> {
+        let db_name = catalog_db_name(route, db_name)?;
+        let args = DropPartitionArgs {
+            db_name: db_name.into_owned(),
+            table_name: table_name.to_owned(),
+            part_vals: values.to_vec(),
+            delete_data,
+            unknown_fields: Default::default(),
+        };
+        match self
+            .execute_routed::<DropPartitionArgs, DropPartitionResult>(
+                route,
+                "partition drop in a non-default catalog",
+                "drop_partition",
+                &args,
+                RpcSemantics::Mutating,
+            )
+            .await?
+        {
+            Reply::Success(dropped) => Ok(dropped),
+            Reply::Declared(DropPartitionError::NoSuchObject(exception)) => {
+                Err(server_error(exception))
+            }
+            Reply::Declared(DropPartitionError::Meta(exception)) => Err(server_error(exception)),
+        }
+    }
+}
+
+/// Verifies that every partition in a batch names the same catalog.
+fn validate_partition_batch(
+    rpc: &str,
+    route: CatalogRoute<'_>,
+    partitions: &[Partition],
+) -> Result<()> {
+    for partition in partitions {
+        ensure_catalog_matches(
+            "Partition.cat_name",
+            route.name(),
+            partition.cat_name.as_deref(),
+        )?;
+    }
+    let Some(first) = partitions.first() else {
+        return Ok(());
+    };
+    for partition in &partitions[1..] {
+        if partition.db_name != first.db_name || partition.table_name != first.table_name {
+            return Err(Error::Config(ConfigError::InvalidPartitionBatch {
+                reason: format!(
+                    "{rpc} uses the first partition's table {}.{}, but another partition names \
+                     {}.{}; Hive would apply the whole batch to the first table",
+                    first.db_name, first.table_name, partition.db_name, partition.table_name
+                ),
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// Verifies that a batch's partitions belong to the requested table.
+fn validate_partition_scope(
+    rpc: &str,
+    db_name: &str,
+    table_name: &str,
+    partitions: &[Partition],
+) -> Result<()> {
+    for partition in partitions {
+        if partition.db_name != db_name || partition.table_name != table_name {
+            return Err(Error::Config(ConfigError::InvalidPartitionBatch {
+                reason: format!(
+                    "{rpc} targets {db_name}.{table_name}, but a partition names {}.{}",
+                    partition.db_name, partition.table_name
+                ),
+            }));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn partition(db: &str, table: &str, value: &str) -> Partition {
+        Partition::builder(db, table, vec![value.to_owned()]).build()
+    }
+
+    #[test]
+    fn batch_with_different_tables_is_rejected() {
+        let batch = vec![
+            partition("analytics", "events", "a"),
+            partition("analytics", "other", "b"),
+        ];
+        let error = validate_partition_batch("add_partitions", CatalogRoute::Default, &batch)
+            .expect_err("a batch must share one table");
+        assert!(matches!(
+            error,
+            Error::Config(ConfigError::InvalidPartitionBatch { .. })
+        ));
+    }
+
+    #[test]
+    fn batch_with_different_catalogs_is_rejected() {
+        let mut other = partition("analytics", "events", "b");
+        other.cat_name = Some("other".to_owned());
+        let batch = vec![partition("analytics", "events", "a"), other];
+        let error = validate_partition_batch("add_partitions", CatalogRoute::Default, &batch)
+            .expect_err("a batch must share one catalog");
+        assert!(matches!(
+            error,
+            Error::Config(ConfigError::InvalidCatalogRoute { .. })
+        ));
+    }
+
+    #[test]
+    fn alter_batch_outside_the_requested_scope_is_rejected() {
+        let batch = vec![partition("analytics", "events", "a")];
+        let error = validate_partition_scope("alter_partitions", "analytics", "other", &batch)
+            .expect_err("a batch must match the requested table");
+        assert!(matches!(
+            error,
+            Error::Config(ConfigError::InvalidPartitionBatch { .. })
+        ));
+    }
+
+    #[test]
+    fn empty_batch_is_allowed() {
+        validate_partition_batch("add_partitions", CatalogRoute::Default, &[]).unwrap();
+        validate_partition_scope("alter_partitions", "analytics", "events", &[]).unwrap();
+    }
+}

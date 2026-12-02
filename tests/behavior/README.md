@@ -68,6 +68,13 @@ mod lock;
 - Table create/get/list/get-by-name/alter/drop/rename, with `get_table`
   backed by `get_table_req`; dropping a missing table maps
   `NoSuchObjectException`.
+- Partition create (single and batch), get/list/name lookup, filtered lookup,
+  get-by-name batch lookup, alter (single and batch), and drop. The
+  get-mutate-alter case verifies storage-descriptor columns, bucket count,
+  SerDe parameters, and partition parameters survive a real round trip. A
+  non-default catalog is exercised on 3.1.3+ through `@catalog#database`; on
+  Hive 2.3 the same request must return `Error::Unsupported` instead of
+  touching the default catalog.
 - Hive 4 conditional `alter_table_req` with matching and mismatched
   `expectedParameterKey`/`Value`; Hive 3.1 must return `Error::Unsupported`
   rather than dropping the condition.

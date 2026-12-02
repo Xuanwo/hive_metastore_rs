@@ -1,6 +1,6 @@
 use crate::model::{
     AlterTableRequest, Catalog, DEFAULT_CATALOG_NAME, Database, DatabaseType, FieldSchema, Map,
-    Order, PrincipalType, SerDeInfo, StorageDescriptor, Table,
+    Order, Partition, PrincipalType, SerDeInfo, StorageDescriptor, Table,
 };
 use crate::wire::{
     AllocationBudget, TBinaryEncoder, ThriftValue, WireConfig, WireReader, WireType,
@@ -67,6 +67,18 @@ fn table() -> Table {
         .write_id(-1)
         .id(42)
         .transaction_id(7)
+        .build()
+}
+
+fn partition() -> Partition {
+    Partition::builder("analytics", "events", vec!["2026-12-02".to_owned()])
+        .create_time(1_700_000_100)
+        .last_access_time(0)
+        .sd(storage_descriptor())
+        .parameter("partition.param", "partition-value")
+        .cat_name("hive")
+        .write_id(-1)
+        .is_stats_compliant(false)
         .build()
 }
 
@@ -319,4 +331,83 @@ async fn catalog_keeps_optional_fields_and_unknown_bytes() {
         future_value.as_slice()
     );
     assert_eq!(DEFAULT_CATALOG_NAME, "hive");
+}
+
+#[tokio::test]
+async fn partition_keeps_optional_presence_and_nested_unknown_fields() {
+    let mut partition = partition();
+    let future_statistics = encode_value(&vec!["future statistics".to_owned()]);
+    partition
+        .unknown_fields
+        .insert(12, WireType::List, future_statistics.clone())
+        .expect("retain future colStats field");
+    let future_descriptor_value = encode_value(&42_i32);
+    partition
+        .sd
+        .unknown_fields
+        .insert(99, WireType::I32, future_descriptor_value.clone())
+        .expect("retain unknown descriptor field");
+
+    let mut decoded: Partition = decode(&encode(&partition)).await;
+    assert_eq!(decoded.cat_name.as_deref(), Some("hive"));
+    assert_eq!(decoded.write_id, Some(-1));
+    assert_eq!(decoded.is_stats_compliant, Some(false));
+    assert_eq!(
+        decoded.unknown_fields().get(12).unwrap().bytes(),
+        future_statistics.as_slice()
+    );
+    assert_eq!(
+        decoded.sd.unknown_fields().get(99).unwrap().bytes(),
+        future_descriptor_value.as_slice()
+    );
+
+    decoded
+        .parameters
+        .insert("rust.mutated".to_owned(), "true".to_owned());
+    let roundtrip: Partition = decode(&encode(&decoded)).await;
+    assert_eq!(roundtrip.parameters.get("rust.mutated").unwrap(), "true");
+    assert_eq!(roundtrip.cat_name.as_deref(), Some("hive"));
+    assert_eq!(roundtrip.write_id, Some(-1));
+    assert_eq!(roundtrip.is_stats_compliant, Some(false));
+    assert_eq!(
+        roundtrip.unknown_fields().get(12).unwrap().bytes(),
+        future_statistics.as_slice()
+    );
+    assert_eq!(
+        roundtrip.sd.unknown_fields().get(99).unwrap().bytes(),
+        future_descriptor_value.as_slice()
+    );
+}
+
+#[tokio::test]
+async fn partition_optional_fields_stay_absent() {
+    let partition =
+        Partition::builder("analytics", "events", vec!["2026-12-02".to_owned()]).build();
+    let decoded: Partition = decode(&encode(&partition)).await;
+    assert_eq!(decoded.cat_name, None);
+    assert_eq!(decoded.write_id, None);
+    assert_eq!(decoded.is_stats_compliant, None);
+    assert_eq!(decoded.privileges, None);
+
+    let explicit = Partition::builder("analytics", "events", vec!["2026-12-02".to_owned()])
+        .cat_name("")
+        .is_stats_compliant(false)
+        .build();
+    let decoded: Partition = decode(&encode(&explicit)).await;
+    assert_eq!(decoded.cat_name.as_deref(), Some(""));
+    assert_eq!(decoded.is_stats_compliant, Some(false));
+}
+
+#[test]
+fn partition_name_uses_the_table_key_order() {
+    let partition = Partition::builder(
+        "analytics",
+        "events",
+        vec!["2026-12-02".to_owned(), "us".to_owned()],
+    )
+    .build();
+    assert_eq!(
+        partition.name(&["dt".to_owned(), "region".to_owned()]),
+        "dt=2026-12-02/region=us"
+    );
 }

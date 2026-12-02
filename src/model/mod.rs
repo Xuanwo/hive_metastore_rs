@@ -26,6 +26,10 @@
 //! optional fields retain `None` (absent) versus `Some(default)` (explicitly
 //! encoded) across the same cycle.
 //!
+//! [`Partition`] follows the same rule. Its Hive 4 column-statistics and
+//! file-metadata fields stay unknown until the statistics API owns them, so a
+//! partition edit cannot drop statistics written by another client.
+//!
 //! Some IDL fields use Thrift's default requiredness but are omitted by Hive
 //! in practice: [`Database::description`], [`FieldSchema::comment`], and
 //! [`Table::view_original_text`]/[`Table::view_expanded_text`]. They are
@@ -35,8 +39,8 @@
 //!
 //! Models are `#[non_exhaustive]`, so downstream code constructs them through
 //! `Default` or the `builder()` helpers on [`Catalog`], [`Database`], [`Table`],
-//! [`StorageDescriptor`], and [`AlterTableRequest`], then mutates public
-//! fields.
+//! [`StorageDescriptor`], [`Partition`], and [`AlterTableRequest`], then mutates
+//! public fields.
 
 mod alter;
 mod catalog;
@@ -44,6 +48,7 @@ mod collections;
 mod common;
 mod database;
 mod exceptions;
+mod partition;
 mod storage;
 mod table;
 
@@ -58,6 +63,7 @@ pub use common::{
     SerDeInfo, SkewedInfo,
 };
 pub use database::{Database, DatabaseBuilder};
+pub use partition::{Partition, PartitionBuilder};
 pub use storage::{StorageDescriptor, StorageDescriptorBuilder};
 pub use table::{Table, TableBuilder};
 

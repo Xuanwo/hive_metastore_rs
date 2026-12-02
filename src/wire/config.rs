@@ -15,8 +15,9 @@
 /// - `set`: `len * size_of::<SetEntry>()` for ordinal-tagged decode scratch,
 ///   then `unique * size_of::<T>()` for the canonical Vec, with the same
 ///   in-place sort.
-/// - `Box<T>`: the actual `size_of_val` of its decode future before boxing,
-///   plus `size_of::<T>()` before boxing the decoded value.
+/// - `Box<T>` and nested composite fields: the actual `size_of_val` of the
+///   decode future before boxing; `Box<T>` also charges `size_of::<T>()`
+///   before boxing the decoded value.
 /// - recursive `skip_value`: the actual `size_of_val` of the skip future before
 ///   boxing it.
 /// - field scope stack: the actual stack-entry size when the vector grows.

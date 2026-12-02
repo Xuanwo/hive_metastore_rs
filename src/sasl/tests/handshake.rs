@@ -8,7 +8,7 @@ use tokio::time::timeout;
 
 use super::support::*;
 use crate::error::{AuthErrorKind, ConfigError, Error, ProtocolErrorKind};
-use crate::sasl::{LinkSecurity, Qop, QopPolicy, SaslConfig, SaslTransport};
+use crate::sasl::{LinkSecurity, Qop, QopPolicy, SaslConfig, SaslLimits, SaslTransport};
 
 #[tokio::test]
 async fn multi_round_handshake_then_auth_framing() {
@@ -535,4 +535,118 @@ async fn empty_mechanism_name_is_rejected_before_the_start_message() {
 
     let mut byte = [0u8; 1];
     assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn handshake_tokens_are_not_bounded_by_application_plaintext_limits() {
+    let (client_io, mut server) = duplex(64 * 1024);
+    let factory = Arc::new(MockFactory::new(
+        "MOCK",
+        b"initial-token".to_vec(),
+        vec![b"final-token".to_vec()],
+        Qop::Auth,
+    ));
+    let config = SaslConfig::from_shared(factory)
+        .with_limits(SaslLimits::new(2, 4, 4, 2))
+        .with_max_handshake_payload(64);
+
+    let server_task = tokio::spawn(async move {
+        expect_start(&mut server, "MOCK").await;
+        let (status, payload) = read_handshake_message(&mut server).await;
+        assert_eq!(status, OK);
+        assert_eq!(payload, b"initial-token");
+        write_handshake_message(&mut server, OK, b"challenge-token").await;
+        let (status, payload) = read_handshake_message(&mut server).await;
+        assert_eq!(status, COMPLETE);
+        assert_eq!(payload, b"final-token");
+        write_handshake_message(&mut server, COMPLETE, b"").await;
+    });
+
+    let transport = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .expect("handshake tokens larger than the data limits must be accepted");
+    assert_eq!(transport.qop(), Qop::Auth);
+    assert_eq!(transport.limits(), SaslLimits::new(2, 4, 4, 2));
+    assert_eq!(config.max_handshake_payload(), 64);
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn handshake_cap_is_independent_of_data_limits() {
+    let (client_io, mut server) = duplex(64 * 1024);
+    let factory = Arc::new(MockFactory::new(
+        "MOCK",
+        b"large".to_vec(),
+        Vec::new(),
+        Qop::Auth,
+    ));
+    let config = SaslConfig::from_shared(factory)
+        .with_limits(SaslLimits::new(1024, 1024, 1024, 1024))
+        .with_max_handshake_payload(4);
+
+    let server_task = tokio::spawn(async move {
+        let mut byte = [0u8; 1];
+        let read = timeout(Duration::from_secs(1), server.read(&mut byte))
+            .await
+            .expect("an oversized handshake token must not start the handshake")
+            .unwrap();
+        assert_eq!(read, 0);
+    });
+
+    let err = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .expect_err("the independent handshake cap must be enforced");
+    assert!(matches!(
+        err,
+        Error::Protocol(ref protocol)
+            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+    ));
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_handshake_length_is_rejected_before_reading_the_body() {
+    let (client_io, mut server) = duplex(64 * 1024);
+    let factory = Arc::new(MockFactory::new(
+        "MOCK",
+        b"init".to_vec(),
+        Vec::new(),
+        Qop::Auth,
+    ));
+    let config = SaslConfig::from_shared(factory).with_max_handshake_payload(4);
+
+    let server_task = tokio::spawn(async move {
+        expect_start(&mut server, "MOCK").await;
+        let _ = read_handshake_message(&mut server).await;
+        // Only the header is sent. The client must reject the length before
+        // allocating or reading a body.
+        server.write_all(&[OK]).await.unwrap();
+        server.write_all(&5i32.to_be_bytes()).await.unwrap();
+        server.flush().await.unwrap();
+    });
+
+    let err = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .expect_err("the oversized handshake length must fail before the body");
+    assert!(matches!(
+        err,
+        Error::Protocol(ref protocol)
+            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+    ));
+    server_task.await.unwrap();
 }

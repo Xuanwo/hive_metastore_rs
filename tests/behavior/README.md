@@ -29,8 +29,8 @@ Pinned images:
 | `HMS_TEST_HIVE_VERSION` | Server version; the major version selects Hive 4 capabilities. |
 | `HMS_TEST_TRANSPORT` | `buffered` (default) or `framed`; must match the server configuration. |
 | `HMS_TEST_CAPABILITIES` | Comma-separated capabilities the run declares. A declared capability the server cannot exercise fails immediately. |
-| `HMS_TEST_REQUIRE` | Fail instead of skipping when `HMS_TEST_URI` is absent. |
-| `HMS_TEST_LOCK_TIMEOUT_SECS` | Server transaction/lock timeout, also exported to the lock scenarios. |
+| `HMS_TEST_REQUIRE` | Fail instead of skipping when a required endpoint or scenario input is absent. |
+| `HMS_TEST_LOCK_TIMEOUT_SECS` | Server transaction/lock timeout. Required by the lock renewal/expiry scenario in a required run. |
 | `HMS_TEST_JAVA_CONTAINER` | Container running the Java helper. |
 | `HMS_TEST_JAVA_URI` | HMS URI as seen from inside that container. |
 | `HMS_TEST_JAVA_CLASSES` | Class directory copied into the container. |
@@ -40,9 +40,9 @@ Pinned images:
 seconds, so lock heartbeat expiry is observable in bounded time. It also adds
 the version-specific `AcidHouseKeeperService` to `metastore.task.threads.always`
 for Hive 4.0.0, where the standalone image does not start the remote task list
-by default. Both matrix rows export the same short timeout. Lock scenarios
-belong in `tests/behavior/lock.rs` and the `tests/behavior_lock.rs` target owned
-by #46; they use the same harness:
+by default. Both matrix rows export the same short timeout. Lock scenarios live
+in `tests/behavior/lock.rs` and the `tests/behavior_lock.rs` target and use the
+same harness:
 
 ```rust
 #[path = "behavior/harness.rs"]
@@ -64,4 +64,6 @@ mod lock;
 - Java writes a populated Database and Table, Rust reads and mutates a
   parameter, and Java reads back and verifies every persisted field, including
   an absent column comment and absent view texts.
+- Two-client lock contention, repeated standalone unlock, and heartbeat
+  renewal/expiry with the waiter acquiring after the holder expires.
 - Buffered and framed transports, each against a matching server.

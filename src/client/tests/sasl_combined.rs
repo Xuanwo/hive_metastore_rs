@@ -22,8 +22,10 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::client::connection::{BoxFuture, ConnectionKind};
 use crate::client::connector::{Connector, SaslConnector, authenticated_sasl};
 use crate::client::{ClientBuilder, Endpoint, RpcSemantics};
-use crate::error::{ConfigError, Error};
-use crate::sasl::{LinkSecurity, PlainMechanism, SaslConfig, SaslLimits, SaslTransport};
+use crate::error::{AuthErrorKind, ConfigError, Error};
+use crate::sasl::{
+    LinkSecurity, PlainMechanism, Qop, QopPolicy, SaslConfig, SaslLimits, SaslTransport,
+};
 use crate::transport::{AuthMode, TransportConfig};
 use crate::wire::{MessageType, ThriftValue, WireConfig, encode_message, read_request_payload};
 
@@ -628,4 +630,38 @@ fn sasl_pool_identity_includes_directional_and_handshake_caps() {
     let identity = limited.identity().to_string();
     assert!(identity.contains("limits=out-plaintext=1 out-protected=2 in-wire=3 in-plaintext=4"));
     assert!(identity.ends_with("handshake=5"));
+}
+
+#[tokio::test]
+async fn sasl_qop_policy_is_enforced_on_every_failover_endpoint() {
+    let primary = SaslFakeHms::start().await;
+    let secondary = SaslFakeHms::start().await;
+    let client = builder(&[&primary.uri(), &secondary.uri()])
+        .transport(
+            TransportConfig::builder()
+                .auth(AuthMode::Sasl)
+                .build()
+                .expect("SASL transport"),
+        )
+        .sasl(
+            SaslConfig::new(
+                PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+            )
+            .with_qop_policy(QopPolicy::AtLeast(Qop::AuthConf)),
+        )
+        .build()
+        .expect("client");
+
+    let error = echo(&client, "hello")
+        .await
+        .expect_err("PLAIN cannot negotiate auth-conf");
+    let Error::Auth(error) = error else {
+        panic!("expected an authentication error, got {error}");
+    };
+    assert_eq!(error.kind(), AuthErrorKind::QualityOfProtection);
+
+    assert_eq!(primary.accepts(), 1);
+    assert_eq!(secondary.accepts(), 1);
+    assert_eq!(primary.echo_calls(), 0);
+    assert_eq!(secondary.echo_calls(), 0);
 }

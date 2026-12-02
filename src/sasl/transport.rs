@@ -78,9 +78,9 @@ impl SaslTransport {
         if sasl.requires_confidential_transport() && !transport_config_is_confidential(config) {
             return Err(Error::Config(ConfigError::SaslRequiresTls));
         }
-        // `Transport::connect` validates SASL + framed, TLS roots, and frame
-        // limits before dialing.
-        let io = Transport::connect(config, host, port).await?;
+        // `Transport::connect_for_sasl` validates SASL + framed, TLS roots, and
+        // frame limits before dialing.
+        let io = Transport::connect_for_sasl(config, host, port).await?;
         Self::handshake(io, host, sasl).await
     }
 

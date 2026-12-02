@@ -114,6 +114,9 @@ pub enum ConfigError {
     /// SASL was requested on a transport configuration that does not select
     /// the SASL authentication mode.
     SaslAuthModeRequired,
+    /// A transport configuration selects SASL, but the caller used the
+    /// unauthenticated transport constructor.
+    SaslHandshakeRequired,
     /// The SASL mechanism requires a confidential transport, but the
     /// connection is not protected by trusted TLS and the mechanism did not
     /// explicitly opt in to plaintext credentials.
@@ -140,6 +143,11 @@ impl fmt::Display for ConfigError {
                 f,
                 "SASL was requested, but the transport configuration does not select the SASL \
                  authentication mode"
+            ),
+            Self::SaslHandshakeRequired => write!(
+                f,
+                "the transport configuration selects SASL; connect through the SASL transport \
+                 instead of the unauthenticated transport"
             ),
             Self::SaslRequiresTls => write!(
                 f,

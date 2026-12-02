@@ -221,9 +221,38 @@ impl Transport {
     /// When TLS is configured, the TLS client configuration is built before
     /// the TCP connection is attempted, so configuration and provider errors
     /// surface without touching the network.
+    ///
+    /// A configuration that selects [`AuthMode::Sasl`] is rejected with
+    /// [`ConfigError::SaslHandshakeRequired`]; use
+    /// [`SaslTransport::connect`](crate::sasl::SaslTransport::connect) so the
+    /// handshake runs before the transport is exposed.
     pub async fn connect(config: &TransportConfig, host: &str, port: u16) -> Result<Self, Error> {
         config.validate()?;
+        if config.auth == AuthMode::Sasl {
+            return Err(Error::Config(ConfigError::SaslHandshakeRequired));
+        }
+        Self::connect_validated(config, host, port).await
+    }
 
+    /// Connects for the SASL layer, which performs the handshake before
+    /// returning a usable transport.
+    pub(crate) async fn connect_for_sasl(
+        config: &TransportConfig,
+        host: &str,
+        port: u16,
+    ) -> Result<Self, Error> {
+        config.validate()?;
+        if config.auth != AuthMode::Sasl {
+            return Err(Error::Config(ConfigError::SaslAuthModeRequired));
+        }
+        Self::connect_validated(config, host, port).await
+    }
+
+    async fn connect_validated(
+        config: &TransportConfig,
+        host: &str,
+        port: u16,
+    ) -> Result<Self, Error> {
         #[cfg(feature = "tls")]
         let stream = match &config.tls {
             Some(tls) => {

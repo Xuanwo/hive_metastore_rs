@@ -1,0 +1,374 @@
+//! One established connection and its message-oriented I/O.
+
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+
+use tokio::io::AsyncWriteExt;
+
+use crate::error::{Error, ProtocolError, ProtocolErrorKind, TransportError, TransportStage};
+use crate::transport::Transport;
+use crate::wire::{
+    MessageType, Reply, ThriftResult, WireConfig, WireError, encode_message, read_response,
+    read_response_framed, read_response_payload,
+};
+
+use super::pool::PoolKey;
+
+/// A boxed future used by the object-safe authenticated-transport seam.
+pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A failed send and whether request bytes may have reached the peer.
+#[derive(Debug)]
+pub(crate) struct SendError {
+    pub(crate) error: Error,
+    pub(crate) may_have_sent: bool,
+}
+
+impl SendError {
+    fn new(error: Error, may_have_sent: bool) -> Self {
+        Self {
+            error,
+            may_have_sent,
+        }
+    }
+}
+
+/// A ready, authenticated message transport.
+///
+/// The authentication layer owns record framing and QOP wrapping. The client
+/// only needs whole-message operations so that a Thrift reply is never decoded
+/// across a record boundary and a partially written message can be identified
+/// as unsafe to retry.
+#[allow(dead_code)]
+pub(crate) trait AuthenticatedMessageTransport: Send + 'static {
+    fn send_message<'a>(&'a mut self, payload: &'a [u8]) -> BoxFuture<'a, Result<(), SendError>>;
+    fn receive_message<'a>(&'a mut self) -> BoxFuture<'a, Result<Vec<u8>, Error>>;
+}
+
+/// The transport shape of one connection.
+pub(crate) enum ConnectionKind {
+    Buffered(Transport),
+    Framed(Transport),
+    /// A ready SASL or otherwise message-oriented transport.
+    #[allow(dead_code)]
+    Authenticated(Box<dyn AuthenticatedMessageTransport>),
+}
+
+impl ConnectionKind {
+    pub(crate) fn from_transport(transport: Transport) -> Self {
+        match transport.framing() {
+            crate::transport::Framing::Buffered => Self::Buffered(transport),
+            crate::transport::Framing::Framed => Self::Framed(transport),
+        }
+    }
+}
+
+/// A pooled connection.
+///
+/// The connection is owned exclusively while a request is in flight. It is
+/// returned to the pool only by [`super::Pool::put`] after the complete
+/// matching reply has been consumed. Any error or dropped future drops the
+/// connection instead.
+pub(crate) struct Connection {
+    key: PoolKey,
+    kind: ConnectionKind,
+    seqid: i32,
+    dirty: bool,
+}
+
+impl Connection {
+    pub(crate) fn new(key: PoolKey, kind: ConnectionKind) -> Self {
+        Self {
+            key,
+            kind,
+            seqid: 0,
+            dirty: false,
+        }
+    }
+
+    pub(crate) fn key(&self) -> &PoolKey {
+        &self.key
+    }
+
+    pub(crate) fn is_clean(&self) -> bool {
+        !self.dirty
+    }
+
+    /// Returns the sequence id for the next request on this connection.
+    pub(crate) fn next_seqid(&self) -> i32 {
+        self.seqid
+    }
+
+    /// Marks the connection dirty before the first possible write.
+    pub(crate) fn begin_request(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Marks the connection clean after the complete matching reply.
+    pub(crate) fn complete_reply(&mut self) {
+        self.seqid = self.seqid.wrapping_add(1);
+        self.dirty = false;
+    }
+
+    /// Writes one encoded Thrift message.
+    pub(crate) async fn send(&mut self, payload: &[u8]) -> Result<(), SendError> {
+        match &mut self.kind {
+            ConnectionKind::Buffered(transport) => {
+                write_counted(transport, payload, WriteMode::Direct).await
+            }
+            ConnectionKind::Framed(transport) => {
+                write_counted(transport, payload, WriteMode::Framed).await
+            }
+            ConnectionKind::Authenticated(transport) => transport.send_message(payload).await,
+        }
+    }
+
+    /// Reads and validates one complete reply.
+    pub(crate) async fn receive<Res>(
+        &mut self,
+        config: WireConfig,
+        method: &str,
+        seqid: i32,
+    ) -> Result<Reply<Res::Success, Res::Declared>, Error>
+    where
+        Res: ThriftResult,
+    {
+        match &mut self.kind {
+            ConnectionKind::Buffered(transport) => {
+                read_response::<_, Res>(transport, config, method, seqid)
+                    .await
+                    .map_err(map_wire_error)
+            }
+            ConnectionKind::Framed(transport) => {
+                let Some(mut frame) = transport.next_frame().await.map_err(|err| {
+                    Error::Transport(TransportError::new(TransportStage::Read, err))
+                })?
+                else {
+                    return Err(Error::Transport(TransportError::new(
+                        TransportStage::Read,
+                        io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "the server closed the connection before sending a reply",
+                        ),
+                    )));
+                };
+                let frame_len = frame.frame_len();
+                read_response_framed::<_, Res>(&mut frame, config, method, seqid, frame_len)
+                    .await
+                    .map_err(map_wire_error)
+            }
+            ConnectionKind::Authenticated(transport) => {
+                let payload = transport.receive_message().await?;
+                read_response_payload::<Res>(&payload, config, method, seqid)
+                    .await
+                    .map_err(map_wire_error)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WriteMode {
+    /// Writes go directly to the socket, so the written count is meaningful.
+    Direct,
+    /// Writes are buffered in memory until flush; only flush may reach the
+    /// socket.
+    Framed,
+}
+
+async fn write_counted<W>(writer: &mut W, payload: &[u8], mode: WriteMode) -> Result<(), SendError>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let mut written = 0usize;
+    while written < payload.len() {
+        match writer.write(&payload[written..]).await {
+            Ok(0) => {
+                return Err(SendError::new(
+                    Error::Transport(TransportError::new(
+                        TransportStage::Write,
+                        io::ErrorKind::WriteZero.into(),
+                    )),
+                    matches!(mode, WriteMode::Direct) && written > 0,
+                ));
+            }
+            Ok(n) => written += n,
+            Err(err) => {
+                return Err(SendError::new(
+                    Error::Transport(TransportError::new(TransportStage::Write, err)),
+                    matches!(mode, WriteMode::Direct) && written > 0,
+                ));
+            }
+        }
+    }
+
+    match writer.flush().await {
+        Ok(()) => Ok(()),
+        Err(err) => Err(SendError::new(
+            Error::Transport(TransportError::new(TransportStage::Flush, err)),
+            // Framed writes buffer the payload; a flush failure may have sent a
+            // prefix or part of the frame. Direct writes already reached the
+            // socket through the loop above.
+            matches!(mode, WriteMode::Framed) || written > 0,
+        )),
+    }
+}
+
+/// Maps a wire error observed while encoding to the public error model.
+pub(crate) fn map_encode_error(error: WireError) -> Error {
+    match error {
+        WireError::EncodeMessageLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::ResourceLimit,
+            format!("encoded message exceeds the {limit}-byte write budget"),
+        )),
+        WireError::AllocationLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::ResourceLimit,
+            format!("encoded message exceeds the {limit}-byte allocation budget"),
+        )),
+        other => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::Malformed,
+            other.to_string(),
+        )),
+    }
+}
+
+fn map_wire_error(error: WireError) -> Error {
+    match error {
+        WireError::Io(err) => Error::Transport(TransportError::new(TransportStage::Read, err)),
+        WireError::UnexpectedEof => Error::Transport(TransportError::new(
+            TransportStage::Read,
+            io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the server closed the connection before the reply was complete",
+            ),
+        )),
+        WireError::ApplicationException { kind, message } => {
+            Error::Protocol(ProtocolError::application_exception(kind.as_i32(), message))
+        }
+        WireError::MethodMismatch {
+            expected_len,
+            actual,
+        } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::MethodMismatch,
+            format!("expected a {expected_len}-byte method name, got {actual:?}"),
+        )),
+        WireError::SeqIdMismatch { expected, actual } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::SequenceMismatch,
+            format!("expected sequence id {expected}, got {actual}"),
+        )),
+        WireError::MissingResult { method } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::MissingResult,
+            format!("the reply for {method} has no result"),
+        )),
+        WireError::InvalidMessageVersion { version } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::Envelope,
+            format!("unsupported Thrift message version {version:#010x}"),
+        )),
+        WireError::LegacyMessageDisallowed => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::Envelope,
+            "the server used an unversioned Thrift message header",
+        )),
+        WireError::InvalidMessageType { value } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::Envelope,
+            format!("invalid Thrift message type {value}"),
+        )),
+        WireError::UnexpectedMessageType { expected, actual } => {
+            Error::Protocol(ProtocolError::new(
+                ProtocolErrorKind::Envelope,
+                format!("expected a Thrift {expected} message, got {actual}"),
+            ))
+        }
+        WireError::FrameBoundaryViolation { expected, actual } => {
+            Error::Protocol(ProtocolError::new(
+                ProtocolErrorKind::Envelope,
+                format!(
+                    "the reply frame is {expected} bytes but the decoded message is {actual} bytes"
+                ),
+            ))
+        }
+        WireError::MessageBytesLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::ResourceLimit,
+            format!("the reply exceeds the {limit}-byte read budget"),
+        )),
+        WireError::FieldBytesLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::ResourceLimit,
+            format!("a reply field exceeds the {limit}-byte budget"),
+        )),
+        WireError::ContainerLengthLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::ResourceLimit,
+            format!("a reply container exceeds the {limit}-element budget"),
+        )),
+        WireError::DepthLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::ResourceLimit,
+            format!("the reply exceeds the {limit}-level nesting budget"),
+        )),
+        WireError::UnknownRetentionLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::ResourceLimit,
+            format!("retained unknown reply fields exceed the {limit}-byte budget"),
+        )),
+        WireError::AllocationLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::ResourceLimit,
+            format!("the reply exceeds the {limit}-byte allocation budget"),
+        )),
+        WireError::AllocationFailed { what, size } => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::ResourceLimit,
+            format!("failed to allocate {size} bytes for {what}"),
+        )),
+        other => Error::Protocol(ProtocolError::new(
+            ProtocolErrorKind::Malformed,
+            other.to_string(),
+        )),
+    }
+}
+
+impl Connection {
+    /// Encodes and writes `args` as one request, returning the sequence id.
+    ///
+    /// This helper exists for connection-level setup requests such as
+    /// `set_ugi`.
+    pub(crate) async fn send_request<Args>(
+        &mut self,
+        config: WireConfig,
+        method: &str,
+        args: &Args,
+    ) -> Result<i32, SendError>
+    where
+        Args: crate::wire::ThriftValue,
+    {
+        let seqid = self.next_seqid();
+        let payload = encode_message(config, method, MessageType::Call, seqid, args)
+            .map_err(|err| SendError::new(map_encode_error(err), false))?;
+        self.begin_request();
+        self.send(&payload).await?;
+        Ok(seqid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_errors_keep_their_category() {
+        let error = map_wire_error(WireError::SeqIdMismatch {
+            expected: 1,
+            actual: 2,
+        });
+        match error {
+            Error::Protocol(error) => {
+                assert_eq!(error.kind(), ProtocolErrorKind::SequenceMismatch);
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+    }
+
+    #[test]
+    fn resource_errors_are_reported_as_resource_limits() {
+        let error = map_wire_error(WireError::DepthLimitExceeded { limit: 4 });
+        match error {
+            Error::Protocol(error) => assert_eq!(error.kind(), ProtocolErrorKind::ResourceLimit),
+            other => panic!("unexpected error: {other}"),
+        }
+    }
+}

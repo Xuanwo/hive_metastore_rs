@@ -32,6 +32,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --workspace --all-features -- -D warnings
 
+      - name: README and rustdoc examples
+        run: cargo test --doc --workspace --all-features
+
+      - name: Release preflight tests
+        run: .github/scripts/test-release.sh
+
       - name: Check TLS feature dependency graph
         run: |
           set -euo pipefail
@@ -69,11 +75,11 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc -p hive_metastore --all-features --no-deps
 
-      - name: Verify the core package
-        run: cargo package -p hive_metastore
+      - name: Run the core README doctests without native Kerberos
+        run: cargo test --doc -p hive_metastore --all-features
 
-      - name: Check the companion package contents
-        run: cargo package -p hive_metastore_kerberos --list
+      - name: Assemble and verify both packages
+        run: cargo package --workspace
 
   msrv:
     runs-on: ubuntu-latest

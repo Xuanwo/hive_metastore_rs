@@ -1,0 +1,430 @@
+#!/usr/bin/env bash
+#
+# Offline tests for .github/scripts/release.sh. External registry and GitHub
+# calls are replaced with fixtures; no network access is required.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=../release.sh
+source "$root/.github/scripts/release.sh"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+fail() {
+    printf 'FAIL: %s\n' "$*" >&2
+    exit 1
+}
+
+assert_eq() {
+    [ "$1" = "$2" ] || fail "expected [$2], got [$1]"
+}
+
+assert_contains() {
+    case "$1" in
+        *"$2"*) ;;
+        *) fail "expected [$1] to contain [$2]" ;;
+    esac
+}
+
+# Keep retry tests fast.
+poll_attempts=3
+poll_interval=0
+download_attempts=3
+retry_interval=0
+
+mkdir -p "$work/bin"
+cat >"$work/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+out=""
+url=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) out=$2; shift 2 ;;
+        -H|-w|--max-time) shift 2 ;;
+        -*) shift ;;
+        *) url=$1; shift ;;
+    esac
+done
+case "$url" in
+    *index.crates.io*)
+        count_file="${FAKE_INDEX_COUNTER:-/dev/null}"
+        count=0
+        [ -f "$count_file" ] && count="$(cat "$count_file")"
+        count=$((count + 1))
+        [ "$count_file" != /dev/null ] && printf '%s' "$count" >"$count_file"
+        if [ "$count" -le "${FAKE_INDEX_FAILS:-0}" ]; then
+            printf '404'
+            exit 0
+        fi
+        status="${FAKE_INDEX_STATUS:-200}"
+        printf '%s' "$status"
+        if [ "$status" = 200 ]; then
+            cp "${FAKE_INDEX_BODY:?}" "$out"
+        fi
+        ;;
+    *download*)
+        count_file="${FAKE_DOWNLOAD_COUNTER:-/dev/null}"
+        count=0
+        [ -f "$count_file" ] && count="$(cat "$count_file")"
+        count=$((count + 1))
+        [ "$count_file" != /dev/null ] && printf '%s' "$count" >"$count_file"
+        if [ "$count" -le "${FAKE_DOWNLOAD_FAILS:-0}" ]; then
+            printf '503'
+            exit 0
+        fi
+        status="${FAKE_DOWNLOAD_STATUS:-200}"
+        printf '%s' "$status"
+        if [ "$status" = 200 ]; then
+            cp "${FAKE_ARCHIVE:?}" "$out"
+        fi
+        ;;
+    *)
+        printf '500'
+        exit 1
+        ;;
+esac
+EOF
+chmod +x "$work/bin/curl"
+
+cat >"$work/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = api ]; then
+    shift
+    url=$1
+    shift || true
+    case "$url" in
+        */commits/*)
+            if [[ "$url" == */commits/v* ]]; then
+                printf '%s\n' "${FAKE_REMOTE_TAG_SHA:?}"
+            else
+                printf '%s\n' "${FAKE_COMMIT_SHA:?}"
+            fi
+            ;;
+        */releases/tags/*)
+            case "${FAKE_RELEASE_MODE:-existing}" in
+                missing)
+                    printf 'gh: Not Found (HTTP 404)\n' >&2
+                    exit 1
+                    ;;
+                transient)
+                    printf 'gh: Service Unavailable (HTTP 503)\n' >&2
+                    exit 1
+                    ;;
+                existing)
+                    printf '%s\n' "${FAKE_RELEASE_JSON:?}"
+                    ;;
+                *)
+                    printf 'unexpected release mode\n' >&2
+                    exit 1
+                    ;;
+            esac
+            ;;
+        *)
+            printf 'unexpected api url %s\n' "$url" >&2
+            exit 1
+            ;;
+    esac
+elif [ "${1:-}" = release ]; then
+    printf '%s\n' "$*" >>"${FAKE_GH_LOG:?}"
+else
+    printf 'unexpected gh arguments: %s\n' "$*" >&2
+    exit 1
+fi
+EOF
+chmod +x "$work/bin/gh"
+
+export PATH="$work/bin:$PATH"
+export GH="$work/bin/gh"
+export CURL="$work/bin/curl"
+
+tag_sha="0123456789abcdef0123456789abcdef01234567"
+version="0.4.0"
+name="hive_metastore"
+
+make_archive() {
+    local path=$1 sha=$2 dirty=$3
+    local dir="$work/archive-work/${name}-${version}"
+    rm -rf "$work/archive-work"
+    mkdir -p "$dir"
+    printf '{"pkg":{"name":"%s"},"sha1":"%s","dirty":%s}\n' "$name" "$sha" "$dirty" \
+        >"$dir/.cargo_vcs_info.json"
+    printf 'payload\n' >"$dir/Cargo.toml"
+    tar -czf "$path" -C "$work/archive-work" "${name}-${version}"
+}
+
+local_archive="$work/${name}-${version}.crate"
+make_archive "$local_archive" "$tag_sha" false
+local_sha="$(sha256sum "$local_archive" | awk '{print $1}')"
+
+index_published="$work/index-published"
+printf '{"name":"%s","vers":"%s","deps":[],"cksum":"%s","features":{},"yanked":false}\n' \
+    "$name" "$version" "$local_sha" >"$index_published"
+index_absent="$work/index-absent"
+printf '{"name":"%s","vers":"0.3.0","deps":[],"cksum":"00","features":{},"yanked":false}\n' \
+    "$name" >"$index_absent"
+index_yanked="$work/index-yanked"
+printf '{"name":"%s","vers":"%s","deps":[],"cksum":"%s","features":{},"yanked":true}\n' \
+    "$name" "$version" "$local_sha" >"$index_yanked"
+
+export FAKE_INDEX_BODY="$index_published"
+export FAKE_ARCHIVE="$local_archive"
+
+test_version_state() {
+    local state
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_absent" \
+        state="$(version_state "$name" "$version")"
+    assert_eq "$state" absent
+
+    FAKE_INDEX_STATUS=404 \
+        state="$(version_state "$name" "$version")"
+    assert_eq "$state" absent
+
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" \
+        state="$(version_state "$name" "$version")"
+    assert_eq "$state" published
+
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_yanked" \
+        state="$(version_state "$name" "$version")"
+    assert_eq "$state" yanked
+
+    local rc=0
+    set +e
+    FAKE_INDEX_STATUS=503 version_state "$name" "$version" >/dev/null
+    rc=$?
+    set -e
+    [ "$rc" -eq 2 ] || fail "transient version_state returned $rc, expected 2"
+}
+
+test_preflight_companion() {
+    local rc=0
+    set +e
+    ( FAKE_INDEX_STATUS=404 preflight_companion ) 2>"$work/preflight.err"
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "missing companion preflight returned $rc, expected 1"
+    assert_contains "$(cat "$work/preflight.err")" "stopping before any core upload"
+
+    rc=0
+    set +e
+    ( FAKE_INDEX_STATUS=503 preflight_companion ) 2>"$work/preflight-transient.err"
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "transient companion preflight returned $rc, expected 1"
+    assert_contains "$(cat "$work/preflight-transient.err")" "refusing to publish the core crate"
+
+    ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" preflight_companion )
+}
+
+test_decide() {
+    local state
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" \
+        state="$(decide_version "$name" "$version" "$local_archive" "$tag_sha")"
+    assert_eq "$state" published
+
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_absent" \
+        state="$(decide_version "$name" "$version" "$local_archive" "$tag_sha")"
+    assert_eq "$state" absent
+
+    local rc=0
+    set +e
+    ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_yanked" \
+        decide_version "$name" "$version" "$local_archive" "$tag_sha" ) >/dev/null
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "yanked decide returned $rc, expected 1"
+}
+
+test_published_mismatch() {
+    local rc=0
+    local bad_index="$work/index-bad-checksum"
+    printf '{"name":"%s","vers":"%s","deps":[],"cksum":"deadbeef","features":{},"yanked":false}\n' \
+        "$name" "$version" >"$bad_index"
+    set +e
+    ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$bad_index" \
+        verify_published "$name" "$version" "$tag_sha" "$local_archive" ) >/dev/null
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "checksum mismatch returned $rc, expected 1"
+
+    local bad_archive="$work/bad-vcs.crate"
+    make_archive "$bad_archive" "fedcba9876543210fedcba9876543210fedcba98" false
+    local bad_sha
+    bad_sha="$(sha256sum "$bad_archive" | awk '{print $1}')"
+    local bad_vcs_index="$work/index-bad-vcs"
+    printf '{"name":"%s","vers":"%s","deps":[],"cksum":"%s","features":{},"yanked":false}\n' \
+        "$name" "$version" "$bad_sha" >"$bad_vcs_index"
+    rc=0
+    set +e
+    ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$bad_vcs_index" FAKE_ARCHIVE="$bad_archive" \
+        verify_published "$name" "$version" "$tag_sha" "$bad_archive" ) >/dev/null
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "VCS mismatch returned $rc, expected 1"
+
+    local dirty_archive="$work/dirty.crate"
+    make_archive "$dirty_archive" "$tag_sha" true
+    local dirty_sha
+    dirty_sha="$(sha256sum "$dirty_archive" | awk '{print $1}')"
+    local dirty_index="$work/index-dirty"
+    printf '{"name":"%s","vers":"%s","deps":[],"cksum":"%s","features":{},"yanked":false}\n' \
+        "$name" "$version" "$dirty_sha" >"$dirty_index"
+    rc=0
+    set +e
+    ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$dirty_index" FAKE_ARCHIVE="$dirty_archive" \
+        verify_published "$name" "$version" "$tag_sha" "$dirty_archive" ) >/dev/null
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "dirty archive returned $rc, expected 1"
+}
+
+test_download_retry() {
+    export FAKE_DOWNLOAD_COUNTER="$work/download-counter"
+    export FAKE_DOWNLOAD_FAILS=2
+    rm -f "$FAKE_DOWNLOAD_COUNTER"
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" \
+        verify_published "$name" "$version" "$tag_sha" "$local_archive" >/dev/null
+    unset FAKE_DOWNLOAD_COUNTER FAKE_DOWNLOAD_FAILS
+}
+
+test_await_index() {
+    export FAKE_INDEX_COUNTER="$work/index-counter"
+    export FAKE_INDEX_FAILS=2
+    rm -f "$FAKE_INDEX_COUNTER"
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" \
+        await_index "$name" "$version"
+    unset FAKE_INDEX_COUNTER FAKE_INDEX_FAILS
+
+    local rc=0
+    set +e
+    ( FAKE_INDEX_STATUS=404 await_index "$name" "$version" ) 2>"$work/await.err"
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "await timeout returned $rc, expected 1"
+
+    rc=0
+    set +e
+    ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_yanked" \
+        await_index "$name" "$version" ) 2>"$work/await-yanked.err"
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "await yanked returned $rc, expected 1"
+}
+
+test_workflow_order() {
+    local block
+    block="$(awk '
+        /^  publish-core:/ { inside=1; next }
+        /^  [A-Za-z0-9_-]+:/ { if (inside) exit }
+        inside { print }
+    ' "$root/.github/workflows/publish.yml")"
+    local preflight publish
+    preflight="$(grep -n 'Require the companion to be bootstrapped before any core upload' <<<"$block" | cut -d: -f1 || true)"
+    publish="$(grep -n 'Publish hive_metastore$' <<<"$block" | cut -d: -f1 || true)"
+    [ -n "$preflight" ] && [ -n "$publish" ] && [ "$preflight" -lt "$publish" ] || \
+        fail "companion preflight does not precede the core publish"
+    grep -q "if: steps.core.outputs.state == 'absent'" <<<"$block" || \
+        fail "core publish is not gated on the absent state"
+
+    block="$(awk '
+        /^  publish-kerberos:/ { inside=1; next }
+        /^  [A-Za-z0-9_-]+:/ { if (inside) exit }
+        inside { print }
+    ' "$root/.github/workflows/publish.yml")"
+    grep -q "if: steps.companion.outputs.state == 'absent'" <<<"$block" || \
+        fail "companion publish is not gated on the absent state"
+    grep -q 'await-index' <<<"$block" || fail "companion job does not await the index"
+    grep -q 'release.sh decide hive_metastore_kerberos' <<<"$block" || \
+        fail "companion job does not verify a published version"
+
+    grep -q 'cargo test --doc --workspace --all-features' "$root/.github/workflows/ci.yml" || \
+        fail "CI does not run README doctests"
+    grep -q 'cargo package --workspace' "$root/RELEASING.md" || \
+        fail "RELEASING does not document cargo package --workspace"
+}
+
+test_github_release() {
+    local repo="$work/repo"
+    mkdir -p "$repo"
+    (
+        cd "$repo"
+        git init -q
+        git config user.email test@example.com
+        git config user.name test
+        git config commit.gpgsign false
+        git config tag.gpgsign false
+        printf 'x\n' >file
+        git add file
+        git commit -qm first
+        git tag v0.4.0
+    )
+    local head
+    head="$(git -C "$repo" rev-parse HEAD)"
+    export FAKE_REMOTE_TAG_SHA="$head"
+    export FAKE_GH_LOG="$work/gh.log"
+    : >"$FAKE_GH_LOG"
+
+    ( cd "$repo" && FAKE_RELEASE_MODE=existing \
+        FAKE_RELEASE_JSON='{"tag_name":"v0.4.0","draft":false,"prerelease":false,"target_commitish":"main"}' \
+        release_github v0.4.0 owner/repo )
+    [ ! -s "$FAKE_GH_LOG" ] || fail "existing release was recreated"
+
+    local rc=0
+    set +e
+    ( cd "$repo" && FAKE_RELEASE_MODE=existing \
+        FAKE_RELEASE_JSON='{"tag_name":"v9.9.9","draft":false,"prerelease":false,"target_commitish":"main"}' \
+        release_github v0.4.0 owner/repo ) >/dev/null 2>&1
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "wrong release tag returned $rc, expected 1"
+
+    rc=0
+    set +e
+    ( cd "$repo" && FAKE_RELEASE_MODE=existing \
+        FAKE_RELEASE_JSON='{"tag_name":"v0.4.0","draft":false,"prerelease":false,"target_commitish":"1111111111111111111111111111111111111111"}' \
+        release_github v0.4.0 owner/repo ) >/dev/null 2>&1
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "wrong release target returned $rc, expected 1"
+
+    ( cd "$repo" && FAKE_RELEASE_MODE=missing release_github v0.4.0 owner/repo )
+    grep -q 'release create v0.4.0 --repo owner/repo --verify-tag' "$FAKE_GH_LOG" || \
+        fail "missing release was not created with --verify-tag"
+
+    rc=0
+    set +e
+    ( cd "$repo" && FAKE_RELEASE_MODE=transient release_github v0.4.0 owner/repo ) \
+        >/dev/null 2>&1
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "transient release lookup returned $rc, expected 1"
+
+    ( cd "$repo" && git commit -q --allow-empty -m second )
+    rc=0
+    set +e
+    ( cd "$repo" && FAKE_RELEASE_MODE=existing \
+        FAKE_RELEASE_JSON='{"tag_name":"v0.4.0","draft":false,"prerelease":false,"target_commitish":"main"}' \
+        release_github v0.4.0 owner/repo ) >/dev/null 2>&1
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "tag not at HEAD returned $rc, expected 1"
+}
+
+test_check_tag() {
+    local version
+    version="$(GITHUB_REF_NAME=v0.4.0 check_tag)"
+    assert_eq "$version" "0.4.0"
+}
+
+test_version_state
+test_preflight_companion
+test_decide
+test_published_mismatch
+test_download_retry
+test_await_index
+test_workflow_order
+test_github_release
+test_check_tag
+
+printf 'release preflight tests passed\n'

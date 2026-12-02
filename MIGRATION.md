@@ -125,7 +125,7 @@ let table = Table::builder("analytics", "events")
     .sd(StorageDescriptor::builder()
         .location("file:/tmp/analytics/events")
         .build())
-    .parameter("table_type", "EXTERNAL_TABLE")
+    .table_type("EXTERNAL_TABLE")
     .build();
 ```
 

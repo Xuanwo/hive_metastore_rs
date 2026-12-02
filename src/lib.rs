@@ -14,3 +14,5 @@ pub mod error;
 pub mod transport;
 
 pub use error::Error;
+
+pub(crate) mod wire;

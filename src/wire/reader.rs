@@ -76,6 +76,12 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
         self.bytes_read
     }
 
+    pub(crate) fn remaining_allocation(&self) -> usize {
+        self.config
+            .max_allocated_bytes
+            .saturating_sub(self.allocated_bytes)
+    }
+
     pub(crate) fn reserve_allocation(&mut self, bytes: usize) -> Result<(), WireError> {
         let total =
             self.allocated_bytes
@@ -364,7 +370,8 @@ impl<'a, R: AsyncBufRead + Unpin> WireReader<'a, R> {
         let limit = self
             .config
             .max_field_bytes
-            .min(self.config.max_unknown_bytes);
+            .min(self.config.max_unknown_bytes)
+            .min(self.remaining_allocation());
         let bytes = self.capture_value(field.ty, limit).await?;
         self.reserve_allocation(bytes.len())?;
         self.end_field(start)?;

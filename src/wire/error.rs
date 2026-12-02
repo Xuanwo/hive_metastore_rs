@@ -176,6 +176,9 @@ pub(crate) enum WireError {
     MissingResult {
         method: String,
     },
+    UnrecognizedResult {
+        method: String,
+    },
     ApplicationException {
         kind: ApplicationExceptionKind,
         message: String,
@@ -294,6 +297,10 @@ impl fmt::Display for WireError {
             Self::MissingResult { method } => {
                 write!(f, "Thrift reply for {method} is missing its result")
             }
+            Self::UnrecognizedResult { method } => write!(
+                f,
+                "Thrift reply for {method} has no recognized result and only unknown fields"
+            ),
             Self::ApplicationException { kind, message } => {
                 write!(f, "Thrift application exception {kind}: {message}")
             }

@@ -28,7 +28,24 @@ pub(crate) trait ThriftValue: Sized {
 /// A plain `Vec<u8>` is a Thrift list, so binary values need their own type to
 /// select the string wire type without conflicting with `Vec<T>`.
 #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) struct Binary(pub(crate) Vec<u8>);
+pub struct Binary(pub(crate) Vec<u8>);
+
+impl Binary {
+    /// Creates a binary value from its wire bytes.
+    pub fn new(value: impl Into<Vec<u8>>) -> Self {
+        Self(value.into())
+    }
+
+    /// Returns the wire bytes.
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Consumes the value and returns the wire bytes.
+    pub fn into_vec(self) -> Vec<u8> {
+        self.0
+    }
+}
 
 impl Deref for Binary {
     type Target = Vec<u8>;

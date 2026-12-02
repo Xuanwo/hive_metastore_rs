@@ -3,15 +3,18 @@
 mod args;
 pub(crate) mod catalog;
 mod database;
+mod stats;
+mod stats_args;
 mod table;
 
 use crate::error::{Error, ProtocolErrorKind, ServerError};
 use crate::model::{
-    AlreadyExistsException, InvalidObjectException, InvalidOperationException, MetaException,
-    NoSuchObjectException, UnknownDbException,
+    AlreadyExistsException, InvalidInputException, InvalidObjectException,
+    InvalidOperationException, MetaException, NoSuchObjectException, UnknownDbException,
 };
 
 pub(crate) use args::*;
+pub(crate) use stats_args::*;
 
 /// Convert a declared HMS exception into the public server-error variant.
 pub(crate) trait IntoServerError {
@@ -35,6 +38,7 @@ map_exception!(AlreadyExistsException, AlreadyExistsException);
 map_exception!(InvalidObjectException, InvalidObjectException);
 map_exception!(NoSuchObjectException, NoSuchObjectException);
 map_exception!(InvalidOperationException, InvalidOperationException);
+map_exception!(InvalidInputException, InvalidInputException);
 map_exception!(UnknownDbException, UnknownDbException);
 
 pub(crate) fn server_error(exception: impl IntoServerError) -> Error {

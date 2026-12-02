@@ -35,8 +35,13 @@ pub(crate) trait ThriftResult: ThriftValue {
     ///
     /// `None` means the result struct was present but had no success value and
     /// no declared exception. The response reader turns that into
-    /// `MISSING_RESULT` for non-void methods.
+    /// `MISSING_RESULT` for non-void methods, unless the result retained only
+    /// unknown fields; that separate case is a protocol error because the
+    /// outcome is unknown rather than proven missing.
     fn into_outcome(self) -> Option<Result<Self::Success, Self::Declared>>;
+
+    /// Returns `true` when decoding retained fields the client does not know.
+    fn has_unknown_fields(&self) -> bool;
 }
 
 /// `TApplicationException`, the exception carried by an `EXCEPTION` message.
@@ -376,9 +381,11 @@ where
     match message_type {
         MessageType::Reply => {
             let result = Res::decode(parser).await?;
+            let has_unknown_fields = result.has_unknown_fields();
             match result.into_outcome() {
                 Some(Ok(value)) => Ok(Reply::Success(value)),
                 Some(Err(exception)) => Ok(Reply::Declared(exception)),
+                None if has_unknown_fields => Err(WireError::UnrecognizedResult { method }),
                 None => Err(WireError::MissingResult { method }),
             }
         }

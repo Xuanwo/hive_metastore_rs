@@ -303,6 +303,7 @@ async fn transport_next_frame_reads_one_frame_at_a_time() {
     let mut transport = Transport::connect(&config, "127.0.0.1", addr.port())
         .await
         .unwrap();
+    assert!(!transport.is_tls());
 
     {
         let mut first = transport.next_frame().await.unwrap().unwrap();

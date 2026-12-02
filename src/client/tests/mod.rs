@@ -9,6 +9,7 @@ mod fake;
 mod lifecycle;
 mod models;
 mod sasl_stub;
+mod send_stage;
 
 use std::time::Duration;
 

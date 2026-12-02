@@ -8,6 +8,7 @@ a failure instead of a silent skip.
 
 ```bash
 HMS_TEST_HIVE_VERSION=2.3.7 HMS_TEST_SCOPE=core tests/behavior/run.sh
+HMS_TEST_HIVE_VERSION=2.3.7 HMS_TEST_TRANSPORT=framed HMS_TEST_SCOPE=core tests/behavior/run.sh
 HMS_TEST_HIVE_VERSION=3.1.3 HMS_TEST_TRANSPORT=buffered tests/behavior/run.sh
 HMS_TEST_HIVE_VERSION=4.0.0 HMS_TEST_TRANSPORT=framed tests/behavior/run.sh
 HMS_TEST_HIVE_VERSION=4.0.0 HMS_TEST_SCOPE=default_catalog \

@@ -118,6 +118,10 @@ jobs:
             transport: buffered
             scope: core
             capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,partition_crud,catalog_unsupported,buffered
+          - hive: "2.3.7"
+            transport: framed
+            scope: core
+            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,partition_crud,catalog_unsupported,framed
           - hive: "3.1.3"
             transport: buffered
             scope: full

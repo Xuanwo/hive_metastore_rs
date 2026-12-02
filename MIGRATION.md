@@ -87,6 +87,11 @@ retry policy. `uri` and `uris` accept one or more comma-separated
 `thrift://host:port` endpoints; they are tried in the order supplied. A clone
 shares the same endpoints and pool.
 
+The 0.3 builder took a `SocketAddr`, so configuration often stored a bare
+`host:port`. Prefix the scheme while normalizing, keep the configured order,
+and do not sort the list. The client removes duplicate endpoints while keeping
+the first occurrence, then tries the remaining endpoints in order.
+
 `get_table` uses the `get_table_req` RPC on every supported Hive version, so a
 direct `get_table_req` call in 0.3 becomes `get_table` in 0.4. There is no need
 to construct a `GetTableRequest` for the common lookup.
@@ -101,6 +106,7 @@ that IDL-required fields are plain values and IDL-optional fields are `Option`.
 | 0.3 | 0.4 |
 | --- | --- |
 | `Database.name: Option<FastStr>` | `Database.name: String` |
+| `Database.location_uri: Option<FastStr>` | `Database.location_uri: String` |
 | `Database.parameters: Option<AHashMap<FastStr, FastStr>>` | `Database.parameters: Map<String, String>` |
 | `Table.table_name: Option<FastStr>` | `Table.table_name: String` |
 | `FieldSchema.r#type: Option<FastStr>` | `FieldSchema.field_type: String` |
@@ -143,6 +149,20 @@ Fields defined by the pinned IDL but not modelled by this client are retained
 as exact wire bytes. An edit therefore does not drop metadata written by a
 newer Hive release. Known optional fields distinguish absent from explicitly
 encoded default values.
+
+### Database location is required
+
+`Database.location_uri` is a required IDL field and is a `String` in 0.4. It
+was optional in the generated 0.3 model. The client does not synthesize a
+location: Hive 3.1.3 rejects an empty value on `create_database` with
+`Can not create a Path from an empty string`. Supply an explicit location when
+the old code left it unset.
+
+The migrated `iceberg-catalog-hms` downstream uses
+`<configured object-store URI>/<namespace>.db` when its own configuration has no
+namespace location, matching Iceberg Java's `databaseLocation`. That is a
+downstream application policy, not a Hive default; an explicitly configured
+location is preserved. The HMS client itself never chooses a location.
 
 ## RPC signatures and return values
 
@@ -278,6 +298,34 @@ The generated 0.3 API exposed every RPC in the IDL. RPCs outside the list above
 (for example functions, roles and privileges, indexes, delegation tokens, or
 `get_meta_conf`) are not part of the 0.4 typed API. Applications that need them
 should stay on `0.3` for now and open an issue describing the missing domain.
+
+## Verified downstream migration
+
+The 0.4 API was exercised by migrating `iceberg-catalog-hms` from the
+`apache/iceberg-rust` baseline `1d4c20a03` to a local checkout of
+`hive_metastore` commit `6d99011` (`0.4.0-alpha.0`). The baseline resolved
+`hive_metastore 0.2.0` with `volo`, `volo-thrift`, and `pilota`; the migrated
+tree has none of them.
+
+| Hive | HMS crate suite | Loader HMS suite |
+| --- | --- | --- |
+| 3.1.3 | 18 unit + 2 integration + 1 doctest | 20 (namespace, register, rename, table) |
+| 4.0.0 | 18 unit + 2 integration + 1 doctest | 20 (namespace, register, rename, table) |
+
+Both versions used buffered transport and a RustFS S3 object store. Every run
+passed. The baseline suite also passed on both versions (16 unit + 1
+integration + 1 doctest, plus the same 20 loader cases), so the migration did
+not have to work around a pre-existing downstream failure.
+
+The `update_namespace` regression test reads the `Database` returned by HMS,
+changes one parameter through the catalog, and compares the full returned object
+with the original plus that one change. This covers the fields HMS returned,
+including any unknown-field bytes it sent. The fixture does not inject extra
+populated unknown fields, so this is not evidence that new unknown fields were
+populated; unknown-field round-trip coverage remains in the HMS unit suite.
+
+Reproducible downstream patch and logs are retained with the #47 release
+evidence; no third-party remote was written.
 
 ## Migration checklist
 

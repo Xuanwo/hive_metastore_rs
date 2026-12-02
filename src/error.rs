@@ -159,6 +159,14 @@ pub enum ConfigError {
     /// table from the first partition and ignore the rest. Sending a mixed
     /// batch would silently operate on the wrong table.
     InvalidPartitionBatch { reason: String },
+    /// A column-statistics update is incomplete and was rejected before
+    /// connecting.
+    ///
+    /// The Hive 4 transactional update RPCs accept exactly one statistics
+    /// object, reject `needMerge`, and treat `writeId` plus
+    /// `validWriteIdList` as one atomic precondition. Sending only one side
+    /// would let HMS silently run without the intended snapshot check.
+    InvalidColumnStatisticsRequest { reason: String },
     /// `set_ugi` was combined with SASL authentication.
     UgiWithSasl,
 }
@@ -218,6 +226,9 @@ impl fmt::Display for ConfigError {
             }
             Self::InvalidPartitionBatch { reason } => {
                 write!(f, "invalid partition batch: {reason}")
+            }
+            Self::InvalidColumnStatisticsRequest { reason } => {
+                write!(f, "invalid column statistics request: {reason}")
             }
             Self::UgiWithSasl => write!(
                 f,

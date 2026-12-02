@@ -115,7 +115,7 @@ jobs:
             transport: buffered
             scope: default_catalog
             default_catalog: spark
-            capabilities: partition_crud,catalog_crud,buffered
+            capabilities: partition_crud,catalog_crud,java_cross_client,buffered
     steps:
       - uses: actions/checkout@v7
       - name: Update

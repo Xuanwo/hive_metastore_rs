@@ -56,7 +56,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::error::{ConfigError, Error, TimeoutError, TimeoutStage, UncertainOutcome};
+use crate::error::{ConfigError, Error, TimeoutError, TimeoutStage, UncertainOutcome, Unsupported};
 use crate::sasl::SaslConfig;
 use crate::transport::{AuthMode, TransportConfig};
 use crate::wire::{MessageType, Reply, ThriftResult, ThriftValue, WireConfig, encode_message};
@@ -446,41 +446,6 @@ impl Client {
         }
     }
 
-    /// Executes a routed RPC and returns the serving connection's catalog
-    /// capability as evidence for exception-field classification.
-    pub(crate) async fn execute_routed_with_catalog_evidence<Args, Res>(
-        &self,
-        route: crate::client::rpc::catalog::CatalogRoute<'_>,
-        feature: &'static str,
-        method: &str,
-        args: &Args,
-        semantics: RpcSemantics,
-    ) -> Result<(Reply<Res::Success, Res::Declared>, Option<bool>), Error>
-    where
-        Args: ThriftValue,
-        Res: ThriftResult,
-    {
-        match route {
-            crate::client::rpc::catalog::CatalogRoute::Default => {
-                self.execute_impl_with_evidence::<Args, Res>(method, args, semantics, None)
-                    .await
-            }
-            crate::client::rpc::catalog::CatalogRoute::Explicit(catalog) => {
-                crate::client::rpc::catalog::validate_catalog_name(catalog)?;
-                self.execute_impl_with_evidence::<Args, Res>(
-                    method,
-                    args,
-                    semantics,
-                    Some(CatalogRequirement {
-                        feature,
-                        probe: false,
-                    }),
-                )
-                .await
-            }
-        }
-    }
-
     /// Executes an RPC that requires Hive 3.1.3+ catalog support.
     pub(crate) async fn execute_requiring_catalog<Args, Res>(
         &self,
@@ -501,6 +466,7 @@ impl Client {
                 feature,
                 probe: false,
             }),
+            None,
         )
         .await
     }
@@ -525,6 +491,7 @@ impl Client {
                 feature,
                 probe: true,
             }),
+            None,
         )
         .await
     }
@@ -550,6 +517,78 @@ impl Client {
                 feature,
                 probe: false,
             }),
+            None,
+        )
+        .await
+    }
+
+    /// Executes a routed RPC and returns the serving connection's catalog
+    /// capability as evidence for exception-field classification.
+    pub(crate) async fn execute_routed_with_catalog_evidence<Args, Res>(
+        &self,
+        route: crate::client::rpc::catalog::CatalogRoute<'_>,
+        feature: &'static str,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+    ) -> Result<(Reply<Res::Success, Res::Declared>, Option<bool>), Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
+        let catalog_requirement = match route {
+            crate::client::rpc::catalog::CatalogRoute::Default => None,
+            crate::client::rpc::catalog::CatalogRoute::Explicit(catalog) => {
+                crate::client::rpc::catalog::validate_catalog_name(catalog)?;
+                Some(CatalogRequirement {
+                    feature,
+                    probe: false,
+                })
+            }
+        };
+        self.execute_impl_with_evidence::<Args, Res>(
+            method,
+            args,
+            semantics,
+            catalog_requirement,
+            None,
+        )
+        .await
+    }
+
+    /// Executes an RPC under an explicit catalog route and a Hive 4
+    /// engine/snapshot precondition.
+    ///
+    /// Both capabilities are checked on the connection that serves the
+    /// business request.
+    pub(crate) async fn execute_routed_hive4_stats<Args, Res>(
+        &self,
+        route: crate::client::rpc::catalog::CatalogRoute<'_>,
+        feature: &'static str,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+    ) -> Result<Reply<Res::Success, Res::Declared>, Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
+        let catalog_requirement = match route {
+            crate::client::rpc::catalog::CatalogRoute::Default => None,
+            crate::client::rpc::catalog::CatalogRoute::Explicit(catalog) => {
+                crate::client::rpc::catalog::validate_catalog_name(catalog)?;
+                Some(CatalogRequirement {
+                    feature,
+                    probe: false,
+                })
+            }
+        };
+        self.execute_impl::<Args, Res>(
+            method,
+            args,
+            semantics,
+            catalog_requirement,
+            Some(Hive4StatsRequirement { feature }),
         )
         .await
     }
@@ -569,7 +608,7 @@ impl Client {
         Args: ThriftValue,
         Res: ThriftResult,
     {
-        self.execute_impl::<Args, Res>(method, args, semantics, None)
+        self.execute_impl::<Args, Res>(method, args, semantics, None, None)
             .await
     }
 
@@ -579,14 +618,21 @@ impl Client {
         args: &Args,
         semantics: RpcSemantics,
         catalog_requirement: Option<CatalogRequirement>,
+        hive4_stats: Option<Hive4StatsRequirement>,
     ) -> Result<Reply<Res::Success, Res::Declared>, Error>
     where
         Args: ThriftValue,
         Res: ThriftResult,
     {
-        self.execute_impl_with_evidence::<Args, Res>(method, args, semantics, catalog_requirement)
-            .await
-            .map(|(reply, _)| reply)
+        self.execute_impl_with_evidence::<Args, Res>(
+            method,
+            args,
+            semantics,
+            catalog_requirement,
+            hive4_stats,
+        )
+        .await
+        .map(|(reply, _)| reply)
     }
 
     /// Executes one RPC and returns the catalog capability observed on the
@@ -602,6 +648,7 @@ impl Client {
         args: &Args,
         semantics: RpcSemantics,
         catalog_requirement: Option<CatalogRequirement>,
+        hive4_stats: Option<Hive4StatsRequirement>,
     ) -> Result<(Reply<Res::Success, Res::Declared>, Option<bool>), Error>
     where
         Args: ThriftValue,
@@ -622,6 +669,7 @@ impl Client {
                     method,
                     args,
                     catalog_requirement,
+                    hive4_stats,
                 )
                 .await
             {
@@ -660,6 +708,7 @@ impl Client {
         method: &str,
         args: &Args,
         catalog_requirement: Option<CatalogRequirement>,
+        hive4_stats: Option<Hive4StatsRequirement>,
     ) -> Result<(Reply<Res::Success, Res::Declared>, Option<bool>), AttemptFailure>
     where
         Args: ThriftValue,
@@ -721,6 +770,25 @@ impl Client {
                     }
                 };
             }
+        }
+
+        if let Some(requirement) = hive4_stats {
+            connection = match self
+                .probe_hive4_stats_support(connection, attempt_deadline, requirement)
+                .await
+            {
+                Ok(connection) => connection,
+                Err(failure) => {
+                    let Hive4StatsProbeFailure {
+                        failure,
+                        connection,
+                    } = *failure;
+                    if let Some(connection) = connection {
+                        self.inner.pool.put(connection);
+                    }
+                    return Err(failure);
+                }
+            };
         }
 
         // The capability probe consumes part of the attempt deadline. Do not
@@ -958,6 +1026,99 @@ impl Client {
         }
     }
 
+    async fn probe_hive4_stats_support(
+        &self,
+        mut connection: Connection,
+        attempt_deadline: Option<Instant>,
+        requirement: Hive4StatsRequirement,
+    ) -> Result<Connection, Box<Hive4StatsProbeFailure>> {
+        match connection.hive4_stats_support() {
+            Some(true) => return Ok(connection),
+            Some(false) => {
+                return Err(Box::new(Hive4StatsProbeFailure {
+                    failure: AttemptFailure::before_send(unsupported_hive4_stats_cached(
+                        requirement.feature,
+                    )),
+                    connection: Some(connection),
+                }));
+            }
+            None => {}
+        }
+
+        let args = crate::client::rpc::GetDatabaseProbeArgs {
+            req: crate::client::rpc::GetDatabaseProbeRequest {
+                name: "__hive_metastore_rs_hive4_stats_probe__".to_owned(),
+                unknown_fields: Default::default(),
+            },
+            unknown_fields: Default::default(),
+        };
+        let seqid = match within_deadline(
+            attempt_deadline,
+            connection.send_request(self.inner.wire_config, "get_database_req", &args),
+        )
+        .await
+        {
+            Err(()) => {
+                return Err(Box::new(Hive4StatsProbeFailure {
+                    failure: AttemptFailure::before_send(Error::Timeout(TimeoutError::new(
+                        TimeoutStage::Write,
+                        "sending the Hive 4 statistics capability probe",
+                    ))),
+                    connection: None,
+                }));
+            }
+            Ok(Err(error)) => {
+                return Err(Box::new(Hive4StatsProbeFailure {
+                    failure: AttemptFailure::before_send(error.error),
+                    connection: None,
+                }));
+            }
+            Ok(Ok(seqid)) => seqid,
+        };
+
+        match within_deadline(
+            attempt_deadline,
+            connection.receive::<crate::client::rpc::GetDatabaseProbeResult>(
+                self.inner.wire_config,
+                "get_database_req",
+                seqid,
+            ),
+        )
+        .await
+        {
+            Err(()) => Err(Box::new(Hive4StatsProbeFailure {
+                failure: AttemptFailure::before_send(Error::Timeout(TimeoutError::new(
+                    TimeoutStage::ReadReply,
+                    "waiting for the Hive 4 statistics capability probe",
+                ))),
+                connection: None,
+            })),
+            Ok(Err(receive)) => {
+                if receive.definitive {
+                    connection.set_hive4_stats_support(false);
+                    connection.complete_reply();
+                    Err(Box::new(Hive4StatsProbeFailure {
+                        failure: AttemptFailure::before_send(unsupported_hive4_stats(
+                            requirement.feature,
+                            &receive.error,
+                        )),
+                        connection: Some(connection),
+                    }))
+                } else {
+                    Err(Box::new(Hive4StatsProbeFailure {
+                        failure: AttemptFailure::before_send(receive.error),
+                        connection: None,
+                    }))
+                }
+            }
+            Ok(Ok(_reply)) => {
+                connection.set_hive4_stats_support(true);
+                connection.complete_reply();
+                Ok(connection)
+            }
+        }
+    }
+
     async fn acquire(
         &self,
         endpoint: &Endpoint,
@@ -1021,6 +1182,35 @@ impl AttemptFailure {
             definitive: false,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct Hive4StatsRequirement {
+    feature: &'static str,
+}
+
+struct Hive4StatsProbeFailure {
+    failure: AttemptFailure,
+    connection: Option<Connection>,
+}
+
+fn unsupported_hive4_stats(feature: &str, error: &Error) -> Error {
+    Error::Unsupported(Unsupported::new(
+        feature,
+        format!(
+            "the connected Hive Metastore does not implement the Hive 4 statistics features \
+             needed for this request; refusing to silently drop the engine or snapshot \
+             precondition (server: {error})"
+        ),
+    ))
+}
+
+fn unsupported_hive4_stats_cached(feature: &str) -> Error {
+    Error::Unsupported(Unsupported::new(
+        feature,
+        "the connected Hive Metastore previously rejected the Hive 4 statistics capability \
+         probe; refusing to silently drop the engine or snapshot precondition",
+    ))
 }
 
 fn validate_timeout(field: &'static str, value: Duration) -> Result<(), Error> {

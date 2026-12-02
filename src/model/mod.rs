@@ -49,12 +49,14 @@ mod common;
 mod database;
 mod exceptions;
 mod partition;
+mod stats;
 mod storage;
 mod table;
 
 #[cfg(test)]
 mod tests;
 
+pub use crate::wire::Binary;
 pub use alter::{AlterTableRequest, AlterTableRequestBuilder, EnvironmentContext};
 pub use catalog::{Catalog, CatalogBuilder, DEFAULT_CATALOG_NAME};
 pub use collections::{Map, Set};
@@ -64,12 +66,20 @@ pub use common::{
 };
 pub use database::{Database, DatabaseBuilder};
 pub use partition::{Partition, PartitionBuilder};
+pub use stats::{
+    BinaryColumnStatsData, BooleanColumnStatsData, ColumnStatistics, ColumnStatisticsBuilder,
+    ColumnStatisticsData, ColumnStatisticsDesc, ColumnStatisticsObj, Date, DateColumnStatsData,
+    Decimal, DecimalColumnStatsData, DoubleColumnStatsData, LongColumnStatsData,
+    PartitionsStatsRequest, PartitionsStatsResult, SetPartitionsStatsRequest,
+    SetPartitionsStatsResponse, StringColumnStatsData, TableStatsRequest, TableStatsResult,
+    Timestamp, TimestampColumnStatsData,
+};
 pub use storage::{StorageDescriptor, StorageDescriptorBuilder};
 pub use table::{Table, TableBuilder};
 
 pub(crate) use alter::AlterTableResponse;
 
 pub(crate) use exceptions::{
-    AlreadyExistsException, InvalidObjectException, InvalidOperationException, MetaException,
-    NoSuchObjectException, UnknownDbException,
+    AlreadyExistsException, InvalidInputException, InvalidObjectException,
+    InvalidOperationException, MetaException, NoSuchObjectException, UnknownDbException,
 };

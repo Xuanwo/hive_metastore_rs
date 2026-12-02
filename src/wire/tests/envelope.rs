@@ -1,10 +1,10 @@
 use crate::wire::{
-    ApplicationExceptionKind, MessageType, Reply, WireError, read_request, read_response,
+    ApplicationExceptionKind, MessageType, Reply, WireError, WireType, read_request, read_response,
     write_application_exception, write_request, write_response,
 };
 
 use super::models::*;
-use super::support::config;
+use super::support::{config, encode};
 
 macro_rules! fixture {
     ($name:literal) => {
@@ -91,6 +91,28 @@ async fn non_void_reply_without_result_is_missing_result() {
         .await
         .unwrap_err();
     assert!(matches!(error, WireError::MissingResult { method } if method == "get_outer"));
+}
+
+#[tokio::test]
+async fn reply_with_only_unknown_fields_is_not_a_missing_result() {
+    let mut result = GetOuterResult::empty();
+    result
+        .unknown_fields
+        .insert(99, WireType::String, encode(&"future".to_owned()))
+        .expect("retain unknown result field");
+
+    let mut output = Vec::new();
+    write_response(&mut output, config(), "get_outer", 7, &result)
+        .await
+        .unwrap();
+    let mut input = output.as_slice();
+    let error = read_response::<_, GetOuterResult>(&mut input, config(), "get_outer", 7)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        WireError::UnrecognizedResult { method } if method == "get_outer"
+    ));
 }
 
 #[tokio::test]

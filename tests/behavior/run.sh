@@ -156,7 +156,7 @@ if command -v javac >/dev/null 2>&1; then
   docker exec "$CONTAINER" rm -rf /tmp/hms-behavior-classes
   docker cp "$WORK/classes/." "$CONTAINER:/tmp/hms-behavior-classes/" >/dev/null
   CLASSES="/tmp/hms-behavior-classes"
-  if [ "$SCOPE" = "full" ]; then
+  if [ "$SCOPE" != "core" ]; then
     JAVA_CAPABILITY=",java_cross_client"
   fi
 
@@ -203,7 +203,7 @@ if [ "$MAJOR" -ge 4 ] && [ -z "${HMS_TEST_CAPABILITIES:-}" ]; then
 fi
 
 export HMS_TEST_URI="thrift://127.0.0.1:${PORT}"
-if [ -n "$CLASSES" ] && [ "$SCOPE" = "full" ]; then
+if [ -n "$CLASSES" ] && [ "$SCOPE" != "core" ]; then
   export HMS_TEST_JAVA_URI="thrift://127.0.0.1:9083"
   export HMS_TEST_JAVA_CONTAINER="$CONTAINER"
   export HMS_TEST_JAVA_CLASSES="$CLASSES"
@@ -223,8 +223,17 @@ if [ "$SCOPE" = "core" ]; then
   if [ -f tests/behavior_partition.rs ]; then
     TEST_ARGS+=(--test behavior_partition)
   fi
+  # #45 statistics includes the Hive 2.3 explicit-catalog rejection case.
+  if [ -f tests/behavior_statistics.rs ]; then
+    TEST_ARGS+=(--test behavior_statistics)
+  fi
 elif [ "$SCOPE" = "default_catalog" ]; then
   TEST_ARGS=(--test behavior_default_catalog)
+  # #45 statistics exercises omitted and explicit catalog routing under the
+  # non-hive default.
+  if [ -f tests/behavior_statistics.rs ]; then
+    TEST_ARGS+=(--test behavior_statistics)
+  fi
 else
   TEST_ARGS=(--workspace --tests)
 fi

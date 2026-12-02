@@ -108,7 +108,8 @@ pub(crate) use types::{MessageType, WireType};
 #[allow(unused_imports)]
 pub(crate) use unknown::{UnknownField, UnknownFields};
 #[allow(unused_imports)]
-pub(crate) use value::{Binary, ThriftValue};
+pub use value::Binary;
+pub(crate) use value::ThriftValue;
 #[allow(unused_imports)]
 pub(crate) use writer::{TBinaryEncoder, TBinaryWriter, encode_message};
 

@@ -254,6 +254,26 @@ impl Transport {
         }
     }
 
+    /// Returns whether the underlying connection is protected by TLS.
+    ///
+    /// This is `true` only after a TLS handshake completed with the configured
+    /// roots and server name. A plain TCP connection returns `false` even when
+    /// the `tls` feature is enabled.
+    pub fn is_tls(&self) -> bool {
+        #[cfg(feature = "tls")]
+        {
+            let stream = match &self.inner {
+                TransportInner::Buffered(inner) => inner.get_ref(),
+                TransportInner::Framed(inner) => inner.get_ref(),
+            };
+            matches!(stream, Stream::Tls(_))
+        }
+        #[cfg(not(feature = "tls"))]
+        {
+            false
+        }
+    }
+
     /// Returns whether the current frame has been fully consumed.
     ///
     /// This is always `true` for the buffered transport, which has no frame

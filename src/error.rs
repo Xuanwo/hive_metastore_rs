@@ -111,6 +111,13 @@ pub enum ConfigError {
     MissingTlsRoots,
     /// A client identity was configured without a certificate chain.
     MissingClientCertificate,
+    /// SASL was requested on a transport configuration that does not select
+    /// the SASL authentication mode.
+    SaslAuthModeRequired,
+    /// The SASL mechanism requires a confidential transport, but the
+    /// connection is not protected by trusted TLS and the mechanism did not
+    /// explicitly opt in to plaintext credentials.
+    SaslRequiresTls,
 }
 
 impl fmt::Display for ConfigError {
@@ -128,6 +135,16 @@ impl fmt::Display for ConfigError {
             Self::MissingClientCertificate => write!(
                 f,
                 "a client identity requires at least one certificate in the chain"
+            ),
+            Self::SaslAuthModeRequired => write!(
+                f,
+                "SASL was requested, but the transport configuration does not select the SASL \
+                 authentication mode"
+            ),
+            Self::SaslRequiresTls => write!(
+                f,
+                "the SASL mechanism requires a confidential transport; configure trusted TLS or \
+                 explicitly allow plaintext credentials"
             ),
         }
     }

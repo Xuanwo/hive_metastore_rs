@@ -11,6 +11,7 @@
 //! critical fixes only.
 
 pub mod error;
+pub mod sasl;
 pub mod transport;
 
 pub use error::Error;

@@ -1,4 +1,44 @@
 //! Optional TLS/mTLS support, enabled by the `tls` feature.
+//!
+//! # Crypto provider selection
+//!
+//! The `tls` feature enables `rustls` and `tokio-rustls` with
+//! `default-features = false` and does not enable any crypto provider. That
+//! keeps the default build and the TLS-enabled dependency graph free of C,
+//! assembly and a C toolchain, but it also means TLS cannot start until the
+//! application supplies a provider.
+//!
+//! The configuration below was verified on Rust 1.85 with a nonexistent C
+//! compiler, including a TLS 1.2 mTLS handshake:
+//!
+//! ```toml
+//! [dependencies]
+//! hive_metastore = { version = "0.4.0-alpha.0", features = ["tls"] }
+//! rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+//! rustls-rustcrypto = "=0.0.2-alpha"
+//! ```
+//!
+//! ```ignore
+//! use std::sync::Arc;
+//!
+//! use hive_metastore::transport::TlsConfig;
+//!
+//! let tls = TlsConfig::new()
+//!     .with_root_certificate(ca_der)
+//!     .with_crypto_provider(Arc::new(rustls_rustcrypto::provider()));
+//! ```
+//!
+//! `rustls-rustcrypto` 0.0.2-alpha is the pure-Rust provider that was verified
+//! to build and complete TLS 1.2 mTLS on Rust 1.85 without a C toolchain. Its
+//! upstream README describes it as incomplete and advises against production
+//! use, so this crate neither enables it nor presents it as a production
+//! default. For production, choose a provider you have reviewed and pass it
+//! through [`TlsConfig::with_crypto_provider`], or install a process-wide
+//! default with [`rustls::crypto::CryptoProvider::install_default`]. For
+//! example, the application can enable `ring` with
+//! `rustls = { default-features = false, features = ["ring", "std", "tls12"] }`
+//! and pass `rustls::crypto::ring::default_provider()`; `ring` brings vendored
+//! C and assembly code and requires a C compiler at build time.
 
 use std::fmt;
 use std::io;
@@ -14,26 +54,38 @@ use crate::error::{ConfigError, Error, TlsError, TlsErrorKind};
 
 /// TLS settings for a transport.
 ///
-/// The `tls` feature deliberately does not enable a rustls crypto provider,
-/// so the dependency graph of a TLS-enabled build stays free of C and
-/// assembly code. Supply a provider either explicitly:
+/// A configuration requires at least one trusted root certificate in DER form
+/// and either a crypto provider or a process-wide rustls default. The server
+/// name used for SNI and certificate verification defaults to the host passed
+/// to [`super::Transport::connect`] and can be overridden for connections made
+/// by IP address. [`ClientIdentity`] enables mTLS.
+///
+/// This example compiles with the `tls` feature and leaves the provider choice
+/// to the caller:
 ///
 /// ```
-/// # #[cfg(feature = "tls")] {
 /// use std::sync::Arc;
 ///
-/// use hive_metastore::transport::TlsConfig;
-/// use rustls::pki_types::CertificateDer;
+/// use hive_metastore::transport::{ClientIdentity, TlsConfig};
+/// use rustls::crypto::CryptoProvider;
+/// use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 ///
-/// let tls = TlsConfig::new()
-///     .with_root_certificate(CertificateDer::from(vec![0_u8; 1]))
-///     .with_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()));
-/// # let _ = tls;
-/// # }
+/// fn configure(
+///     provider: Arc<CryptoProvider>,
+///     ca: CertificateDer<'static>,
+///     client_chain: Vec<CertificateDer<'static>>,
+///     client_key: PrivateKeyDer<'static>,
+/// ) -> TlsConfig {
+///     TlsConfig::new()
+///         .with_root_certificate(ca)
+///         .with_server_name(ServerName::try_from("metastore.internal".to_owned()).unwrap())
+///         .with_client_identity(ClientIdentity::new(client_chain, client_key))
+///         .with_crypto_provider(provider)
+/// }
 /// ```
 ///
-/// or install a process-wide default with
-/// [`rustls::crypto::CryptoProvider::install_default`] before connecting.
+/// See the `transport` module documentation for a verified zero-C dependency
+/// configuration and the upstream provider limitation.
 #[derive(Debug, Clone)]
 pub struct TlsConfig {
     roots: Vec<CertificateDer<'static>>,
@@ -97,7 +149,9 @@ impl TlsConfig {
     /// Sets the rustls crypto provider used for this configuration.
     ///
     /// When unset, the process default installed with
-    /// [`rustls::crypto::CryptoProvider::install_default`] is used.
+    /// [`rustls::crypto::CryptoProvider::install_default`] is used. If neither
+    /// is available, connecting fails with `TlsErrorKind::NoCryptoProvider`
+    /// before a socket is opened.
     pub fn with_crypto_provider(mut self, provider: Arc<CryptoProvider>) -> Self {
         self.crypto_provider = Some(provider);
         self

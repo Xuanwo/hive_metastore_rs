@@ -53,6 +53,10 @@ impl<S: AsyncRead + Unpin> AsyncRead for Buffered<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        // A zero-capacity read completes without touching the inner stream.
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
         Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
     }
 }

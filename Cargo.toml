@@ -18,10 +18,10 @@ resolver = "3"
 [features]
 default = []
 
-# TLS/mTLS support built on rustls. No crypto provider is enabled by this
-# feature, so the dependency graph stays free of C and assembly code; the
-# application selects a provider (for example `ring` or `aws-lc-rs`) through
-# `TlsConfig::with_crypto_provider` or `rustls::crypto::CryptoProvider::install_default`.
+# TLS/mTLS support built on rustls. This feature enables no crypto provider,
+# so the default and TLS-enabled dependency graphs stay free of C and assembly
+# code; the application must select a provider and pass it to
+# `TlsConfig::with_crypto_provider` or install a rustls process default.
 tls = ["dep:rustls", "dep:tokio-rustls"]
 
 [dependencies]

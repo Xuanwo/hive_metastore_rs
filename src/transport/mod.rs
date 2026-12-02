@@ -12,14 +12,18 @@
 //! does and what an unframed Thrift stream needs.
 //!
 //! [`Framed`] matches Hive's `TFramedTransport`: the writer buffers one
-//! message and emits it on flush with a four-byte big-endian length prefix,
-//! and the reader only exposes the payload of the current frame.
+//! message and emits it on flush with a signed four-byte big-endian length
+//! prefix, and the reader only exposes the payload of the current frame.
 //!
-//! TLS is optional and lives behind the `tls` feature. Unlike the default
-//! build, the `tls` feature does not enable a cryptographic provider, so its
-//! dependency graph contains no C or assembly code; the application selects a
-//! provider through `TlsConfig::with_crypto_provider` or installs a process
-//! default with `rustls::crypto::CryptoProvider::install_default`.
+//! TLS is optional and lives behind the `tls` feature. That feature enables
+//! rustls without a crypto provider and without C or assembly dependencies;
+//! `transport::TlsConfig` documents the provider selection and a verified
+//! downstream configuration.
+//!
+//! RPC replies on a framed transport must be read through
+//! [`Transport::next_frame`], which bounds the read to one frame. Direct
+//! [`AsyncBufRead`] access concatenates frames and is not a valid reply
+//! boundary.
 
 mod buffered;
 mod framed;
@@ -27,7 +31,7 @@ mod framed;
 mod tls;
 
 pub use buffered::Buffered;
-pub use framed::Framed;
+pub use framed::{FrameReader, Framed};
 #[cfg(feature = "tls")]
 pub use tls::{ClientIdentity, TlsConfig};
 
@@ -83,7 +87,7 @@ impl Default for TransportConfig {
         Self {
             framing: Framing::Buffered,
             auth: AuthMode::NoAuth,
-            max_frame_size: u32::MAX as usize,
+            max_frame_size: i32::MAX as usize,
             #[cfg(feature = "tls")]
             tls: None,
         }
@@ -108,7 +112,10 @@ impl TransportConfig {
         self.auth
     }
 
-    /// Returns the maximum accepted frame size for the framed transport.
+    /// Returns the effective maximum accepted frame size.
+    ///
+    /// The wire format's signed four-byte length prefix caps this at
+    /// `i32::MAX`; smaller configured limits are kept as configured.
     pub fn max_frame_size(&self) -> usize {
         self.max_frame_size
     }
@@ -155,9 +162,11 @@ impl TransportBuilder {
 
     /// Sets the maximum accepted frame size for the framed transport.
     ///
-    /// The default is the largest frame the four-byte prefix can describe.
+    /// The default is the largest frame the signed four-byte prefix can
+    /// describe. Values above `i32::MAX` are clamped to the wire limit,
+    /// while smaller values stay effective.
     pub fn max_frame_size(mut self, max_frame_size: usize) -> Self {
-        self.config.max_frame_size = max_frame_size;
+        self.config.max_frame_size = max_frame_size.min(i32::MAX as usize);
         self
     }
 
@@ -182,7 +191,10 @@ impl TransportBuilder {
 /// A connected, configured byte transport.
 ///
 /// The transport implements [`AsyncRead`], [`AsyncBufRead`] and
-/// [`AsyncWrite`], and is what the protocol and SASL layers operate on.
+/// [`AsyncWrite`]. RPC writers operate on it directly. RPC replies use
+/// [`Transport::next_frame`] for the framed transport so that one reply cannot
+/// read into the next frame; the buffered transport has no frame boundaries
+/// and is read directly.
 #[derive(Debug)]
 pub struct Transport {
     inner: TransportInner,
@@ -243,14 +255,79 @@ impl Transport {
     /// Returns whether the current frame has been fully consumed.
     ///
     /// This is always `true` for the buffered transport, which has no frame
-    /// boundaries. For the framed transport it lets the connection layer
-    /// verify that a complete reply ended exactly on a frame boundary before
-    /// returning the connection to a pool.
+    /// boundaries. It is a diagnostic helper for the framed transport;
+    /// [`Transport::next_frame`] is the mechanism that bounds a reply to one
+    /// frame, because checking exhaustion after the fact cannot prevent a
+    /// decoder from reading into the next frame.
     pub fn is_frame_exhausted(&self) -> bool {
         match &self.inner {
             TransportInner::Buffered(_) => true,
             TransportInner::Framed(framed) => framed.is_frame_exhausted(),
         }
+    }
+
+    /// Starts the next frame and returns a reader bounded to it.
+    ///
+    /// Returns `Ok(None)` on a clean EOF between frames. The buffered
+    /// transport has no frame boundaries; use it directly instead.
+    ///
+    /// This is the reply boundary for framed RPCs: decoding a reply through
+    /// the returned reader cannot consume bytes from the next frame. If the
+    /// previous frame was not fully consumed, this returns
+    /// [`io::ErrorKind::InvalidData`] and the connection must be discarded.
+    pub async fn next_frame(&mut self) -> io::Result<Option<TransportFrameReader<'_>>> {
+        match &mut self.inner {
+            TransportInner::Framed(framed) => Ok(framed
+                .next_frame()
+                .await?
+                .map(|inner| TransportFrameReader { inner })),
+            TransportInner::Buffered(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the buffered transport has no frame boundaries",
+            )),
+        }
+    }
+}
+
+/// A reader bounded to one frame of a [`Transport`].
+///
+/// Created by [`Transport::next_frame`]. It implements [`AsyncRead`] and
+/// [`AsyncBufRead`] over the payload of exactly one frame and yields EOF when
+/// that payload is exhausted.
+#[derive(Debug)]
+pub struct TransportFrameReader<'a> {
+    inner: FrameReader<'a, Stream>,
+}
+
+impl TransportFrameReader<'_> {
+    /// Returns the number of payload bytes not yet consumed.
+    pub fn remaining(&self) -> usize {
+        self.inner.remaining()
+    }
+
+    /// Returns whether the frame payload has been fully consumed.
+    pub fn is_exhausted(&self) -> bool {
+        self.inner.is_exhausted()
+    }
+}
+
+impl AsyncRead for TransportFrameReader<'_> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncBufRead for TransportFrameReader<'_> {
+    fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
+        Pin::new(&mut self.get_mut().inner).poll_fill_buf(cx)
+    }
+
+    fn consume(self: Pin<&mut Self>, amt: usize) {
+        Pin::new(&mut self.get_mut().inner).consume(amt)
     }
 }
 

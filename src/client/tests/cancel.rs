@@ -6,7 +6,7 @@ use crate::client::RpcSemantics;
 use crate::transport::Framing;
 
 use super::fake::FakeHms;
-use super::models::{EchoResult, TestArgs, args};
+use super::models::{EchoResult, TestArgs, VoidResult, args};
 use super::{builder, echo};
 
 #[tokio::test]
@@ -83,7 +83,7 @@ async fn mutating_cancel_is_not_reported_as_success() {
         let client = client.clone();
         async move {
             client
-                .execute::<TestArgs, EchoResult>("hang", &args("lock"), RpcSemantics::Mutating)
+                .execute::<TestArgs, VoidResult>("hang", &args("lock"), RpcSemantics::Mutating)
                 .await
         }
     });

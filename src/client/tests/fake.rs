@@ -356,12 +356,7 @@ async fn dispatch(method: &str, args: &TestArgs, state: &ServerState) -> Action 
             state.write_calls.fetch_add(1, Ordering::SeqCst);
             sleep_millis(state.write_delay.load(Ordering::SeqCst)).await;
             Action::Void
-        }
-        "write_drop" => {
-            state.write_calls.fetch_add(1, Ordering::SeqCst);
-            Action::Drop
-        }
-        // A lock that is executed and whose reply is lost after the write.
+        } // A lock that is executed and whose reply is lost after the write.
         "lock" => {
             state.write_calls.fetch_add(1, Ordering::SeqCst);
             Action::Drop

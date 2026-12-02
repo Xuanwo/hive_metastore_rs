@@ -1,8 +1,10 @@
-//! Typed HMS RPCs for the Database and Table domains.
+//! Typed HMS RPCs for the Database, Table, Catalog, and Partition domains.
 
 mod args;
 pub(crate) mod catalog;
 mod database;
+mod partition;
+mod partition_args;
 mod stats;
 mod stats_args;
 mod table;
@@ -14,6 +16,7 @@ use crate::model::{
 };
 
 pub(crate) use args::*;
+pub(crate) use partition_args::*;
 pub(crate) use stats_args::*;
 
 /// Convert a declared HMS exception into the public server-error variant.

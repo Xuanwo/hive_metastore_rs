@@ -2,7 +2,9 @@
 
 use hive_metastore::Error;
 use hive_metastore::error::ServerError;
-use hive_metastore::model::{Catalog, Database, FieldSchema, SerDeInfo, StorageDescriptor, Table};
+use hive_metastore::model::{
+    Catalog, Database, FieldSchema, Partition, SerDeInfo, StorageDescriptor, Table,
+};
 
 use crate::harness::{Config, unique_name};
 
@@ -37,6 +39,27 @@ fn table(db_name: &str, table_name: &str, marker: &str) -> Table {
         .parameter("catalog.marker", marker)
         .table_type("EXTERNAL_TABLE")
         .build()
+}
+
+fn partitioned_table(db_name: &str, table_name: &str, marker: &str) -> Table {
+    let mut table = table(db_name, table_name, marker);
+    table.partition_keys = vec![FieldSchema::new("region", "string")];
+    table
+}
+
+fn partition(table: &Table, region: &str) -> Partition {
+    let mut sd = table.sd.clone();
+    sd.location = format!("{}/region={region}", sd.location);
+    Partition::builder(
+        table.db_name.clone(),
+        table.table_name.clone(),
+        vec![region.to_owned()],
+    )
+    .create_time(1_700_000_000)
+    .last_access_time(0)
+    .sd(sd)
+    .parameter("catalog.marker", region)
+    .build()
 }
 
 fn database(name: &str, location: &str) -> Database {
@@ -330,6 +353,204 @@ async fn default_catalog_workflow() {
             .expect("match hive catalog pattern"),
         vec![hive_db.clone()]
     );
+
+    let default_part = unique_name("default_part");
+    let hive_part = unique_name("hive_part");
+    let default_part_table = partitioned_table(&default_db, &default_part, "default");
+    let hive_part_table = partitioned_table(&hive_db, &hive_part, "hive");
+    client
+        .create_table(&default_part_table)
+        .await
+        .expect("create partitioned table through omitted catalog");
+    client
+        .create_table_in("hive", &hive_part_table)
+        .await
+        .expect("create partitioned table in hive catalog");
+
+    let default_regions = ["us", "eu", "apac"];
+    let hive_regions = ["us", "eu", "apac"];
+    let default_partitions = default_regions
+        .iter()
+        .map(|region| partition(&default_part_table, region))
+        .collect::<Vec<_>>();
+    let hive_partitions = hive_regions
+        .iter()
+        .map(|region| partition(&hive_part_table, region))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        client
+            .add_partitions(&default_partitions)
+            .await
+            .expect("add partitions through omitted catalog"),
+        3
+    );
+    assert_eq!(
+        client
+            .add_partitions_in("hive", &hive_partitions)
+            .await
+            .expect("add partitions in hive catalog"),
+        3
+    );
+
+    let default_us = vec!["us".to_owned()];
+    let hive_us = vec!["us".to_owned()];
+    assert_eq!(
+        client
+            .get_partition(&default_db, &default_part, &default_us)
+            .await
+            .expect("omitted partition lookup uses configured default")
+            .parameters
+            .get(&"catalog.marker".to_owned()),
+        Some(&"us".to_owned())
+    );
+    assert_eq!(
+        client
+            .get_partition_in("hive", &hive_db, &hive_part, &hive_us)
+            .await
+            .expect("explicit hive partition lookup")
+            .parameters
+            .get(&"catalog.marker".to_owned()),
+        Some(&"us".to_owned())
+    );
+    assert_no_such_object(
+        &client
+            .get_partition(&hive_db, &hive_part, &hive_us)
+            .await
+            .expect_err("omitted partition lookup must not fall through to hive"),
+    );
+    assert_no_such_object(
+        &client
+            .get_partition_in("hive", &default_db, &default_part, &default_us)
+            .await
+            .expect_err("configured-default partition must not leak into hive"),
+    );
+
+    let default_names = client
+        .get_partition_names(&default_db, &default_part, -1)
+        .await
+        .expect("list partition names through omitted catalog");
+    assert_eq!(default_names.len(), 3);
+    assert!(default_names.contains(&"region=us".to_owned()));
+    let hive_names = client
+        .get_partition_names_in("hive", &hive_db, &hive_part, -1)
+        .await
+        .expect("list partition names in hive catalog");
+    assert_eq!(hive_names.len(), 3);
+    assert!(hive_names.contains(&"region=us".to_owned()));
+
+    let default_filtered = client
+        .get_partitions_by_filter(&default_db, &default_part, "region = 'us'", -1)
+        .await
+        .expect("filter default-catalog partitions");
+    assert_eq!(default_filtered.len(), 1);
+    assert_eq!(default_filtered[0].values, vec!["us".to_owned()]);
+    let hive_filtered = client
+        .get_partitions_by_filter_in("hive", &hive_db, &hive_part, "region = 'us'", -1)
+        .await
+        .expect("filter hive partitions");
+    assert_eq!(hive_filtered.len(), 1);
+    assert_eq!(hive_filtered[0].values, vec!["us".to_owned()]);
+
+    let requested = vec!["region=us".to_owned(), "region=eu".to_owned()];
+    assert_eq!(
+        client
+            .get_partitions_by_names(&default_db, &default_part, &requested)
+            .await
+            .expect("read default-catalog partition subset")
+            .len(),
+        2
+    );
+    assert_eq!(
+        client
+            .get_partitions_by_names_in("hive", &hive_db, &hive_part, &requested)
+            .await
+            .expect("read hive partition subset")
+            .len(),
+        2
+    );
+
+    let mut default_partition = client
+        .get_partition(&default_db, &default_part, &default_us)
+        .await
+        .expect("read default-catalog partition");
+    default_partition
+        .parameters
+        .insert("rmw".to_owned(), "default".to_owned());
+    client
+        .alter_partition(&default_db, &default_part, &default_partition)
+        .await
+        .expect("alter partition through omitted catalog");
+    assert_eq!(
+        client
+            .get_partition(&default_db, &default_part, &default_us)
+            .await
+            .expect("read altered default-catalog partition")
+            .parameters
+            .get(&"rmw".to_owned()),
+        Some(&"default".to_owned())
+    );
+    assert_eq!(
+        client
+            .get_partition_in("hive", &hive_db, &hive_part, &hive_us)
+            .await
+            .expect("read hive partition")
+            .parameters
+            .get(&"rmw".to_owned()),
+        None
+    );
+
+    let mut hive_partition = client
+        .get_partition_in("hive", &hive_db, &hive_part, &hive_us)
+        .await
+        .expect("read hive partition");
+    hive_partition
+        .parameters
+        .insert("rmw".to_owned(), "hive".to_owned());
+    // The object carries cat_name = "hive", so the convenience method must
+    // route back to hive rather than the configured default.
+    client
+        .alter_partition(&hive_db, &hive_part, &hive_partition)
+        .await
+        .expect("alter partition through its embedded hive catalog");
+    assert_eq!(
+        client
+            .get_partition_in("hive", &hive_db, &hive_part, &hive_us)
+            .await
+            .expect("read altered hive partition")
+            .parameters
+            .get(&"rmw".to_owned()),
+        Some(&"hive".to_owned())
+    );
+    assert_eq!(
+        client
+            .get_partition(&default_db, &default_part, &default_us)
+            .await
+            .expect("read default-catalog partition after hive alter")
+            .parameters
+            .get(&"rmw".to_owned()),
+        Some(&"default".to_owned())
+    );
+
+    for region in default_regions {
+        client
+            .drop_partition(&default_db, &default_part, &[region.to_owned()], false)
+            .await
+            .expect("drop default-catalog partition");
+    }
+    for region in hive_regions {
+        client
+            .drop_partition_in("hive", &hive_db, &hive_part, &[region.to_owned()], false)
+            .await
+            .expect("drop hive partition");
+    }
+    client
+        .drop_table(&default_db, &default_part, false)
+        .await
+        .expect("drop default-catalog partitioned table");
+    client
+        .drop_table_in("hive", &hive_db, &hive_part, false)
+        .await
+        .expect("drop hive partitioned table");
 
     client
         .drop_table(&default_db, &default_table, false)

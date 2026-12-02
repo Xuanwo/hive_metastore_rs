@@ -153,6 +153,12 @@ pub enum ConfigError {
     /// database name, which Hive's `@catalog#database` wire form would parse as
     /// a different request than the caller intended.
     InvalidCatalogRoute { reason: String },
+    /// A partition batch mixes tables, databases, or catalogs.
+    ///
+    /// Hive's `add_partitions` and `alter_partitions` determine the target
+    /// table from the first partition and ignore the rest. Sending a mixed
+    /// batch would silently operate on the wrong table.
+    InvalidPartitionBatch { reason: String },
     /// A column-statistics update is incomplete and was rejected before
     /// connecting.
     ///
@@ -217,6 +223,9 @@ impl fmt::Display for ConfigError {
             }
             Self::InvalidCatalogRoute { reason } => {
                 write!(f, "invalid catalog route: {reason}")
+            }
+            Self::InvalidPartitionBatch { reason } => {
+                write!(f, "invalid partition batch: {reason}")
             }
             Self::InvalidColumnStatisticsRequest { reason } => {
                 write!(f, "invalid column statistics request: {reason}")

@@ -522,6 +522,43 @@ impl Client {
         .await
     }
 
+    /// Executes a routed RPC and classifies its ambiguous declared exception
+    /// from the serving connection's catalog capability.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn execute_routed_with_classification<Args, Res>(
+        &self,
+        route: crate::client::rpc::catalog::CatalogRoute<'_>,
+        feature: &'static str,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+        classify_declared: fn(&Res::Declared) -> bool,
+    ) -> Result<(Reply<Res::Success, Res::Declared>, Option<bool>), Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
+        let catalog_requirement = match route {
+            crate::client::rpc::catalog::CatalogRoute::Default => None,
+            crate::client::rpc::catalog::CatalogRoute::Explicit(catalog) => {
+                crate::client::rpc::catalog::validate_catalog_name(catalog)?;
+                Some(CatalogRequirement {
+                    feature,
+                    probe: false,
+                })
+            }
+        };
+        self.execute_impl_with_evidence::<Args, Res>(
+            method,
+            args,
+            semantics,
+            catalog_requirement,
+            None,
+            Some(classify_declared),
+        )
+        .await
+    }
+
     /// Executes an RPC under an explicit catalog route and a Hive 4
     /// engine/snapshot precondition.
     ///
@@ -590,6 +627,38 @@ impl Client {
         Args: ThriftValue,
         Res: ThriftResult,
     {
+        self.execute_impl_with_evidence::<Args, Res>(
+            method,
+            args,
+            semantics,
+            catalog_requirement,
+            hive4_stats,
+            None,
+        )
+        .await
+        .map(|(reply, _)| reply)
+    }
+
+    /// Executes one RPC and returns the catalog capability observed on the
+    /// connection that served the successful reply.
+    ///
+    /// The evidence is used to classify declared exceptions whose field id
+    /// changed between Hive versions. It is captured before the connection is
+    /// returned to the pool, on the exact connection that answered, and without
+    /// sending the business request again.
+    async fn execute_impl_with_evidence<Args, Res>(
+        &self,
+        method: &str,
+        args: &Args,
+        semantics: RpcSemantics,
+        catalog_requirement: Option<CatalogRequirement>,
+        hive4_stats: Option<Hive4StatsRequirement>,
+        classify_declared: Option<fn(&Res::Declared) -> bool>,
+    ) -> Result<(Reply<Res::Success, Res::Declared>, Option<bool>), Error>
+    where
+        Args: ThriftValue,
+        Res: ThriftResult,
+    {
         let overall_deadline = deadline_from(self.inner.now(), self.inner.request_timeout);
         let mut last_error = None;
 
@@ -606,10 +675,11 @@ impl Client {
                     args,
                     catalog_requirement,
                     hive4_stats,
+                    classify_declared,
                 )
                 .await
             {
-                Ok(reply) => return Ok(reply),
+                Ok((reply, evidence)) => return Ok((reply, evidence)),
                 Err(failure) => {
                     // A complete, identity-matched UNKNOWN_METHOD reply is a
                     // definitive protocol result, not an uncertain transport
@@ -637,6 +707,7 @@ impl Client {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn attempt<Args, Res>(
         &self,
         endpoint: &Endpoint,
@@ -645,7 +716,8 @@ impl Client {
         args: &Args,
         catalog_requirement: Option<CatalogRequirement>,
         hive4_stats: Option<Hive4StatsRequirement>,
-    ) -> Result<Reply<Res::Success, Res::Declared>, AttemptFailure>
+        classify_declared: Option<fn(&Res::Declared) -> bool>,
+    ) -> Result<(Reply<Res::Success, Res::Declared>, Option<bool>), AttemptFailure>
     where
         Args: ThriftValue,
         Res: ThriftResult,
@@ -837,10 +909,88 @@ impl Client {
                         connection.set_catalog_support(true);
                     }
                 }
+                let mut evidence = connection.catalog_support();
+                let needs_classification = evidence.is_none()
+                    && match (&reply, classify_declared) {
+                        (Reply::Declared(declared), Some(classify)) => classify(declared),
+                        _ => false,
+                    };
+                // The business reply is fully consumed before any optional
+                // classification probe, so the probe uses the next sequence id
+                // and a clean connection.
                 connection.complete_reply();
+                if needs_classification {
+                    // Classify the already-answered declared reply on the same
+                    // connection, using only the remaining attempt budget. The
+                    // business RPC is never sent again.
+                    if deadline_expired(attempt_deadline, self.inner.now()) {
+                        evidence = None;
+                    } else {
+                        let (classified, returned) = self
+                            .classify_catalog_support(connection, attempt_deadline)
+                            .await;
+                        evidence = classified;
+                        match returned {
+                            Some(returned) => connection = returned,
+                            None => return Ok((reply, evidence)),
+                        }
+                    }
+                }
                 self.inner.pool.put(connection);
-                Ok(reply)
+                Ok((reply, evidence))
             }
+        }
+    }
+
+    /// Classifies catalog support after a declared business exception on the
+    /// same connection.
+    ///
+    /// This sends only `get_catalogs`; the completed business request is never
+    /// replayed. `None` means the remaining deadline or the connection did
+    /// not allow a conclusive probe. A declared `get_catalogs` error still
+    /// proves the method exists, so it is positive evidence.
+    async fn classify_catalog_support(
+        &self,
+        mut connection: Connection,
+        attempt_deadline: Option<Instant>,
+    ) -> (Option<bool>, Option<Connection>) {
+        if deadline_expired(attempt_deadline, self.inner.now()) {
+            return (None, Some(connection));
+        }
+        let args = crate::client::rpc::catalog::GetCatalogsArgs {
+            unknown_fields: Default::default(),
+        };
+        let seqid = match within_deadline(
+            attempt_deadline,
+            connection.send_request(self.inner.wire_config, "get_catalogs", &args),
+        )
+        .await
+        {
+            Ok(Ok(seqid)) => seqid,
+            Ok(Err(_)) | Err(()) => return (None, None),
+        };
+
+        match within_deadline(
+            attempt_deadline,
+            connection.receive::<crate::client::rpc::catalog::GetCatalogsResult>(
+                self.inner.wire_config,
+                "get_catalogs",
+                seqid,
+            ),
+        )
+        .await
+        {
+            Ok(Ok(Reply::Success(_))) | Ok(Ok(Reply::Declared(_))) => {
+                connection.set_catalog_support(true);
+                connection.complete_reply();
+                (Some(true), Some(connection))
+            }
+            Ok(Err(receive)) if receive.definitive => {
+                connection.set_catalog_support(false);
+                connection.complete_reply();
+                (Some(false), Some(connection))
+            }
+            Ok(Err(_)) | Err(()) => (None, None),
         }
     }
 
@@ -950,6 +1100,9 @@ impl Client {
             Ok(Ok(Reply::Declared(crate::client::rpc::catalog::GetCatalogsError::Meta(
                 exception,
             )))) => {
+                // The method exists and returned a declared exception, so the
+                // server is catalog-capable even though this probe failed.
+                connection.set_catalog_support(true);
                 connection.complete_reply();
                 Err(Box::new(CatalogProbeFailure {
                     failure: AttemptFailure::before_send(crate::client::rpc::server_error(

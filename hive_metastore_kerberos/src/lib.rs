@@ -37,9 +37,17 @@
 //! | Minimum QOP | [`QopPolicy::AtLeast`](hive_metastore::sasl::QopPolicy::AtLeast) fails during the handshake |
 //!
 //! Keytab and credential-cache files are read by the system GSSAPI library,
-//! never by this crate. A keytab connection may contact the KDC to obtain a
-//! ticket-granting ticket; GSSAPI calls are synchronous and run on the
-//! connection setup path.
+//! never by this crate. An explicit [`KerberosCredential::CacheFile`] is
+//! verified before use and is the only credential source for that connection:
+//! an absent or empty cache fails closed instead of falling back to an ambient
+//! cache or keytab. A keytab connection may contact the KDC to obtain a
+//! ticket-granting ticket.
+//!
+//! GSSAPI calls are blocking. The core transport runs session creation and the
+//! handshake token steps on Tokio's blocking pool, so an async worker is not
+//! occupied and a connection deadline can cancel the connection future. The
+//! blocking pool is bounded by
+//! [`SaslConfig::max_blocking_tasks`](hive_metastore::sasl::SaslConfig::max_blocking_tasks).
 //!
 //! # Protection limits
 //!

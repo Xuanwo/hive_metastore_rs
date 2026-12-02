@@ -8,7 +8,7 @@
 //! building this crate needs the GSSAPI development headers and library but no
 //! C toolchain or `libclang`.
 
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -67,6 +67,26 @@ unsafe extern "C" {
     fn krb5_free_context(context: *mut c_void);
     fn krb5_get_default_realm(context: *mut c_void, realm: *mut *mut c_char) -> i32;
     fn krb5_free_default_realm(context: *mut c_void, realm: *mut c_char);
+    fn krb5_cc_resolve(context: *mut c_void, name: *const c_char, cache: *mut *mut c_void) -> i32;
+    fn krb5_cc_get_principal(
+        context: *mut c_void,
+        cache: *mut c_void,
+        principal: *mut *mut c_void,
+    ) -> i32;
+    fn krb5_free_principal(context: *mut c_void, principal: *mut c_void);
+    fn krb5_cc_close(context: *mut c_void, cache: *mut c_void) -> i32;
+    fn krb5_cc_destroy(context: *mut c_void, cache: *mut c_void) -> i32;
+}
+
+#[cfg(test)]
+#[link(name = "krb5")]
+unsafe extern "C" {
+    fn krb5_parse_name(
+        context: *mut c_void,
+        name: *const c_char,
+        principal: *mut *mut c_void,
+    ) -> i32;
+    fn krb5_cc_initialize(context: *mut c_void, cache: *mut c_void, principal: *mut c_void) -> i32;
 }
 
 #[link(name = "gssapi_krb5")]
@@ -410,6 +430,98 @@ pub(crate) fn default_realm() -> Result<String, GssError> {
 
 static KEYTAB_CCACHE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A ccache handle owned by this crate.
+///
+/// `owned` distinguishes a private memory cache, which must be destroyed, from
+/// a caller's cache, which is only closed. The handle keeps the krb5 context
+/// alive so destruction is valid even after the credential is released.
+struct Ccache {
+    context: *mut c_void,
+    raw: *mut c_void,
+    owned: bool,
+}
+
+impl Ccache {
+    fn resolve(name: &CStr, owned: bool) -> Result<Self, GssError> {
+        let mut context = ptr::null_mut();
+        let mut status = unsafe { krb5_init_context(&mut context) };
+        if status != 0 || context.is_null() {
+            return Err(GssError::config(
+                Stage::Credential,
+                format!("could not initialize the Kerberos configuration (krb5 error {status})"),
+            ));
+        }
+        let mut raw = ptr::null_mut();
+        status = unsafe { krb5_cc_resolve(context, name.as_ptr(), &mut raw) };
+        if status != 0 || raw.is_null() {
+            unsafe { krb5_free_context(context) };
+            return Err(GssError::config(
+                Stage::Credential,
+                format!(
+                    "the credential cache `{}` is unavailable (krb5 error {status})",
+                    name.to_string_lossy()
+                ),
+            ));
+        }
+        Ok(Self {
+            context,
+            raw,
+            owned,
+        })
+    }
+
+    /// Creates a private, empty memory cache and returns its addressable name.
+    fn memory() -> Result<(Self, CString), GssError> {
+        let name = CString::new(format!(
+            "MEMORY:hive_metastore_kerberos_{}_{}",
+            std::process::id(),
+            KEYTAB_CCACHE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ))
+        .expect("the generated ccache name has no NUL");
+        let cache = Self::resolve(&name, true)?;
+        Ok((cache, name))
+    }
+}
+
+impl Drop for Ccache {
+    fn drop(&mut self) {
+        if self.raw.is_null() {
+            unsafe { krb5_free_context(self.context) };
+            return;
+        }
+        if self.owned {
+            unsafe { krb5_cc_destroy(self.context, self.raw) };
+        } else {
+            unsafe { krb5_cc_close(self.context, self.raw) };
+        }
+        unsafe { krb5_free_context(self.context) };
+    }
+}
+
+/// Verifies that a caller-selected file ccache exists and has a principal.
+///
+/// The GSSAPI credential acquisition path can fall back to an ambient
+/// credential source when the requested cache is empty. Checking the selected
+/// cache first, and passing an empty client keytab to the acquisition, makes
+/// an explicit `CacheFile` fail closed instead.
+fn validate_file_cache(path: &Path) -> Result<(), GssError> {
+    let name = path_value(path)?;
+    let cache = Ccache::resolve(&name, false)?;
+    let mut principal = ptr::null_mut();
+    let status = unsafe { krb5_cc_get_principal(cache.context, cache.raw, &mut principal) };
+    if status != 0 || principal.is_null() {
+        return Err(GssError::config(
+            Stage::Credential,
+            format!(
+                "the credential cache `{}` does not exist or has no principal (krb5 error {status})",
+                path.display()
+            ),
+        ));
+    }
+    unsafe { krb5_free_principal(cache.context, principal) };
+    Ok(())
+}
+
 /// The source of an initiator credential.
 pub(crate) enum CredentialSource<'a> {
     DefaultCache,
@@ -420,6 +532,7 @@ pub(crate) enum CredentialSource<'a> {
 /// An acquired initiator credential.
 pub(crate) struct Credential {
     raw: GssCred,
+    ccache: Option<Ccache>,
 }
 
 impl Credential {
@@ -427,31 +540,40 @@ impl Credential {
         match source {
             CredentialSource::DefaultCache => {
                 let raw = acquire_credential(None, &[])?;
-                Ok(Self { raw })
+                Ok(Self { raw, ccache: None })
             }
             CredentialSource::CacheFile(path) => {
                 let value = path_value(path)?;
-                let raw = acquire_credential(None, &[("ccache", &value)])?;
-                Ok(Self { raw })
+                validate_file_cache(path)?;
+                // An explicit cache must be the only source of existing
+                // credentials. The empty keytab prevents GSSAPI from obtaining
+                // fresh credentials from the ambient client keytab when the
+                // selected cache has no usable ticket.
+                let empty_keytab =
+                    CString::new("FILE:/dev/null").expect("static keytab name has no NUL");
+                let raw = acquire_credential(
+                    None,
+                    &[("ccache", &value), ("client_keytab", &empty_keytab)],
+                )?;
+                Ok(Self { raw, ccache: None })
             }
             CredentialSource::Keytab { path, principal } => {
                 let name = Name::principal(principal)?;
                 let value = path_value(path)?;
                 // A keytab credential must come from this keytab, not from a
                 // possibly stale cache the process already has for the same
-                // principal. A private memory cache also keeps concurrent
-                // connections from sharing ticket state.
-                let ccache = CString::new(format!(
-                    "MEMORY:hive_metastore_kerberos_{}_{}",
-                    std::process::id(),
-                    KEYTAB_CCACHE_COUNTER.fetch_add(1, Ordering::Relaxed)
-                ))
-                .expect("the generated ccache name has no NUL");
+                // principal. The private memory cache is owned here and
+                // destroyed after the GSS credential is released, including
+                // when the acquisition fails part way through.
+                let (ccache, ccache_name) = Ccache::memory()?;
                 let raw = acquire_credential(
                     Some(&name),
-                    &[("client_keytab", &value), ("ccache", &ccache)],
+                    &[("client_keytab", &value), ("ccache", &ccache_name)],
                 )?;
-                Ok(Self { raw })
+                Ok(Self {
+                    raw,
+                    ccache: Some(ccache),
+                })
             }
         }
     }
@@ -526,13 +648,15 @@ fn acquire_credential(
 
 impl Drop for Credential {
     fn drop(&mut self) {
-        if self.raw.is_null() {
-            return;
+        if !self.raw.is_null() {
+            let mut minor = 0;
+            unsafe {
+                gss_release_cred(&mut minor, &mut self.raw);
+            }
         }
-        let mut minor = 0;
-        unsafe {
-            gss_release_cred(&mut minor, &mut self.raw);
-        }
+        // Release order matters: the GSS credential holds a duplicated ccache
+        // handle, so the owned cache must be destroyed afterwards.
+        self.ccache.take();
     }
 }
 
@@ -704,3 +828,75 @@ impl Drop for Context {
 unsafe impl Send for Context {}
 unsafe impl Send for Credential {}
 unsafe impl Send for Name {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_path(stem: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "hive_metastore_kerberos_{stem}_{}_{nanos}",
+            std::process::id()
+        ))
+    }
+
+    fn acquire_error(path: &Path) -> GssError {
+        match Credential::acquire(CredentialSource::CacheFile(path)) {
+            Ok(_) => panic!("an explicit cache file must not fall back to ambient credentials"),
+            Err(error) => error,
+        }
+    }
+
+    #[test]
+    fn a_missing_explicit_cache_is_rejected() {
+        let path = unique_path("missing");
+        let error = acquire_error(&path);
+        assert_eq!(error.auth_kind(), AuthErrorKind::Identity);
+    }
+
+    #[test]
+    fn an_empty_explicit_cache_is_rejected() {
+        let path = unique_path("empty");
+        fs::write(&path, b"").expect("create empty ccache file");
+        let error = acquire_error(&path);
+        fs::remove_file(&path).ok();
+        assert_eq!(error.auth_kind(), AuthErrorKind::Identity);
+    }
+
+    #[test]
+    fn dropping_a_private_ccache_destroys_it() {
+        let (cache, name) = Ccache::memory().expect("private memory ccache");
+        let principal_name = CString::new("hmrs-test@EXAMPLE.COM").expect("principal");
+        let mut principal = ptr::null_mut();
+        let status =
+            unsafe { krb5_parse_name(cache.context, principal_name.as_ptr(), &mut principal) };
+        assert_eq!(status, 0, "parse synthetic principal");
+        let status = unsafe { krb5_cc_initialize(cache.context, cache.raw, principal) };
+        unsafe { krb5_free_principal(cache.context, principal) };
+        assert_eq!(status, 0, "initialize private ccache");
+        drop(cache);
+
+        // Resolving the same MEMORY name after Drop creates a new empty cache.
+        // If the old cache had survived it would still have this principal.
+        let check = Ccache::resolve(&name, false).expect("resolve cache name");
+        let mut principal = ptr::null_mut();
+        let status = unsafe { krb5_cc_get_principal(check.context, check.raw, &mut principal) };
+        assert_ne!(status, 0, "the private ccache survived its owner");
+    }
+
+    #[test]
+    fn private_keytab_caches_have_distinct_names() {
+        let (first, first_name) = Ccache::memory().expect("first memory ccache");
+        let (second, second_name) = Ccache::memory().expect("second memory ccache");
+        assert_ne!(first_name, second_name);
+        drop(first);
+        drop(second);
+    }
+}

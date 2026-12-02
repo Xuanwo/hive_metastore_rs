@@ -4,7 +4,9 @@
 //! challenge wrapped with `GSS_Wrap` (integrity only) that advertises the
 //! security layers it supports and the largest protected buffer it can
 //! receive. The client selects one layer and answers with four bytes plus an
-//! optional authorization identity, wrapped according to the selected layer.
+//! optional authorization identity. RFC 4752 section 3.1 requires that reply to
+//! be wrapped with integrity protection only, never confidentiality, because
+//! the server has to read the selected layer before it can use it.
 //!
 //! This module only implements that small protocol. It is independent of the
 //! system GSSAPI bindings so the selection and wire-format rules can be tested
@@ -50,9 +52,12 @@ impl ServerOffer {
             )));
         }
         let max_buffer = u32::from_be_bytes([0, challenge[1], challenge[2], challenge[3]]) as usize;
-        if max_buffer == 0 {
+        // RFC 4752 section 3.1: a zero buffer is meaningful only for the
+        // authentication-only layer. OpenJDK's GSSAPI server sends zero there,
+        // so reject it only when a protected layer is also offered.
+        if max_buffer == 0 && layers & (LAYER_AUTH_INT | LAYER_AUTH_CONF) != 0 {
             return Err(challenge_error(
-                "the server advertised a zero GSSAPI receive buffer",
+                "the server advertised a zero GSSAPI receive buffer with a protected layer",
             ));
         }
         Ok(Self { layers, max_buffer })
@@ -119,12 +124,6 @@ pub(crate) fn build_reply(
     max_buffer: usize,
     authorization_id: &[u8],
 ) -> Result<Vec<u8>, Error> {
-    if max_buffer == 0 || max_buffer > MAX_NEGOTIATED_BUFFER {
-        return Err(challenge_error(format!(
-            "the GSSAPI receive buffer must be between 1 and {MAX_NEGOTIATED_BUFFER} bytes, \
-             got {max_buffer}"
-        )));
-    }
     let layer = match selected {
         Qop::Auth => LAYER_AUTH,
         Qop::AuthInt => LAYER_AUTH_INT,
@@ -138,8 +137,20 @@ pub(crate) fn build_reply(
     };
     let mut reply = Vec::with_capacity(4 + authorization_id.len());
     reply.push(layer);
-    let bytes = (max_buffer as u32).to_be_bytes();
-    reply.extend_from_slice(&bytes[1..]);
+    if selected == Qop::Auth {
+        // The authentication-only layer has no protected records, so RFC 4752
+        // requires a zero receive buffer regardless of local limits.
+        reply.extend_from_slice(&[0, 0, 0]);
+    } else {
+        if max_buffer == 0 || max_buffer > MAX_NEGOTIATED_BUFFER {
+            return Err(challenge_error(format!(
+                "the GSSAPI receive buffer must be between 1 and {MAX_NEGOTIATED_BUFFER} bytes, \
+                 got {max_buffer}"
+            )));
+        }
+        let bytes = (max_buffer as u32).to_be_bytes();
+        reply.extend_from_slice(&bytes[1..]);
+    }
     reply.extend_from_slice(authorization_id);
     Ok(reply)
 }
@@ -190,12 +201,24 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_zero_receive_buffer() {
-        let error = ServerOffer::parse(&[0x01, 0, 0, 0]).unwrap_err();
-        assert!(matches!(
-            error,
-            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Challenge
-        ));
+    fn accepts_a_zero_receive_buffer_for_an_auth_only_offer() {
+        let offer = ServerOffer::parse(&[0x01, 0, 0, 0]).unwrap();
+        assert_eq!(offer.max_buffer(), 0);
+        assert_eq!(
+            offer.select(QopPolicy::AllowNegotiated, ALL_FLAGS).unwrap(),
+            Qop::Auth
+        );
+    }
+
+    #[test]
+    fn rejects_a_zero_receive_buffer_with_a_protected_layer() {
+        for layers in [0x02, 0x04, 0x06, 0x07] {
+            let error = ServerOffer::parse(&[layers, 0, 0, 0]).unwrap_err();
+            assert!(matches!(
+                error,
+                Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Challenge
+            ));
+        }
     }
 
     #[test]
@@ -293,13 +316,25 @@ mod tests {
     }
 
     #[test]
-    fn rejects_an_out_of_range_receive_buffer() {
-        for max in [0, MAX_NEGOTIATED_BUFFER + 1] {
-            let error = build_reply(Qop::Auth, max, b"").unwrap_err();
-            assert!(matches!(
-                error,
-                Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Challenge
-            ));
+    fn auth_reply_always_advertises_a_zero_receive_buffer() {
+        for max in [0, 65_536, MAX_NEGOTIATED_BUFFER] {
+            assert_eq!(
+                build_reply(Qop::Auth, max, b"").unwrap(),
+                vec![0x01, 0x00, 0x00, 0x00]
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_an_out_of_range_receive_buffer_for_a_protected_layer() {
+        for qop in [Qop::AuthInt, Qop::AuthConf] {
+            for max in [0, MAX_NEGOTIATED_BUFFER + 1] {
+                let error = build_reply(qop, max, b"").unwrap_err();
+                assert!(matches!(
+                    error,
+                    Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Challenge
+                ));
+            }
         }
     }
 }

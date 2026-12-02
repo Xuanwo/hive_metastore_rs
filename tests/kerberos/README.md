@@ -36,8 +36,11 @@ Environment:
 | `HMS_KERBEROS_SKIP_CORE` | Set to `1` to skip the no-krb5 core build check. |
 
 `run.sh` also checks that `hive_metastore`'s normal and build dependency graph
-contains no GSSAPI/Kerberos crate, then builds the core in a `rust:1.85` image
-that has no Kerberos development packages installed.
+contains no GSSAPI/Kerberos crate, then builds the core in a `rust:1.85-slim`
+image. Before building it verifies that the image has no `krb5-config`, no
+GSSAPI/Kerberos headers, and no `libgssapi_krb5.so`/`libkrb5.so` development
+link names, so the check cannot pass because of preinstalled Kerberos
+development packages.
 
 ## Fixtures
 

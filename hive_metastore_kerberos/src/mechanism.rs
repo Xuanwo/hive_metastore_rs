@@ -31,6 +31,9 @@ pub enum KerberosCredential {
     DefaultCache,
     /// Use a file credential cache at `path`.
     ///
+    /// The cache must already exist and contain a principal; it is the only
+    /// credential source for the connection and an empty or missing cache
+    /// fails closed rather than falling back to an ambient cache or keytab.
     /// The path is passed to `gss_acquire_cred_from` as the `ccache`
     /// credential-store attribute, so concurrent clients can use different
     /// credential caches without changing process environment variables.
@@ -234,6 +237,13 @@ impl SaslMechanismFactory for KerberosMechanism {
         "GSSAPI"
     }
 
+    fn blocking_io(&self) -> bool {
+        // Credential acquisition may read a ccache/keytab or contact a KDC,
+        // and GSSAPI context establishment may contact the KDC. The core
+        // transport runs these calls on Tokio's blocking pool.
+        true
+    }
+
     fn identity(&self) -> String {
         // Every input that changes the target principal, credential source, or
         // negotiated protection belongs in the pool key. Debug formatting
@@ -258,18 +268,26 @@ impl SaslMechanismFactory for KerberosMechanism {
         }
         #[cfg(target_os = "linux")]
         {
-            let default_realm = crate::gss::default_realm().map_err(|error| {
-                let message = format!("could not determine the default Kerberos realm: {error}");
-                Error::Auth(AuthError::new(error.auth_kind(), message).with_source(error))
-            })?;
-            let target = resolve_service(&self.service_principal, host, &default_realm)?;
+            // An explicit realm must not depend on the ambient Kerberos
+            // configuration. Consult the default realm only when the supplied
+            // service principal omitted one.
+            let default_realm = if self.service_principal.contains('@') {
+                None
+            } else {
+                Some(crate::gss::default_realm().map_err(|error| {
+                    let message =
+                        format!("could not determine the default Kerberos realm: {error}");
+                    Error::Auth(AuthError::new(error.auth_kind(), message).with_source(error))
+                })?)
+            };
+            let target = resolve_service(&self.service_principal, host, default_realm.as_deref())?;
             crate::session::KerberosSession::open(self, target)
         }
         #[cfg(not(target_os = "linux"))]
         {
             // Validate the configuration the same way as on Linux, then report
             // the platform limitation. The placeholder realm is never used.
-            let _ = resolve_service(&self.service_principal, host, "EXAMPLE.COM")?;
+            let _ = resolve_service(&self.service_principal, host, Some("EXAMPLE.COM"))?;
             Err(unsupported_platform())
         }
     }
@@ -313,7 +331,7 @@ impl Target {
 pub(crate) fn resolve_service(
     template: &str,
     host: &str,
-    default_realm: &str,
+    default_realm: Option<&str>,
 ) -> Result<Target, Error> {
     if template.is_empty() {
         return Err(identity_error("the GSSAPI service principal is empty"));
@@ -353,6 +371,12 @@ pub(crate) fn resolve_service(
             let (service, service_host) = match expanded.rsplit_once('/') {
                 Some((service, service_host)) => (service, service_host),
                 None => (expanded.as_str(), host.as_str()),
+            };
+            let Some(default_realm) = default_realm else {
+                return Err(identity_error(
+                    "the GSSAPI service principal has no realm and no default Kerberos realm is \
+                     available",
+                ));
             };
             if default_realm.is_empty()
                 || default_realm.contains('@')
@@ -408,19 +432,19 @@ mod tests {
     #[test]
     fn expands_host_in_a_principal_with_an_explicit_realm() {
         assert_eq!(
-            resolve_service("hive/_HOST@EXAMPLE.COM", "hms1", REALM)
+            resolve_service("hive/_HOST@EXAMPLE.COM", "hms1", None)
                 .unwrap()
                 .as_str(),
             "hive/hms1@EXAMPLE.COM"
         );
         assert_eq!(
-            resolve_service("hive/_HOST@EXAMPLE.COM", "hms2", REALM)
+            resolve_service("hive/_HOST@EXAMPLE.COM", "hms2", None)
                 .unwrap()
                 .as_str(),
             "hive/hms2@EXAMPLE.COM"
         );
         assert_eq!(
-            resolve_service("hive/_HOST@EXAMPLE.COM", "HMS.Example.COM", REALM)
+            resolve_service("hive/_HOST@EXAMPLE.COM", "HMS.Example.COM", None)
                 .unwrap()
                 .as_str(),
             "hive/hms.example.com@EXAMPLE.COM"
@@ -428,15 +452,26 @@ mod tests {
     }
 
     #[test]
+    fn a_realm_less_principal_requires_a_default_realm() {
+        let error = resolve_service("hive/_HOST", "hms1", None).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Identity
+        ));
+    }
+
+    #[test]
     fn uses_the_default_realm_for_a_realm_less_template() {
         assert_eq!(
-            resolve_service("hive/_HOST", "hms1", REALM)
+            resolve_service("hive/_HOST", "hms1", Some(REALM))
                 .unwrap()
                 .as_str(),
             "hive/hms1@EXAMPLE.COM"
         );
         assert_eq!(
-            resolve_service("hive", "hms1", REALM).unwrap().as_str(),
+            resolve_service("hive", "hms1", Some(REALM))
+                .unwrap()
+                .as_str(),
             "hive/hms1@EXAMPLE.COM"
         );
     }
@@ -444,7 +479,7 @@ mod tests {
     #[test]
     fn an_explicit_realm_wins_over_the_default() {
         assert_eq!(
-            resolve_service("hive/hms.example.com@OTHER.COM", "hms1", REALM)
+            resolve_service("hive/hms.example.com@OTHER.COM", "hms1", None)
                 .unwrap()
                 .as_str(),
             "hive/hms.example.com@OTHER.COM"
@@ -454,7 +489,7 @@ mod tests {
     #[test]
     fn allows_a_fixed_principal() {
         assert_eq!(
-            resolve_service("hive/hms.example.com@EXAMPLE.COM", "ignored", REALM)
+            resolve_service("hive/hms.example.com@EXAMPLE.COM", "ignored", None)
                 .unwrap()
                 .as_str(),
             "hive/hms.example.com@EXAMPLE.COM"
@@ -472,7 +507,7 @@ mod tests {
             "hive/_HOST@EXAMPLE.COM@EXTRA",
             "hive@EXAMPLE.COM",
         ] {
-            let error = resolve_service(template, "hms1", REALM).unwrap_err();
+            let error = resolve_service(template, "hms1", None).unwrap_err();
             assert!(
                 matches!(
                     error,
@@ -485,7 +520,7 @@ mod tests {
 
     #[test]
     fn rejects_an_empty_host() {
-        let error = resolve_service("hive/_HOST@EXAMPLE.COM", "", REALM).unwrap_err();
+        let error = resolve_service("hive/_HOST@EXAMPLE.COM", "", None).unwrap_err();
         assert!(matches!(
             error,
             Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Identity
@@ -494,7 +529,7 @@ mod tests {
 
     #[test]
     fn rejects_a_principal_with_more_than_one_service_component() {
-        let error = resolve_service("hive/_HOST/_HOST@EXAMPLE.COM", "hms1", REALM).unwrap_err();
+        let error = resolve_service("hive/_HOST/_HOST@EXAMPLE.COM", "hms1", None).unwrap_err();
         assert!(matches!(
             error,
             Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Identity

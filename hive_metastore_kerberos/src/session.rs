@@ -141,33 +141,45 @@ impl SaslSession for KerberosSession {
         })?;
         let offer = ServerOffer::parse(&plaintext)?;
         let selected = offer.select(self.qop_policy, self.ret_flags)?;
-        let confidential = selected == Qop::AuthConf;
-        let max_outgoing_plaintext = self
-            .context
-            .wrap_size_limit(confidential, offer.max_buffer())
-            .map_err(|err| auth_error("could not query the GSSAPI wrap size limit", err))?;
-        if max_outgoing_plaintext == 0 {
-            return Err(Error::Auth(AuthError::new(
-                AuthErrorKind::Negotiation,
-                format!(
-                    "the server's {} byte GSSAPI receive buffer cannot hold a protected message",
-                    offer.max_buffer()
-                ),
-            )));
-        }
+        // Authentication-only connections never wrap application records, so
+        // the peer's protected receive buffer and GSS wrap-size query do not
+        // apply. RFC 4752 also requires a zero client receive buffer there.
+        let (max_outgoing_plaintext, max_outgoing_protected, max_incoming_wire) =
+            if selected == Qop::Auth {
+                (usize::MAX, usize::MAX, usize::MAX)
+            } else {
+                let max_plaintext = self
+                    .context
+                    .wrap_size_limit(false, offer.max_buffer())
+                    .map_err(|err| auth_error("could not query the GSSAPI wrap size limit", err))?;
+                if max_plaintext == 0 {
+                    return Err(Error::Auth(AuthError::new(
+                        AuthErrorKind::Negotiation,
+                        format!(
+                            "the server's {} byte GSSAPI receive buffer cannot hold a protected \
+                             message",
+                            offer.max_buffer()
+                        ),
+                    )));
+                }
+                (max_plaintext, offer.max_buffer(), self.max_buffer_size)
+            };
 
         let reply =
             negotiation::build_reply(selected, self.max_buffer_size, &self.authorization_id)?;
+        // RFC 4752 section 3.1 fixes conf_req_flag to 0 for the negotiation
+        // reply even when the selected application layer is auth-conf. The
+        // server cannot decrypt the selected layer before reading it.
         let protected = self
             .context
-            .wrap(confidential, &reply)
+            .wrap(false, &reply)
             .map_err(|err| auth_error("could not protect the GSSAPI security-layer reply", err))?;
 
         self.negotiated = Some(Negotiated {
             qop: selected,
             max_outgoing_plaintext,
-            max_outgoing_protected: offer.max_buffer(),
-            max_incoming_wire: self.max_buffer_size,
+            max_outgoing_protected,
+            max_incoming_wire,
         });
         Ok(protected)
     }

@@ -1,3 +1,4 @@
+mod blocking;
 mod framing;
 mod handshake;
 mod plain;

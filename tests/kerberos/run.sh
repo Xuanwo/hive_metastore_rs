@@ -119,12 +119,31 @@ if [ "${HMS_KERBEROS_SKIP_CORE:-0}" != "1" ]; then
     cat "$LOG_DIR/core-deps" >&2
     exit 1
   fi
+  # `rust:1.85` ships krb5 development headers, which made the old check
+  # vacuous. The slim image has no krb5 headers or development link names, so
+  # verify that absence explicitly before building the core.
   docker run --rm \
     -v "$PWD:/src:ro" \
     -w /src \
     -e CARGO_TARGET_DIR=/tmp/target \
-    rust:1.85 \
-    cargo build --locked -p hive_metastore
+    rust:1.85-slim \
+    sh -c '
+      set -eu
+      if command -v krb5-config >/dev/null 2>&1; then
+        echo "unexpected krb5-config in the no-krb5 image" >&2
+        exit 1
+      fi
+      if [ -e /usr/include/gssapi/gssapi.h ] || [ -e /usr/include/krb5.h ]; then
+        echo "unexpected krb5 headers in the no-krb5 image" >&2
+        exit 1
+      fi
+      if find /usr/lib /lib -maxdepth 5 \( -name "libgssapi_krb5.so" -o -name "libkrb5.so" \) 2>/dev/null | grep -q .; then
+        echo "unexpected krb5 development libraries in the no-krb5 image" >&2
+        exit 1
+      fi
+      echo "verified: no krb5 headers or development link libraries"
+      cargo build --locked -p hive_metastore
+    '
 fi
 
 echo "building the Kerberos-aware test target"

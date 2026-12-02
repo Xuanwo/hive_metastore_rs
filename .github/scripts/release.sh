@@ -233,8 +233,9 @@ verify_archive_payload() {
     [ "$dirty" = false ] || die "${archive} was packaged from a dirty tree"
 
     manifest_rel="$(package_manifest_path "$name")"
-    tar -tzf "$archive" | grep -qx "${prefix}Cargo.toml.orig" || \
+    if ! tar -tzf "$archive" | grep -x "${prefix}Cargo.toml.orig" >/dev/null; then
         die "${archive} has no ${prefix}Cargo.toml.orig"
+    fi
     while IFS= read -r entry; do
         case "$entry" in
             */) continue ;;

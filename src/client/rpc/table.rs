@@ -5,7 +5,7 @@ use crate::client::RpcSemantics;
 use crate::client::rpc::{
     AlterTableArgs, AlterTableError, AlterTableReqArgs, AlterTableReqError, AlterTableReqResult,
     AlterTableResult, CreateTableArgs, CreateTableError, CreateTableResult, DropTableArgs,
-    DropTableResult, GetAllTablesArgs, GetAllTablesError, GetAllTablesResult,
+    DropTableError, DropTableResult, GetAllTablesArgs, GetAllTablesError, GetAllTablesResult,
     GetTableObjectsByNameArgs, GetTableObjectsByNameError, GetTableObjectsByNameResult,
     GetTableReqArgs, GetTableReqError, GetTableReqResult, GetTableRequest, is_unknown_method,
     server_error,
@@ -146,6 +146,7 @@ impl Client {
     /// `alter_table_req`, this returns [`Error::Unsupported`]; it never
     /// degrades to the legacy `alter_table` RPC and drops a condition.
     pub async fn alter_table_req(&self, request: &AlterTableRequest) -> Result<()> {
+        request.validate().map_err(Error::Config)?;
         let args = AlterTableReqArgs {
             req: request.clone(),
             unknown_fields: Default::default(),
@@ -190,7 +191,10 @@ impl Client {
             .await?
         {
             Reply::Success(()) => Ok(()),
-            Reply::Declared(exception) => match exception {},
+            Reply::Declared(DropTableError::NoSuchObject(exception)) => {
+                Err(server_error(exception))
+            }
+            Reply::Declared(DropTableError::Meta(exception)) => Err(server_error(exception)),
         }
     }
 }

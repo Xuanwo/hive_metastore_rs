@@ -1,5 +1,6 @@
 //! Request models used by `alter_table_req`.
 
+use crate::error::ConfigError;
 use crate::model::{Map, Table};
 use crate::wire::thrift_struct;
 
@@ -52,10 +53,27 @@ impl AlterTableRequest {
         AlterTableRequestBuilder { value }
     }
 
-    /// Returns `true` when the request carries a conditional-update
-    /// expectation.
+    /// Returns `true` when either conditional-update field is set.
+    ///
+    /// Use [`Self::validate`] before sending: Hive only enforces the
+    /// condition when both fields are present.
     pub fn has_expected_parameter(&self) -> bool {
         self.expected_parameter_key.is_some() || self.expected_parameter_value.is_some()
+    }
+
+    /// Validates a conditional update before it reaches the wire.
+    ///
+    /// The expected parameter key and value must be supplied together. Hive
+    /// ignores a key without a value (and vice versa), which would silently
+    /// turn a conditional alter into an unconditional one.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        match (&self.expected_parameter_key, &self.expected_parameter_value) {
+            (Some(_), Some(_)) | (None, None) => Ok(()),
+            _ => Err(ConfigError::InvalidAlterTableCondition {
+                reason: "expected_parameter_key and expected_parameter_value must be set together"
+                    .to_owned(),
+            }),
+        }
     }
 }
 

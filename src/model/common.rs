@@ -33,17 +33,20 @@ thrift_struct! {
     pub struct FieldSchema {
         1: default name: String,
         2: default field_type: String,
-        3: default comment: String,
+        3: optional comment: String,
     }
 }
 
 impl FieldSchema {
-    /// Creates a field schema with an empty comment.
+    /// Creates a field schema without a comment field.
+    ///
+    /// Hive allows the comment to be absent; keeping `None` distinct from
+    /// `Some("")` preserves that presence across a read/modify/write cycle.
     pub fn new(name: impl Into<String>, field_type: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             field_type: field_type.into(),
-            comment: String::new(),
+            comment: None,
             unknown_fields: Default::default(),
         }
     }

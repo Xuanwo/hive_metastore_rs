@@ -74,10 +74,14 @@ public final class HmsCrossClient {
     tbl.setRetention(1234);
 
     StorageDescriptor sd = new StorageDescriptor();
+    FieldSchema extra = new FieldSchema();
+    extra.setName("extra");
+    extra.setType("string");
     sd.setCols(
         Arrays.asList(
             new FieldSchema("id", "bigint", "id comment"),
-            new FieldSchema("data", "string", "data comment")));
+            new FieldSchema("data", "string", "data comment"),
+            extra));
     sd.setLocation("file:/tmp/hive_metastore_rs/" + database + "/" + table);
     sd.setInputFormat("org.apache.hadoop.mapred.TextInputFormat");
     sd.setOutputFormat("org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat");
@@ -98,8 +102,6 @@ public final class HmsCrossClient {
     parameters.put("java.table.param", "table-value");
     parameters.put("EXTERNAL", "TRUE");
     tbl.setParameters(parameters);
-    tbl.setViewOriginalText("");
-    tbl.setViewExpandedText("");
     tbl.setTableType("EXTERNAL_TABLE");
     tbl.setTemporary(false);
     tbl.setRewriteEnabled(false);
@@ -128,6 +130,8 @@ public final class HmsCrossClient {
     equal("table owner", "java-owner", tbl.getOwner());
     equal("table retention", 1234, tbl.getRetention());
     equal("table type", "EXTERNAL_TABLE", tbl.getTableType());
+    equal("view original text presence", false, tbl.isSetViewOriginalText());
+    equal("view expanded text presence", false, tbl.isSetViewExpandedText());
     equal("table comment", "table-value", tbl.getParameters().get("java.table.param"));
     equal("rust table parameter", "mutated", tbl.getParameters().get("rust.table.param"));
     equal("external marker", "TRUE", tbl.getParameters().get("EXTERNAL"));
@@ -159,10 +163,14 @@ public final class HmsCrossClient {
         "\u0001",
         sd.getSerdeInfo().getParameters().get("field.delim"));
 
-    equal("sd columns", 2, sd.getCols().size());
+    equal("sd columns", 3, sd.getCols().size());
     equal("sd column name", "id", sd.getCols().get(0).getName());
     equal("sd column type", "bigint", sd.getCols().get(0).getType());
     equal("sd column comment", "id comment", sd.getCols().get(0).getComment());
+    equal("sd column comment presence", true, sd.getCols().get(0).isSetComment());
+    equal("extra column name", "extra", sd.getCols().get(2).getName());
+    equal("extra column type", "string", sd.getCols().get(2).getType());
+    equal("extra column comment presence", false, sd.getCols().get(2).isSetComment());
     equal("partition keys", 1, tbl.getPartitionKeys().size());
     equal("partition key", "dt", tbl.getPartitionKeys().get(0).getName());
     equal("partition key type", "string", tbl.getPartitionKeys().get(0).getType());

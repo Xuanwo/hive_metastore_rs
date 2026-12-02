@@ -106,8 +106,8 @@ async fn database_crud_against_real_hms() {
     let read = client.get_database(&name).await.expect("get database");
     assert_eq!(read.name, name);
     assert_eq!(
-        read.description,
-        "created by hive_metastore L3 behavior tests"
+        read.description.as_deref(),
+        Some("created by hive_metastore L3 behavior tests")
     );
     assert_eq!(
         read.parameters.get("hmrs.behavior"),
@@ -227,6 +227,55 @@ async fn table_crud_against_real_hms() {
             .await
             .expect_err("dropped table must be gone"),
     );
+    assert_no_such_object(
+        &client
+            .drop_table(&db, table_name, false)
+            .await
+            .expect_err("dropping a missing table must map NoSuchObjectException"),
+    );
+
+    database.cleanup().await.expect("drop database");
+}
+
+#[tokio::test]
+async fn table_rename_against_real_hms() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if !config.require_capability("table_crud") {
+        return;
+    }
+
+    let database = TestDatabase::create(&config, "rename")
+        .await
+        .expect("create database");
+    let client = database.client().clone();
+    let db = database.name().to_owned();
+    let old_name = "before";
+    let new_name = "after";
+    let mut table = simple_table(&db, old_name);
+    client.create_table(&table).await.expect("create table");
+
+    table.table_name = new_name.to_owned();
+    client
+        .alter_table(&db, old_name, &table)
+        .await
+        .expect("rename table");
+
+    let renamed = client
+        .get_table(&db, new_name)
+        .await
+        .expect("new name resolves");
+    assert_eq!(renamed.table_name, new_name);
+    assert_no_such_object(
+        &client
+            .get_table(&db, old_name)
+            .await
+            .expect_err("old name must no longer resolve"),
+    );
+    let table_names = client.get_all_tables(&db).await.expect("list tables");
+    assert!(table_names.contains(&new_name.to_owned()));
+    assert!(!table_names.contains(&old_name.to_owned()));
 
     database.cleanup().await.expect("drop database");
 }
@@ -323,7 +372,10 @@ async fn java_writes_rust_mutates_java_verifies() {
 
     let client = config.client();
     let database = client.get_database(&db).await.expect("Rust reads database");
-    assert_eq!(database.description, "java database description");
+    assert_eq!(
+        database.description.as_deref(),
+        Some("java database description")
+    );
     assert_eq!(database.owner_name.as_deref(), Some("java-owner"));
     assert_eq!(
         database.parameters.get("java.db.param"),
@@ -346,7 +398,9 @@ async fn java_writes_rust_mutates_java_verifies() {
     assert_eq!(table.owner, "java-owner");
     assert_eq!(table.retention, 1234);
     assert_eq!(table.table_type, "EXTERNAL_TABLE");
-    assert_eq!(table.sd.columns.len(), 2);
+    assert_eq!(table.sd.columns.len(), 3);
+    assert_eq!(table.sd.columns[0].comment.as_deref(), Some("id comment"));
+    assert_eq!(table.sd.columns[2].comment, None);
     assert_eq!(table.sd.serde_info.name, "java-serde");
     assert_eq!(table.rewrite_enabled, Some(false));
     assert_eq!(

@@ -217,6 +217,9 @@ thrift_struct! {
 thrift_result! {
     pub(crate) struct DropTableResult {
         void,
-        throws DropTableError {}
+        throws DropTableError {
+            1: NoSuchObject(NoSuchObjectException),
+            2: Meta(MetaException),
+        }
     }
 }

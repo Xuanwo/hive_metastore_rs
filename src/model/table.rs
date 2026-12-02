@@ -17,6 +17,7 @@ thrift_struct! {
     /// for `creationMetadata` and field 17 for `catName`. `cat_name` follows
     /// the Hive 3.1/4 numbering. A Hive 2.3 `catName` at field 16 is retained
     /// as an unknown field and is never reinterpreted as creation metadata.
+    /// The view text fields are optional because Hive omits them for non-views.
     #[non_exhaustive]
     #[derive(Default)]
     pub struct Table {
@@ -29,8 +30,8 @@ thrift_struct! {
         7: default sd: StorageDescriptor,
         8: default partition_keys: Vec<FieldSchema>,
         9: default parameters: Map<String, String>,
-        10: default view_original_text: String,
-        11: default view_expanded_text: String,
+        10: optional view_original_text: String,
+        11: optional view_expanded_text: String,
         12: default table_type: String,
         13: optional privileges: PrincipalPrivilegeSet,
         14: optional temporary: bool,
@@ -135,13 +136,25 @@ impl TableBuilder {
 
     /// Sets the original view text.
     pub fn view_original_text(mut self, value: impl Into<String>) -> Self {
-        self.value.view_original_text = value.into();
+        self.value.view_original_text = Some(value.into());
+        self
+    }
+
+    /// Clears the optional original view text field.
+    pub fn clear_view_original_text(mut self) -> Self {
+        self.value.view_original_text = None;
         self
     }
 
     /// Sets the expanded view text.
     pub fn view_expanded_text(mut self, value: impl Into<String>) -> Self {
-        self.value.view_expanded_text = value.into();
+        self.value.view_expanded_text = Some(value.into());
+        self
+    }
+
+    /// Clears the optional expanded view text field.
+    pub fn clear_view_expanded_text(mut self) -> Self {
+        self.value.view_expanded_text = None;
         self
     }
 

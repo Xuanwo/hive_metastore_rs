@@ -24,6 +24,13 @@
 //! optional fields retain `None` (absent) versus `Some(default)` (explicitly
 //! encoded) across the same cycle.
 //!
+//! Some IDL fields use Thrift's default requiredness but are omitted by Hive
+//! in practice: [`Database::description`], [`FieldSchema::comment`], and
+//! [`Table::view_original_text`]/[`Table::view_expanded_text`]. They are
+//! exposed as `Option` so an absent value is not rewritten as an empty string
+//! during a parameter-only edit. Fields that HMS always populates and requires
+//! semantically still decode to their default value when absent.
+//!
 //! Models are `#[non_exhaustive]`, so downstream code constructs them through
 //! `Default` or the `builder()` helpers on [`Database`], [`Table`],
 //! [`StorageDescriptor`], and [`AlterTableRequest`], then mutates public

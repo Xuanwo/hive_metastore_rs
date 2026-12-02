@@ -232,3 +232,68 @@ async fn map_duplicate_keys_keep_last_value() {
     assert_eq!(map.get(&"a".to_owned()).unwrap(), "two");
     assert_eq!(map.len(), 2);
 }
+
+#[tokio::test]
+async fn field_schema_comment_presence_survives_table_mutation() {
+    let mut table = table();
+    table.sd.columns = vec![
+        FieldSchema::new("id", "bigint"),
+        FieldSchema {
+            comment: Some("kept".to_owned()),
+            ..FieldSchema::new("data", "string")
+        },
+    ];
+    table
+        .parameters
+        .insert("before".to_owned(), "value".to_owned());
+
+    let mut decoded: Table = decode(&encode(&table)).await;
+    assert_eq!(decoded.sd.columns[0].comment, None);
+    assert_eq!(decoded.sd.columns[1].comment.as_deref(), Some("kept"));
+
+    decoded
+        .parameters
+        .insert("after".to_owned(), "value".to_owned());
+    let roundtrip: Table = decode(&encode(&decoded)).await;
+    assert_eq!(roundtrip.sd.columns[0].comment, None);
+    assert_eq!(roundtrip.sd.columns[1].comment.as_deref(), Some("kept"));
+}
+
+#[tokio::test]
+async fn table_view_text_presence_survives_table_mutation() {
+    let mut table = table();
+    assert_eq!(table.view_original_text, None);
+    assert_eq!(table.view_expanded_text, None);
+
+    table.view_original_text = Some(String::new());
+    let mut decoded: Table = decode(&encode(&table)).await;
+    assert_eq!(decoded.view_original_text.as_deref(), Some(""));
+    assert_eq!(decoded.view_expanded_text, None);
+
+    decoded
+        .parameters
+        .insert("after".to_owned(), "value".to_owned());
+    let roundtrip: Table = decode(&encode(&decoded)).await;
+    assert_eq!(roundtrip.view_original_text.as_deref(), Some(""));
+    assert_eq!(roundtrip.view_expanded_text, None);
+}
+
+#[tokio::test]
+async fn database_description_presence_survives_parameter_mutation() {
+    let mut database = Database::builder("analytics")
+        .location_uri("file:/tmp/analytics")
+        .build();
+    assert_eq!(database.description, None);
+
+    let mut decoded: Database = decode(&encode(&database)).await;
+    assert_eq!(decoded.description, None);
+    decoded
+        .parameters
+        .insert("after".to_owned(), "value".to_owned());
+    let roundtrip: Database = decode(&encode(&decoded)).await;
+    assert_eq!(roundtrip.description, None);
+
+    database.description = Some(String::new());
+    let explicit: Database = decode(&encode(&database)).await;
+    assert_eq!(explicit.description.as_deref(), Some(""));
+}

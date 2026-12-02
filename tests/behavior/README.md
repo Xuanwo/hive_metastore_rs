@@ -14,7 +14,8 @@ HMS_TEST_HIVE_VERSION=4.0.0 HMS_TEST_TRANSPORT=framed tests/behavior/run.sh
 The runner starts `apache/hive:<version>` with Derby, waits for a real Thrift
 readiness probe, compiles the Java cross-client helper against the container's
 pinned jars, and runs `cargo test --workspace --tests`. It removes the container
-on exit.
+on exit. The runner also sets `RUST_MIN_STACK` (16 MiB by default) because
+debug-build async decoders are stack-heavy; release builds do not need it.
 
 Pinned images:
 
@@ -55,11 +56,13 @@ mod lock;
 
 - Database create/get/list/alter/drop and `NoSuchObjectException` /
   `AlreadyExistsException` behavior.
-- Table create/get/list/get-by-name/alter/drop, with `get_table` backed by
-  `get_table_req`.
+- Table create/get/list/get-by-name/alter/drop/rename, with `get_table`
+  backed by `get_table_req`; dropping a missing table maps
+  `NoSuchObjectException`.
 - Hive 4 conditional `alter_table_req` with matching and mismatched
   `expectedParameterKey`/`Value`; Hive 3.1 must return `Error::Unsupported`
   rather than dropping the condition.
 - Java writes a populated Database and Table, Rust reads and mutates a
-  parameter, and Java reads back and verifies every persisted field.
+  parameter, and Java reads back and verifies every persisted field, including
+  an absent column comment and absent view texts.
 - Buffered and framed transports, each against a matching server.

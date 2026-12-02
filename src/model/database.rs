@@ -8,12 +8,13 @@ thrift_struct! {
     ///
     /// Hive 3.x only defines fields 1 through 8. Fields 9 through 13 are
     /// optional Hive 4 additions; when they are absent they remain `None` and
-    /// are not emitted by a later alter.
+    /// are not emitted by a later alter. `description` is also optional because
+    /// Hive omits it when the caller did not set one.
     #[non_exhaustive]
     #[derive(Default)]
     pub struct Database {
         1: default name: String,
-        2: default description: String,
+        2: optional description: String,
         3: default location_uri: String,
         4: default parameters: Map<String, String>,
         5: optional privileges: PrincipalPrivilegeSet,
@@ -62,7 +63,13 @@ impl DatabaseBuilder {
 
     /// Sets the description.
     pub fn description(mut self, value: impl Into<String>) -> Self {
-        self.value.description = value.into();
+        self.value.description = Some(value.into());
+        self
+    }
+
+    /// Clears the optional description field.
+    pub fn clear_description(mut self) -> Self {
+        self.value.description = None;
         self
     }
 

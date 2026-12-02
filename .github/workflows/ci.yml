@@ -128,6 +128,8 @@ jobs:
             capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,conditional_alter,java_cross_client,lock_heartbeat,framed
     steps:
       - uses: actions/checkout@v7
+      - name: Install Kerberos development files
+        run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
       - name: Update
         run: rustup update
       - name: Behavior

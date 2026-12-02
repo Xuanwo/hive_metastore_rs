@@ -56,11 +56,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::error::{ConfigError, Error, TimeoutError, TimeoutStage, UncertainOutcome};
+use crate::sasl::SaslConfig;
 use crate::transport::{AuthMode, TransportConfig};
 use crate::wire::{MessageType, Reply, ThriftResult, ThriftValue, WireConfig, encode_message};
 
 use connection::{Connection, map_encode_error};
-use connector::{Connector, NoAuthConnector};
+use connector::{Connector, NoAuthConnector, SaslConnector};
 use pool::{ConnectionIdentity, Pool, PoolKey};
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -163,6 +164,7 @@ pub struct ClientBuilder {
     request_timeout: Duration,
     max_idle_per_endpoint: usize,
     ugi: Option<Ugi>,
+    sasl: Option<SaslConfig>,
     connector: Option<Arc<dyn Connector>>,
     clock: Option<Arc<dyn Clock>>,
     wire_config: WireConfig,
@@ -178,6 +180,7 @@ impl Default for ClientBuilder {
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             max_idle_per_endpoint: DEFAULT_MAX_IDLE_PER_ENDPOINT,
             ugi: None,
+            sasl: None,
             connector: None,
             clock: None,
             wire_config: WireConfig::default(),
@@ -195,6 +198,7 @@ impl fmt::Debug for ClientBuilder {
             .field("request_timeout", &self.request_timeout)
             .field("max_idle_per_endpoint", &self.max_idle_per_endpoint)
             .field("ugi", &self.ugi)
+            .field("sasl", &self.sasl)
             .finish_non_exhaustive()
     }
 }
@@ -266,10 +270,22 @@ impl ClientBuilder {
         self
     }
 
+    /// Authenticates every connection with SASL.
+    ///
+    /// The transport configuration must select [`crate::transport::AuthMode::Sasl`];
+    /// `build` rejects a mismatch instead of opening an unauthenticated
+    /// connection. Each connection gets a fresh session from the configured
+    /// mechanism factory, and `set_ugi` is rejected because an authenticated
+    /// identity must not be mixed with a non-secure user/group identity.
+    pub fn sasl(mut self, sasl: SaslConfig) -> Self {
+        self.sasl = Some(sasl);
+        self
+    }
+
     /// Replaces the connection connector.
     ///
-    /// This is the integration seam for the SASL transport. It is not part of
-    /// the stable public surface yet.
+    /// This is the integration seam for tests and custom transports. It is not
+    /// part of the stable public surface yet.
     #[allow(dead_code)]
     pub(crate) fn connector(mut self, connector: Arc<dyn Connector>) -> Self {
         self.connector = Some(connector);
@@ -300,6 +316,7 @@ impl ClientBuilder {
             request_timeout,
             max_idle_per_endpoint,
             ugi,
+            sasl,
             connector,
             clock,
             wire_config,
@@ -318,8 +335,18 @@ impl ClientBuilder {
             }
         }
 
-        let connector =
-            connector.unwrap_or_else(|| Arc::new(NoAuthConnector::new(transport.clone())));
+        let connector = match (connector, sasl) {
+            // The internal connector takes precedence; it is not reachable
+            // through the public builder together with `sasl`.
+            (Some(connector), _) => connector,
+            (None, Some(sasl)) => {
+                if transport.auth() != AuthMode::Sasl {
+                    return Err(Error::Config(ConfigError::SaslAuthModeRequired));
+                }
+                Arc::new(SaslConnector::new(transport.clone(), sasl))
+            }
+            (None, None) => Arc::new(NoAuthConnector::new(transport.clone())),
+        };
         if ugi.is_some() && connector.auth_mode() != AuthMode::NoAuth {
             return Err(Error::Config(ConfigError::UgiWithSasl));
         }

@@ -4,12 +4,20 @@ use tokio::io::BufReader;
 use tokio::net::TcpListener;
 
 use crate::client::rpc::{
-    AlterTableArgs, AlterTableReqArgs, AlterTableReqResult, AlterTableResult, DropTableArgs,
-    DropTableError, DropTableResult, GetTableReqArgs, GetTableReqResult, GetTableResult,
+    AlterTableArgs, AlterTableReqArgs, AlterTableReqResult, AlterTableResult,
+    DeletePartitionColumnStatisticsArgs, DeletePartitionColumnStatisticsResult,
+    DeleteTableColumnStatisticsArgs, DeleteTableColumnStatisticsResult, DropTableArgs,
+    DropTableError, DropTableResult, GetTableColumnStatisticsArgs, GetTableColumnStatisticsResult,
+    GetTableReqArgs, GetTableReqResult, GetTableResult, GetTableStatisticsArgs,
+    GetTableStatisticsResult, UpdatePartitionColumnStatisticsReqArgs,
+    UpdateTableColumnStatisticsReqArgs, UpdateTableColumnStatisticsReqResult,
 };
 use crate::error::{ConfigError, Error, ServerError};
 use crate::model::{
-    AlterTableRequest, AlterTableResponse, MetaException, NoSuchObjectException, Table,
+    AlterTableRequest, AlterTableResponse, ColumnStatistics, ColumnStatisticsData,
+    ColumnStatisticsDesc, ColumnStatisticsObj, LongColumnStatsData, MetaException,
+    NoSuchObjectException, SetPartitionsStatsRequest, SetPartitionsStatsResponse, Table,
+    TableStatsRequest, TableStatsResult,
 };
 use crate::wire::{
     ApplicationExceptionKind, ThriftValue, WireConfig, read_request, write_application_exception,
@@ -272,6 +280,241 @@ async fn drop_table_maps_meta_exception() {
         Error::Server(ServerError::MetaException { message }) => {
             assert_eq!(message, "drop failed");
         }
+        other => panic!("unexpected error: {other}"),
+    }
+}
+
+fn column_statistics() -> ColumnStatistics {
+    ColumnStatistics::builder(ColumnStatisticsDesc::table("analytics", "events"))
+        .stat(ColumnStatisticsObj::new(
+            "id",
+            "bigint",
+            ColumnStatisticsData::long(LongColumnStatsData::new(0, 1)),
+        ))
+        .build()
+}
+
+#[tokio::test]
+async fn update_table_column_statistics_req_refuses_unknown_method_instead_of_downgrading() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let request = SetPartitionsStatsRequest::new(column_statistics())
+        .write_id(7)
+        .valid_write_id_list("1:1:")
+        .engine("spark");
+
+    let (args, result) = tokio::join!(
+        serve_unknown_method::<UpdateTableColumnStatisticsReqArgs>(
+            listener,
+            "update_table_column_statistics_req",
+        ),
+        client.update_table_column_statistics_req(&request),
+    );
+    let error = result.expect_err("unknown method");
+    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+    assert_eq!(args.req.col_stats.len(), 1);
+    assert_eq!(args.req.write_id, Some(7));
+    assert_eq!(args.req.valid_write_id_list.as_deref(), Some("1:1:"));
+    assert_eq!(args.req.engine.as_deref(), Some("spark"));
+}
+
+#[tokio::test]
+async fn update_partition_column_statistics_req_refuses_unknown_method_instead_of_downgrading() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let request = SetPartitionsStatsRequest::new(column_statistics())
+        .write_id(7)
+        .valid_write_id_list("1:1:")
+        .engine("spark");
+
+    let (_args, result) = tokio::join!(
+        serve_unknown_method::<UpdatePartitionColumnStatisticsReqArgs>(
+            listener,
+            "update_partition_column_statistics_req",
+        ),
+        client.update_partition_column_statistics_req(&request),
+    );
+    let error = result.expect_err("unknown method");
+    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+}
+
+#[tokio::test]
+async fn update_column_statistics_req_sends_hive4_preconditions() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let request = SetPartitionsStatsRequest::new(column_statistics())
+        .write_id(7)
+        .valid_write_id_list("1:1:")
+        .engine("spark");
+
+    let (args, result) = tokio::join!(
+        serve::<UpdateTableColumnStatisticsReqArgs, _>(
+            listener,
+            "update_table_column_statistics_req",
+            UpdateTableColumnStatisticsReqResult::success(SetPartitionsStatsResponse::new(true)),
+        ),
+        client.update_table_column_statistics_req(&request),
+    );
+    assert!(result.expect("update stats"));
+    assert_eq!(args.req.write_id, Some(7));
+    assert_eq!(args.req.valid_write_id_list.as_deref(), Some("1:1:"));
+    assert_eq!(args.req.engine.as_deref(), Some("spark"));
+}
+
+#[tokio::test]
+async fn update_column_statistics_req_rejects_incomplete_preconditions_before_connecting() {
+    let client = builder(&["thrift://127.0.0.1:1"]).build().expect("client");
+
+    let no_stats = SetPartitionsStatsRequest::default();
+    let error = client
+        .update_table_column_statistics_req(&no_stats)
+        .await
+        .expect_err("empty request");
+    assert!(matches!(
+        error,
+        Error::Config(ConfigError::InvalidColumnStatisticsRequest { .. })
+    ));
+
+    let two_stats =
+        SetPartitionsStatsRequest::from_stats(vec![column_statistics(), column_statistics()]);
+    let error = client
+        .update_table_column_statistics_req(&two_stats)
+        .await
+        .expect_err("two stats objects");
+    assert!(matches!(
+        error,
+        Error::Config(ConfigError::InvalidColumnStatisticsRequest { .. })
+    ));
+
+    let merge = SetPartitionsStatsRequest::new(column_statistics()).need_merge(true);
+    let error = client
+        .update_table_column_statistics_req(&merge)
+        .await
+        .expect_err("merge");
+    assert!(matches!(
+        error,
+        Error::Config(ConfigError::InvalidColumnStatisticsRequest { .. })
+    ));
+
+    let write_id_only = SetPartitionsStatsRequest::new(column_statistics()).write_id(7);
+    let error = client
+        .update_table_column_statistics_req(&write_id_only)
+        .await
+        .expect_err("write id without valid list");
+    assert!(matches!(
+        error,
+        Error::Config(ConfigError::InvalidColumnStatisticsRequest { .. })
+    ));
+
+    let list_only = SetPartitionsStatsRequest::new(column_statistics()).valid_write_id_list("1:1:");
+    let error = client
+        .update_table_column_statistics_req(&list_only)
+        .await
+        .expect_err("valid list without write id");
+    assert!(matches!(
+        error,
+        Error::Config(ConfigError::InvalidColumnStatisticsRequest { .. })
+    ));
+
+    let zero_write_id = SetPartitionsStatsRequest::new(column_statistics())
+        .write_id(0)
+        .valid_write_id_list("1:1:");
+    let error = client
+        .update_table_column_statistics_req(&zero_write_id)
+        .await
+        .expect_err("non-positive write id");
+    assert!(matches!(
+        error,
+        Error::Config(ConfigError::InvalidColumnStatisticsRequest { .. })
+    ));
+}
+
+#[tokio::test]
+async fn get_table_statistics_sends_engine_and_write_id() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let request = TableStatsRequest::new(
+        "analytics",
+        "events",
+        vec!["id".to_owned(), "data".to_owned()],
+    )
+    .cat_name("hive")
+    .valid_write_id_list("1:1:")
+    .engine("spark")
+    .id(42);
+
+    let (args, result) = tokio::join!(
+        serve::<GetTableStatisticsArgs, _>(
+            listener,
+            "get_table_statistics_req",
+            GetTableStatisticsResult::success(TableStatsResult::new(Vec::new())),
+        ),
+        client.get_table_statistics(&request),
+    );
+    assert!(result.expect("get table stats").table_stats.is_empty());
+    assert_eq!(args.request, request);
+}
+
+#[tokio::test]
+async fn delete_column_statistics_sends_hive4_engine_positions() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+
+    let (args, result) = tokio::join!(
+        serve::<DeleteTableColumnStatisticsArgs, _>(
+            listener,
+            "delete_table_column_statistics",
+            DeleteTableColumnStatisticsResult::success(true),
+        ),
+        client.delete_table_column_statistics("analytics", "events", "id", Some("spark")),
+    );
+    assert!(result.expect("delete table stats"));
+    assert_eq!(args.db_name, "analytics");
+    assert_eq!(args.tbl_name, "events");
+    assert_eq!(args.col_name, "id");
+    assert_eq!(args.engine.as_deref(), Some("spark"));
+}
+
+#[tokio::test]
+async fn delete_partition_column_statistics_sends_hive4_engine_positions() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+
+    let (args, result) = tokio::join!(
+        serve::<DeletePartitionColumnStatisticsArgs, _>(
+            listener,
+            "delete_partition_column_statistics",
+            DeletePartitionColumnStatisticsResult::success(true),
+        ),
+        client.delete_partition_column_statistics(
+            "analytics",
+            "events",
+            "dt=2026-12-02",
+            "id",
+            Some("hive"),
+        ),
+    );
+    assert!(result.expect("delete partition stats"));
+    assert_eq!(args.part_name, "dt=2026-12-02");
+    assert_eq!(args.col_name, "id");
+    assert_eq!(args.engine.as_deref(), Some("hive"));
+}
+
+#[tokio::test]
+async fn legacy_statistics_read_maps_null_success_to_no_such_object() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+
+    let (_args, result) = tokio::join!(
+        serve::<GetTableColumnStatisticsArgs, _>(
+            listener,
+            "get_table_column_statistics",
+            GetTableColumnStatisticsResult::empty(),
+        ),
+        client.get_table_column_statistics("analytics", "events", "id"),
+    );
+    match result.expect_err("missing stats") {
+        Error::Server(ServerError::NoSuchObjectException { .. }) => {}
         other => panic!("unexpected error: {other}"),
     }
 }

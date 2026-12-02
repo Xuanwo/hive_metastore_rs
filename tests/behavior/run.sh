@@ -223,8 +223,17 @@ if [ "$SCOPE" = "core" ]; then
   if [ -f tests/behavior_partition.rs ]; then
     TEST_ARGS+=(--test behavior_partition)
   fi
+  # #45 statistics includes the Hive 2.3 explicit-catalog rejection case.
+  if [ -f tests/behavior_statistics.rs ]; then
+    TEST_ARGS+=(--test behavior_statistics)
+  fi
 elif [ "$SCOPE" = "default_catalog" ]; then
   TEST_ARGS=(--test behavior_default_catalog)
+  # #45 statistics exercises omitted and explicit catalog routing under the
+  # non-hive default.
+  if [ -f tests/behavior_statistics.rs ]; then
+    TEST_ARGS+=(--test behavior_statistics)
+  fi
 else
   TEST_ARGS=(--workspace --tests)
 fi

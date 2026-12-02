@@ -128,7 +128,10 @@ fn long_branch(stats: &ColumnStatistics) -> &LongColumnStatsData {
 }
 
 async fn create_partition(config: &Config, db: &str, table: &str) -> Option<String> {
-    if !config.require_capability("java_cross_client") {
+    // The default-catalog scope runs the statistics target without Java, so
+    // partition scenarios skip instead of failing the declared scope. Full
+    // Hive 3/4 jobs provide the fixture and exercise them.
+    if !config.has_capability("java_cross_client") {
         return None;
     }
     let output = java::run(config, "create_partition", db, table)

@@ -4,12 +4,14 @@
 //! the subset of `TBinaryProtocol` that the metastore uses, plus the envelope
 //! rules for the generated (`ThriftHiveMetastore`) service.
 //!
-//! The wire models in this crate mirror
+//! The fixture wire models and golden files cite
 //! `apache/hive@727fcf45bba92380d57ebd3db4251904df5a7842`,
-//! `metastore/if/hive_metastore.thrift` on `branch-2.3`. The checked-in copy
-//! under `thrift_idl/` removes the `fb303` include and its service extension;
-//! everything else is byte-for-byte upstream. When adding a model, cite the
-//! struct or union name from that file next to the macro invocation.
+//! `metastore/if/hive_metastore.thrift` on `branch-2.3`. The public domain
+//! models in [`crate::model`] cite the pinned Hive 4.0.0 IDL under
+//! `thrift_idl/`. Both checked-in copies remove the `fb303` include and its
+//! service extension; everything else is byte-for-byte upstream. When adding a
+//! model, cite the struct or union name from the matching file next to the
+//! macro invocation.
 //!
 //! The engine is private to the crate. Transport code owns the public error
 //! type and maps [`WireError`] into it; protocol details do not leak through
@@ -89,9 +91,9 @@ pub(crate) use config::WireConfig;
 pub(crate) use error::{ApplicationExceptionKind, WireError};
 #[allow(unused_imports)]
 pub(crate) use macros::{
-    __thrift_encode_field, __thrift_field_type, __thrift_finish_field, __thrift_is_void,
-    __thrift_success_type, __thrift_void_outcome, thrift_enum, thrift_result, thrift_struct,
-    thrift_union,
+    __thrift_decode_field, __thrift_encode_field, __thrift_field_type, __thrift_finish_field,
+    __thrift_is_void, __thrift_success_type, __thrift_void_outcome, thrift_enum, thrift_result,
+    thrift_struct, thrift_union,
 };
 #[allow(unused_imports)]
 pub(crate) use message::{

@@ -73,7 +73,9 @@ macro_rules! thrift_enum {
 /// Generate a Rust struct and its Thrift codec from a Thrift `struct`.
 ///
 /// Optional fields become `Option<T>`: `None` means the field was absent,
-/// while `Some(false)` is an explicitly encoded default value. Unknown fields
+/// while `Some(false)` is an explicitly encoded default value. Fields marked
+/// `default` use the Thrift default-requiredness form: an absent value decodes
+/// with `Default::default()` and is emitted on the next encode. Unknown fields
 /// are retained privately as exact value bytes.
 ///
 /// Duplicate and mismatched field ids are deterministic:
@@ -107,6 +109,7 @@ macro_rules! thrift_struct {
         }
 
         impl $name {
+            #[allow(dead_code)]
             pub(crate) fn unknown_fields(&self) -> &$crate::wire::UnknownFields {
                 &self.unknown_fields
             }
@@ -119,6 +122,7 @@ macro_rules! thrift_struct {
                 &self,
                 encoder: &mut $crate::wire::TBinaryEncoder,
             ) -> Result<(), $crate::wire::WireError> {
+                #[allow(unused_mut)]
                 let mut last_id: Option<i16> = None;
                 $(
                     let field_id: i16 = $id;
@@ -162,16 +166,16 @@ macro_rules! thrift_struct {
                                 if field.ty == <$ty as $crate::wire::ThriftValue>::WIRE_TYPE {
                                     let start = reader.begin_field()?;
                                     let value =
-                                        <$ty as $crate::wire::ThriftValue>::decode(reader).await?;
+                                        $crate::wire::__thrift_decode_field!($ty, reader).await?;
                                     reader.end_field(start)?;
                                     $field = Some(value);
                                 } else {
-                                    reader.read_unknown_field(field, &mut unknown_fields).await?;
+                                    reader.read_unknown_boxed(field, &mut unknown_fields)?.await?;
                                 }
                             }
                         )*
                         _ => {
-                            reader.read_unknown_field(field, &mut unknown_fields).await?;
+                            reader.read_unknown_boxed(field, &mut unknown_fields)?.await?;
                         }
                     }
                 }
@@ -226,6 +230,7 @@ macro_rules! thrift_union {
         }
 
         impl $name {
+            #[allow(dead_code)]
             pub(crate) fn unknown_fields(&self) -> &$crate::wire::UnknownFields {
                 &self.unknown_fields
             }
@@ -308,7 +313,7 @@ macro_rules! thrift_union {
                                 if field.ty == <$ty as $crate::wire::ThriftValue>::WIRE_TYPE {
                                     let start = reader.begin_field()?;
                                     let value =
-                                        <$ty as $crate::wire::ThriftValue>::decode(reader).await?;
+                                        $crate::wire::__thrift_decode_field!($ty, reader).await?;
                                     reader.end_field(start)?;
                                     result.clear_known();
                                     result.unknown_fields.clear();
@@ -316,9 +321,7 @@ macro_rules! thrift_union {
                                 } else {
                                     let mut captured =
                                         $crate::wire::UnknownFields::default();
-                                    reader
-                                        .read_unknown_field(field, &mut captured)
-                                        .await?;
+                                    reader.read_unknown_boxed(field, &mut captured)?.await?;
                                     result.clear_known();
                                     result.unknown_fields = captured;
                                 }
@@ -326,7 +329,7 @@ macro_rules! thrift_union {
                         )*
                         _ => {
                             let mut captured = $crate::wire::UnknownFields::default();
-                            reader.read_unknown_field(field, &mut captured).await?;
+                            reader.read_unknown_boxed(field, &mut captured)?.await?;
                             result.clear_known();
                             result.unknown_fields = captured;
                         }
@@ -434,10 +437,12 @@ macro_rules! thrift_result {
         }
 
         impl $name {
+            #[allow(dead_code)]
             pub(crate) fn unknown_fields(&self) -> &$crate::wire::UnknownFields {
                 &self.unknown_fields
             }
 
+            #[allow(dead_code)]
             pub(crate) fn empty() -> Self {
                 Self {
                     success: None,
@@ -447,6 +452,7 @@ macro_rules! thrift_result {
             }
 
             $(
+                #[allow(dead_code)]
                 pub(crate) fn success(value: $success) -> Self {
                     Self {
                         success: Some(value),
@@ -456,6 +462,7 @@ macro_rules! thrift_result {
                 }
             )?
 
+            #[allow(dead_code)]
             pub(crate) fn declared(exception: $exception_enum) -> Self {
                 Self {
                     success: None,
@@ -482,6 +489,7 @@ macro_rules! thrift_result {
                     }
                 )?
                 if let Some(exception) = &self.exception {
+                    #[allow(unreachable_patterns)]
                     match exception {
                         $(
                             $exception_enum::$variant(value) => {
@@ -492,6 +500,8 @@ macro_rules! thrift_result {
                                 value.encode(encoder)?;
                             }
                         )*
+                        #[allow(unreachable_patterns)]
+                        _ => unreachable!("an empty declared-exception enum has no value"),
                     }
                 }
                 if self.success.is_some() || self.exception.is_some() {
@@ -507,7 +517,9 @@ macro_rules! thrift_result {
             async fn decode<R: $crate::wire::AsyncBufRead + Send + Unpin>(
                 reader: &mut $crate::wire::WireReader<'_, R>,
             ) -> Result<Self, $crate::wire::WireError> {
+                #[allow(unused_mut)]
                 let mut success: Option<$crate::wire::__thrift_success_type!($($success)?)> = None;
+                #[allow(unused_mut)]
                 let mut exception: Option<$exception_enum> = None;
                 let mut unknown_fields = $crate::wire::UnknownFields::default();
                 reader.enter_struct()?;
@@ -523,15 +535,13 @@ macro_rules! thrift_result {
                                 {
                                     let start = reader.begin_field()?;
                                     let value =
-                                        <$success as $crate::wire::ThriftValue>::decode(reader)
+                                        $crate::wire::__thrift_decode_field!($success, reader)
                                             .await?;
                                     reader.end_field(start)?;
                                     success = Some(value);
                                     exception = None;
                                 } else {
-                                    reader
-                                        .read_unknown_field(field, &mut unknown_fields)
-                                        .await?;
+                                    reader.read_unknown_boxed(field, &mut unknown_fields)?.await?;
                                 }
                             }
                         )?
@@ -542,20 +552,18 @@ macro_rules! thrift_result {
                                 {
                                     let start = reader.begin_field()?;
                                     let value =
-                                        <$exception as $crate::wire::ThriftValue>::decode(reader)
+                                        $crate::wire::__thrift_decode_field!($exception, reader)
                                             .await?;
                                     reader.end_field(start)?;
                                     exception = Some($exception_enum::$variant(value));
                                     success = None;
                                 } else {
-                                    reader
-                                        .read_unknown_field(field, &mut unknown_fields)
-                                        .await?;
+                                    reader.read_unknown_boxed(field, &mut unknown_fields)?.await?;
                                 }
                             }
                         )*
                         _ => {
-                            reader.read_unknown_field(field, &mut unknown_fields).await?;
+                            reader.read_unknown_boxed(field, &mut unknown_fields)?.await?;
                         }
                     }
                 }
@@ -589,8 +597,49 @@ macro_rules! thrift_result {
     };
 }
 
+/// Decode a field directly or through a boxed future.
+///
+/// Scalar fields decode inline. Composite fields (structs, lists, maps, sets)
+/// and enums go through a boxed concrete future. The box keeps
+/// debug-build struct decoders from reserving one large inline future per
+/// field arm while leaving the hot scalar path allocation-free.
+macro_rules! __thrift_decode_field {
+    (bool, $reader:expr) => {
+        <bool as $crate::wire::ThriftValue>::decode($reader)
+    };
+    (i8, $reader:expr) => {
+        <i8 as $crate::wire::ThriftValue>::decode($reader)
+    };
+    (i16, $reader:expr) => {
+        <i16 as $crate::wire::ThriftValue>::decode($reader)
+    };
+    (i32, $reader:expr) => {
+        <i32 as $crate::wire::ThriftValue>::decode($reader)
+    };
+    (i64, $reader:expr) => {
+        <i64 as $crate::wire::ThriftValue>::decode($reader)
+    };
+    (f64, $reader:expr) => {
+        <f64 as $crate::wire::ThriftValue>::decode($reader)
+    };
+    (String, $reader:expr) => {
+        <String as $crate::wire::ThriftValue>::decode($reader)
+    };
+    (Binary, $reader:expr) => {
+        <$crate::wire::Binary as $crate::wire::ThriftValue>::decode($reader)
+    };
+    ($ty:ty, $reader:expr) => {{
+        let budget = $reader.budget_handle();
+        let future = <$ty as $crate::wire::ThriftValue>::decode($reader);
+        let size = ::std::mem::size_of_val(&future);
+        budget.reserve(size)?;
+        ::std::boxed::Box::pin(future)
+    }};
+}
+
 macro_rules! __thrift_field_type {
     (required $ty:ty) => { $ty };
+    (default $ty:ty) => { $ty };
     (optional $ty:ty) => { Option<$ty> };
 }
 
@@ -607,6 +656,10 @@ macro_rules! __thrift_encode_field {
         $encoder.field_begin(<$ty as $crate::wire::ThriftValue>::WIRE_TYPE, $id)?;
         $self.$field.encode($encoder)?;
     };
+    (default $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
+        $encoder.field_begin(<$ty as $crate::wire::ThriftValue>::WIRE_TYPE, $id)?;
+        $self.$field.encode($encoder)?;
+    };
 }
 
 macro_rules! __thrift_finish_field {
@@ -615,6 +668,9 @@ macro_rules! __thrift_finish_field {
             struct_name: stringify!($name),
             field: stringify!($field),
         })?;
+    };
+    (default $field:ident, $name:ident) => {
+        let $field = $field.unwrap_or_default();
     };
     (optional $field:ident, $name:ident) => {};
 }
@@ -647,7 +703,7 @@ macro_rules! __thrift_void_outcome {
 }
 
 pub(crate) use {
-    __thrift_encode_field, __thrift_field_type, __thrift_finish_field, __thrift_is_void,
-    __thrift_success_type, __thrift_void_outcome, thrift_enum, thrift_result, thrift_struct,
-    thrift_union,
+    __thrift_decode_field, __thrift_encode_field, __thrift_field_type, __thrift_finish_field,
+    __thrift_is_void, __thrift_success_type, __thrift_void_outcome, thrift_enum, thrift_result,
+    thrift_struct, thrift_union,
 };

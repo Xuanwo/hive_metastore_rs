@@ -1,0 +1,458 @@
+//! Database and Table behavior against a real Hive Metastore.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use hive_metastore::error::ServerError;
+use hive_metastore::model::{
+    AlterTableRequest, Database, FieldSchema, Order, SerDeInfo, StorageDescriptor, Table,
+};
+use hive_metastore::{Client, Error};
+
+use crate::harness::{Config, TestDatabase, java, unique_name};
+
+fn now() -> i32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock")
+        .as_secs() as i32
+}
+
+fn simple_table(db_name: &str, table_name: &str) -> Table {
+    let location = format!("file:/tmp/hive_metastore_rs/{db_name}/{table_name}");
+    Table::builder(db_name, table_name)
+        .owner("hmrs-behavior")
+        .create_time(now())
+        .last_access_time(0)
+        .retention(1234)
+        .sd(StorageDescriptor::builder()
+            .columns(vec![
+                FieldSchema::new("id", "bigint"),
+                FieldSchema::new("data", "string"),
+            ])
+            .location(location)
+            .input_format("org.apache.hadoop.mapred.TextInputFormat")
+            .output_format("org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat")
+            .num_buckets(4)
+            .serde_info(SerDeInfo::new(
+                "hmrs-serde",
+                "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+            ))
+            .bucket_columns(vec!["id".to_owned()])
+            .sort_columns(vec![Order::new("id", 1)])
+            .parameter("hmrs.sd", "true")
+            .build())
+        .partition_keys(vec![FieldSchema::new("dt", "string")])
+        .parameter("hmrs.table", "true")
+        .parameter("EXTERNAL", "TRUE")
+        .table_type("EXTERNAL_TABLE")
+        .build()
+}
+
+fn assert_no_such_object(error: &Error) {
+    assert!(
+        matches!(
+            error,
+            Error::Server(ServerError::NoSuchObjectException { .. })
+        ),
+        "expected NoSuchObjectException, got {error}"
+    );
+}
+
+fn assert_already_exists(error: &Error) {
+    assert!(
+        matches!(
+            error,
+            Error::Server(ServerError::AlreadyExistsException { .. })
+        ),
+        "expected AlreadyExistsException, got {error}"
+    );
+}
+
+async fn read_parameter(client: &Client, db: &str, table: &str, key: &str) -> String {
+    client
+        .get_table(db, table)
+        .await
+        .expect("get table")
+        .parameters
+        .get(&key.to_owned())
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn database_crud_against_real_hms() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if !config.require_capability("database_crud") {
+        return;
+    }
+
+    let database = TestDatabase::create(&config, "db")
+        .await
+        .expect("create database");
+    let client = database.client().clone();
+    let name = database.name().to_owned();
+
+    assert!(
+        client
+            .get_all_databases()
+            .await
+            .expect("list databases")
+            .contains(&name),
+        "created database must be listed"
+    );
+
+    let read = client.get_database(&name).await.expect("get database");
+    assert_eq!(read.name, name);
+    assert_eq!(
+        read.description.as_deref(),
+        Some("created by hive_metastore L3 behavior tests")
+    );
+    assert_eq!(
+        read.parameters.get("hmrs.behavior"),
+        Some(&"true".to_owned())
+    );
+
+    let mut mutated = read;
+    mutated
+        .parameters
+        .insert("hmrs.mutated".to_owned(), "yes".to_owned());
+    client
+        .alter_database(&name, &mutated)
+        .await
+        .expect("alter database");
+    let altered = client
+        .get_database(&name)
+        .await
+        .expect("get altered database");
+    assert_eq!(
+        altered.parameters.get("hmrs.mutated"),
+        Some(&"yes".to_owned())
+    );
+
+    let duplicate = Database::builder(name.clone())
+        .description("duplicate")
+        .location_uri(format!("file:/tmp/hive_metastore_rs/{name}"))
+        .build();
+    assert_already_exists(
+        &client
+            .create_database(&duplicate)
+            .await
+            .expect_err("duplicate database"),
+    );
+
+    database.cleanup().await.expect("drop database");
+    assert_no_such_object(
+        &client
+            .get_database(&name)
+            .await
+            .expect_err("dropped database must be gone"),
+    );
+}
+
+async fn table_crud_workflow(config: Config) {
+    let database = TestDatabase::create(&config, "table")
+        .await
+        .expect("create database");
+    let client = database.client().clone();
+    let db = database.name().to_owned();
+    let table_name = "events";
+    let table = simple_table(&db, table_name);
+
+    client.create_table(&table).await.expect("create table");
+    assert!(
+        client
+            .get_all_tables(&db)
+            .await
+            .expect("list tables")
+            .contains(&table_name.to_owned()),
+        "created table must be listed"
+    );
+
+    let read = client.get_table(&db, table_name).await.expect("get table");
+    assert_eq!(read.table_name, table_name);
+    assert_eq!(read.db_name, db);
+    assert_eq!(read.owner, "hmrs-behavior");
+    assert_eq!(read.retention, 1234);
+    assert_eq!(read.table_type, "EXTERNAL_TABLE");
+    assert_eq!(read.sd.columns.len(), 2);
+    assert_eq!(read.sd.serde_info.name, "hmrs-serde");
+    assert_eq!(read.parameters.get("hmrs.table"), Some(&"true".to_owned()));
+
+    if config.require_capability("get_table_objects_by_name") {
+        let tables = client
+            .get_table_objects_by_name(&db, &[table_name.to_owned()])
+            .await
+            .expect("get tables by name");
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].table_name, table_name);
+    }
+
+    let mut mutated = read;
+    mutated
+        .parameters
+        .insert("hmrs.mutated".to_owned(), "yes".to_owned());
+    client
+        .alter_table(&db, table_name, &mutated)
+        .await
+        .expect("alter table");
+    assert_eq!(
+        read_parameter(&client, &db, table_name, "hmrs.mutated").await,
+        "yes"
+    );
+
+    assert_already_exists(
+        &client
+            .create_table(&table)
+            .await
+            .expect_err("duplicate table"),
+    );
+
+    client
+        .drop_table(&db, table_name, false)
+        .await
+        .expect("drop table");
+    assert_no_such_object(
+        &client
+            .get_table(&db, table_name)
+            .await
+            .expect_err("dropped table must be gone"),
+    );
+    assert_no_such_object(
+        &client
+            .drop_table(&db, table_name, false)
+            .await
+            .expect_err("dropping a missing table must map NoSuchObjectException"),
+    );
+
+    database.cleanup().await.expect("drop database");
+}
+
+#[tokio::test]
+async fn table_crud_against_real_hms() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if !config.require_capability("table_crud") || !config.require_capability("get_table_req") {
+        return;
+    }
+    table_crud_workflow(config).await;
+}
+
+/// Runs the full CRUD workflow from a spawned task on an ordinary multi-thread
+/// Tokio runtime. This is the execution context that exposed the debug-build
+/// stack footprint; it deliberately uses the default worker stack.
+#[test]
+fn table_crud_on_default_worker_stack() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if !config.require_capability("table_crud") || !config.require_capability("get_table_req") {
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("default Tokio runtime");
+    runtime.block_on(async move {
+        tokio::spawn(async move {
+            eprintln!(
+                "running full table CRUD on default worker {:?}",
+                std::thread::current().name()
+            );
+            table_crud_workflow(config).await;
+        })
+        .await
+        .expect("full table CRUD task must not abort");
+    });
+}
+
+#[tokio::test]
+async fn table_rename_against_real_hms() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if !config.require_capability("table_crud") {
+        return;
+    }
+
+    let database = TestDatabase::create(&config, "rename")
+        .await
+        .expect("create database");
+    let client = database.client().clone();
+    let db = database.name().to_owned();
+    let old_name = "before";
+    let new_name = "after";
+    let mut table = simple_table(&db, old_name);
+    client.create_table(&table).await.expect("create table");
+
+    table.table_name = new_name.to_owned();
+    client
+        .alter_table(&db, old_name, &table)
+        .await
+        .expect("rename table");
+
+    let renamed = client
+        .get_table(&db, new_name)
+        .await
+        .expect("new name resolves");
+    assert_eq!(renamed.table_name, new_name);
+    assert_no_such_object(
+        &client
+            .get_table(&db, old_name)
+            .await
+            .expect_err("old name must no longer resolve"),
+    );
+    let table_names = client.get_all_tables(&db).await.expect("list tables");
+    assert!(table_names.contains(&new_name.to_owned()));
+    assert!(!table_names.contains(&old_name.to_owned()));
+
+    database.cleanup().await.expect("drop database");
+}
+
+#[tokio::test]
+async fn conditional_alter_matches_hive_capability() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if !config.require_capability("table_crud") {
+        return;
+    }
+
+    let database = TestDatabase::create(&config, "cond")
+        .await
+        .expect("create database");
+    let client = database.client().clone();
+    let db = database.name().to_owned();
+    let table_name = "events";
+    let mut table = simple_table(&db, table_name);
+    table
+        .parameters
+        .insert("condition_key".to_owned(), "old".to_owned());
+    client.create_table(&table).await.expect("create table");
+
+    let mut read = client.get_table(&db, table_name).await.expect("get table");
+    read.parameters
+        .insert("condition_key".to_owned(), "new".to_owned());
+    let request = AlterTableRequest::builder(&db, table_name, read)
+        .expected_parameter("condition_key", "old")
+        .build();
+
+    if config.hive_major < 4 {
+        let error = client
+            .alter_table_req(&request)
+            .await
+            .expect_err("Hive 3 must reject alter_table_req");
+        assert!(
+            matches!(error, Error::Unsupported(_)),
+            "a conditional alter must not downgrade to alter_table: {error}"
+        );
+    } else {
+        if !config.require_capability("conditional_alter") {
+            return;
+        }
+        client
+            .alter_table_req(&request)
+            .await
+            .expect("conditional alter with matching value");
+        assert_eq!(
+            read_parameter(&client, &db, table_name, "condition_key").await,
+            "new"
+        );
+
+        let mut conflicting = client.get_table(&db, table_name).await.expect("get table");
+        conflicting
+            .parameters
+            .insert("condition_key".to_owned(), "third".to_owned());
+        let conflict = AlterTableRequest::builder(&db, table_name, conflicting)
+            .expected_parameter("condition_key", "wrong")
+            .build();
+        let error = client
+            .alter_table_req(&conflict)
+            .await
+            .expect_err("mismatched condition must fail");
+        assert!(
+            matches!(error, Error::Server(_)),
+            "expected a server error for a mismatched condition, got {error}"
+        );
+        assert_eq!(
+            read_parameter(&client, &db, table_name, "condition_key").await,
+            "new",
+            "a rejected conditional alter must not change the table"
+        );
+    }
+
+    database.cleanup().await.expect("drop database");
+}
+
+#[tokio::test]
+async fn java_writes_rust_mutates_java_verifies() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if !config.require_capability("java_cross_client") {
+        return;
+    }
+
+    let db = unique_name("java_db");
+    let table = unique_name("java_table");
+    if let Err(error) = java::write(&config, &db, &table).await {
+        panic!("Java failed to write the fixture: {error}");
+    }
+
+    let client = config.client();
+    let database = client.get_database(&db).await.expect("Rust reads database");
+    assert_eq!(
+        database.description.as_deref(),
+        Some("java database description")
+    );
+    assert_eq!(database.owner_name.as_deref(), Some("java-owner"));
+    assert_eq!(
+        database.parameters.get("java.db.param"),
+        Some(&"db-value".to_owned())
+    );
+
+    let mut database = database;
+    database
+        .parameters
+        .insert("rust.db.param".to_owned(), "mutated".to_owned());
+    client
+        .alter_database(&db, &database)
+        .await
+        .expect("Rust alters database");
+
+    let mut table = client
+        .get_table(&db, &table)
+        .await
+        .expect("Rust reads table");
+    assert_eq!(table.owner, "java-owner");
+    assert_eq!(table.retention, 1234);
+    assert_eq!(table.table_type, "EXTERNAL_TABLE");
+    assert_eq!(table.sd.columns.len(), 3);
+    assert_eq!(table.sd.columns[0].comment.as_deref(), Some("id comment"));
+    assert_eq!(table.sd.columns[2].comment, None);
+    assert_eq!(table.sd.serde_info.name, "java-serde");
+    assert_eq!(table.rewrite_enabled, Some(false));
+    assert_eq!(
+        table.parameters.get("java.table.param"),
+        Some(&"table-value".to_owned())
+    );
+    table
+        .parameters
+        .insert("rust.table.param".to_owned(), "mutated".to_owned());
+    let table_name = table.table_name.clone();
+    client
+        .alter_table(&db, &table_name, &table)
+        .await
+        .expect("Rust alters table");
+
+    if let Err(error) = java::verify(&config, &db, &table_name).await {
+        panic!("Java verification after the Rust mutation failed: {error}");
+    }
+
+    client
+        .drop_database(&db, false, true)
+        .await
+        .expect("drop Java fixture database");
+}

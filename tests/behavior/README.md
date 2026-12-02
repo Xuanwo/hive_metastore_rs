@@ -1,0 +1,67 @@
+# L3 behavior suite
+
+These tests run against a real Hive Metastore image. They are skipped when
+`HMS_TEST_URI` is absent; CI sets `HMS_TEST_REQUIRE=1` so a missing endpoint is
+a failure instead of a silent skip.
+
+## Runner
+
+```bash
+HMS_TEST_HIVE_VERSION=3.1.3 HMS_TEST_TRANSPORT=buffered tests/behavior/run.sh
+HMS_TEST_HIVE_VERSION=4.0.0 HMS_TEST_TRANSPORT=framed tests/behavior/run.sh
+```
+
+The runner starts `apache/hive:<version>` with Derby, waits for a real Thrift
+readiness probe, compiles the Java cross-client helper against the container's
+pinned jars, and runs `cargo test --workspace --tests`. It removes the container
+on exit.
+
+Pinned images:
+
+- `apache/hive:3.1.3`
+- `apache/hive:4.0.0`
+
+## Environment
+
+| Variable | Meaning |
+| --- | --- |
+| `HMS_TEST_URI` | Host HMS endpoint, for example `thrift://127.0.0.1:19083`. |
+| `HMS_TEST_HIVE_VERSION` | Server version; the major version selects Hive 4 capabilities. |
+| `HMS_TEST_TRANSPORT` | `buffered` (default) or `framed`; must match the server configuration. |
+| `HMS_TEST_CAPABILITIES` | Comma-separated capabilities the run declares. A declared capability the server cannot exercise fails immediately. |
+| `HMS_TEST_REQUIRE` | Fail instead of skipping when `HMS_TEST_URI` is absent. |
+| `HMS_TEST_LOCK_TIMEOUT_SECS` | Server transaction/lock timeout, also exported to the lock scenarios. |
+| `HMS_TEST_JAVA_CONTAINER` | Container running the Java helper. |
+| `HMS_TEST_JAVA_URI` | HMS URI as seen from inside that container. |
+| `HMS_TEST_JAVA_CLASSES` | Class directory copied into the container. |
+
+`run.sh` sets `hive.txn.timeout`/`metastore.txn.timeout` to
+`HMS_TEST_LOCK_TIMEOUT_SECS` (default 12) and runs the timeout reaper every 3
+seconds, so lock heartbeat expiry is observable in bounded time. It also adds
+the version-specific `AcidHouseKeeperService` to `metastore.task.threads.always`
+for Hive 4.0.0, where the standalone image does not start the remote task list
+by default. Both matrix rows export the same short timeout. Lock scenarios
+belong in `tests/behavior/lock.rs` and the `tests/behavior_lock.rs` target owned
+by #46; they use the same harness:
+
+```rust
+#[path = "behavior/harness.rs"]
+mod harness;
+#[path = "behavior/lock.rs"]
+mod lock;
+```
+
+## Coverage
+
+- Database create/get/list/alter/drop and `NoSuchObjectException` /
+  `AlreadyExistsException` behavior.
+- Table create/get/list/get-by-name/alter/drop/rename, with `get_table`
+  backed by `get_table_req`; dropping a missing table maps
+  `NoSuchObjectException`.
+- Hive 4 conditional `alter_table_req` with matching and mismatched
+  `expectedParameterKey`/`Value`; Hive 3.1 must return `Error::Unsupported`
+  rather than dropping the condition.
+- Java writes a populated Database and Table, Rust reads and mutates a
+  parameter, and Java reads back and verifies every persisted field, including
+  an absent column comment and absent view texts.
+- Buffered and framed transports, each against a matching server.

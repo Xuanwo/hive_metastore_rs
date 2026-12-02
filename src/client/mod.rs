@@ -43,6 +43,7 @@ mod connection;
 mod connector;
 mod endpoint;
 mod pool;
+mod rpc;
 mod set_ugi;
 
 #[cfg(test)]

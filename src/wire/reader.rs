@@ -621,6 +621,26 @@ impl<'a, R: AsyncBufRead + Send + Unpin> WireReader<'a, R> {
         }
         Ok(())
     }
+
+    /// Retain one unknown field and return its boxed decode future.
+    ///
+    /// This is intentionally not an `async fn`. An async wrapper's future was
+    /// stored once per field match arm, and its debug-build frame made a normal
+    /// Tokio worker overflow the default stack during a full Table read. The
+    /// retained value bytes and recursive skipping still run in the boxed
+    /// future, but each decoder arm now holds only one pointer. The explicit
+    /// `Send` future preserves auto traits for spawned tasks and client futures.
+    pub(crate) fn read_unknown_boxed<'b>(
+        &'b mut self,
+        field: FieldHeader,
+        unknown: &'b mut UnknownFields,
+    ) -> Result<BoxedSkipFuture<'b>, WireError> {
+        let budget = self.budget_handle();
+        let future = self.read_unknown_field(field, unknown);
+        let size = std::mem::size_of_val(&future);
+        budget.reserve(size)?;
+        Ok(Box::pin(future))
+    }
 }
 
 #[allow(dead_code)]

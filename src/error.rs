@@ -140,6 +140,13 @@ pub enum ConfigError {
     /// so the client rejects it locally instead of asking the server to lock a
     /// wider or unintended scope.
     InvalidLockRequest { reason: String },
+    /// An alter-table conditional update is incomplete and was rejected before
+    /// connecting.
+    ///
+    /// Hive checks `expectedParameterKey`/`Value` only when both are present.
+    /// Sending only one side would silently downgrade the update to an
+    /// unconditional alter.
+    InvalidAlterTableCondition { reason: String },
     /// `set_ugi` was combined with SASL authentication.
     UgiWithSasl,
 }
@@ -190,6 +197,9 @@ impl fmt::Display for ConfigError {
             }
             Self::InvalidLockRequest { reason } => {
                 write!(f, "invalid lock request: {reason}")
+            }
+            Self::InvalidAlterTableCondition { reason } => {
+                write!(f, "invalid alter table condition: {reason}")
             }
             Self::UgiWithSasl => write!(
                 f,

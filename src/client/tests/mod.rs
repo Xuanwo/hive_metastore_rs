@@ -8,6 +8,7 @@ mod failover;
 mod fake;
 mod lifecycle;
 mod models;
+mod rpc;
 mod sasl_combined;
 mod sasl_stub;
 mod send_stage;

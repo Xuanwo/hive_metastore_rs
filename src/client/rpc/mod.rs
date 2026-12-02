@@ -1,0 +1,55 @@
+//! Typed HMS RPCs for the Database and Table domains.
+
+mod args;
+mod database;
+mod table;
+
+use crate::error::{Error, ProtocolErrorKind, ServerError};
+use crate::model::{
+    AlreadyExistsException, InvalidObjectException, InvalidOperationException, MetaException,
+    NoSuchObjectException, UnknownDbException,
+};
+
+pub(crate) use args::*;
+
+/// Convert a declared HMS exception into the public server-error variant.
+trait IntoServerError {
+    fn into_server_error(self) -> ServerError;
+}
+
+macro_rules! map_exception {
+    ($exception:ty, $variant:ident) => {
+        impl IntoServerError for $exception {
+            fn into_server_error(self) -> ServerError {
+                ServerError::$variant {
+                    message: self.message,
+                }
+            }
+        }
+    };
+}
+
+map_exception!(MetaException, MetaException);
+map_exception!(AlreadyExistsException, AlreadyExistsException);
+map_exception!(InvalidObjectException, InvalidObjectException);
+map_exception!(NoSuchObjectException, NoSuchObjectException);
+map_exception!(InvalidOperationException, InvalidOperationException);
+map_exception!(UnknownDbException, UnknownDbException);
+
+fn server_error(exception: impl IntoServerError) -> Error {
+    Error::Server(exception.into_server_error())
+}
+
+/// Returns `true` when the server rejected the method name itself.
+///
+/// Hive 3.x and earlier reply with a `TApplicationException(UNKNOWN_METHOD)`
+/// for RPCs added in Hive 4. The client preserves that definitive reply so a
+/// caller gets `Error::Unsupported` instead of a transport retry.
+pub(crate) fn is_unknown_method(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Protocol(protocol)
+            if protocol.kind() == ProtocolErrorKind::ApplicationException
+                && protocol.application_error_code() == Some(1)
+    )
+}

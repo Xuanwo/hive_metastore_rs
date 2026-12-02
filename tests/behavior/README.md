@@ -18,8 +18,9 @@ HMS_TEST_HIVE_VERSION=4.0.0 HMS_TEST_SCOPE=default_catalog \
 The runner starts the pinned HMS image with Derby, waits for a real Thrift
 readiness probe, compiles the Java cross-client helper against the container's
 pinned jars, and runs `cargo test --workspace --tests`. `HMS_TEST_SCOPE=core`
-runs the `behavior` target and, when present, `behavior_partition` instead; the
-2.3 core-path CI job uses it. `HMS_TEST_SCOPE=default_catalog` starts Hive with
+runs the `behavior` target plus `behavior_partition` and `behavior_statistics`
+when present; the 2.3 core-path CI jobs use it.
+`HMS_TEST_SCOPE=default_catalog` starts Hive with
 `metastore.catalog.default` set to `HMS_TEST_DEFAULT_CATALOG` and runs the
 `behavior_default_catalog` target. The runner removes the container on exit.
 
@@ -69,6 +70,12 @@ mod lock;
 - Table create/get/list/get-by-name/alter/drop/rename, with `get_table`
   backed by `get_table_req`; dropping a missing table maps
   `NoSuchObjectException`.
+- Iceberg-shaped table rename on Hive 3.1.3 and 4.0.0: create an
+  `EXTERNAL_TABLE` with `table_type=ICEBERG` and `metadata_location`, fetch it
+  through `get_table_req`, change the embedded database/table identity, alter
+  it into another database, and verify the old name returns
+  `NoSuchObjectException` while the new name preserves the metadata location
+  and marker.
 - Partition create (single and batch), get/list/name lookup, filtered lookup,
   get-by-name batch lookup, alter (single and batch), and drop. The
   get-mutate-alter case verifies storage-descriptor columns, bucket count,

@@ -17,6 +17,34 @@ fn now() -> i32 {
         .as_secs() as i32
 }
 
+/// Builds a table with the fields and parameters Iceberg writes through its
+/// HMS catalog conversion.
+fn iceberg_table(db_name: &str, table_name: &str, metadata_location: &str) -> Table {
+    let location = format!("file:/tmp/hive_metastore_rs/{db_name}/{table_name}");
+    Table::builder(db_name, table_name)
+        .owner("hmrs-iceberg")
+        .create_time(now())
+        .last_access_time(0)
+        .sd(StorageDescriptor::builder()
+            .columns(vec![
+                FieldSchema::new("id", "bigint"),
+                FieldSchema::new("data", "string"),
+            ])
+            .location(location)
+            .input_format("org.apache.hadoop.mapred.FileInputFormat")
+            .output_format("org.apache.hadoop.mapred.FileOutputFormat")
+            .serde_info(SerDeInfo::new(
+                "hmrs-iceberg-serde",
+                "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+            ))
+            .build())
+        .parameter("EXTERNAL", "TRUE")
+        .parameter("table_type", "ICEBERG")
+        .parameter("metadata_location", metadata_location)
+        .table_type("EXTERNAL_TABLE")
+        .build()
+}
+
 fn simple_table(db_name: &str, table_name: &str) -> Table {
     let location = format!("file:/tmp/hive_metastore_rs/{db_name}/{table_name}");
     Table::builder(db_name, table_name)
@@ -309,6 +337,104 @@ async fn table_rename_against_real_hms() {
     assert!(!table_names.contains(&old_name.to_owned()));
 
     database.cleanup().await.expect("drop database");
+}
+
+#[tokio::test]
+async fn iceberg_table_rename_preserves_metadata_location() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if config.hive_major < 3 {
+        return;
+    }
+    if !config.require_capability("table_crud") {
+        return;
+    }
+
+    let source = TestDatabase::create(&config, "iceberg_src")
+        .await
+        .expect("create source database");
+    let destination = TestDatabase::create(&config, "iceberg_dst")
+        .await
+        .expect("create destination database");
+    let client = source.client().clone();
+    let source_db = source.name().to_owned();
+    let destination_db = destination.name().to_owned();
+    let source_table = "events";
+    let destination_table = "renamed_events";
+    let metadata_location = format!(
+        "file:/tmp/hive_metastore_rs/{source_db}/{source_table}/metadata/00000.metadata.json"
+    );
+
+    client
+        .create_table(&iceberg_table(&source_db, source_table, &metadata_location))
+        .await
+        .expect("create Iceberg-shaped table");
+
+    let mut fetched = client
+        .get_table(&source_db, source_table)
+        .await
+        .expect("fetch table through get_table_req");
+    assert_eq!(fetched.table_type, "EXTERNAL_TABLE");
+    assert_eq!(
+        fetched.parameters.get("table_type"),
+        Some(&"ICEBERG".to_owned())
+    );
+    assert_eq!(
+        fetched.parameters.get("metadata_location"),
+        Some(&metadata_location)
+    );
+
+    // Iceberg's rename_table fetches the table, changes only the embedded
+    // database and table identity, and calls alter_table with the old
+    // identity arguments.
+    fetched.db_name = destination_db.clone();
+    fetched.table_name = destination_table.to_owned();
+    client
+        .alter_table(&source_db, source_table, &fetched)
+        .await
+        .expect("rename table into another database");
+
+    assert_no_such_object(
+        &client
+            .get_table(&source_db, source_table)
+            .await
+            .expect_err("the old identity must be gone after a rename"),
+    );
+    let renamed = client
+        .get_table(&destination_db, destination_table)
+        .await
+        .expect("fetch the renamed table");
+    assert_eq!(renamed.db_name, destination_db);
+    assert_eq!(renamed.table_name, destination_table);
+    assert_eq!(renamed.table_type, "EXTERNAL_TABLE");
+    assert_eq!(renamed.parameters.get("EXTERNAL"), Some(&"TRUE".to_owned()));
+    assert_eq!(
+        renamed.parameters.get("table_type"),
+        Some(&"ICEBERG".to_owned())
+    );
+    assert_eq!(
+        renamed.parameters.get("metadata_location"),
+        Some(&metadata_location),
+        "an Iceberg rename must keep the original metadata_location"
+    );
+
+    let source_tables = client
+        .get_all_tables(&source_db)
+        .await
+        .expect("list source tables");
+    assert!(!source_tables.contains(&source_table.to_owned()));
+    let destination_tables = client
+        .get_all_tables(&destination_db)
+        .await
+        .expect("list destination tables");
+    assert!(destination_tables.contains(&destination_table.to_owned()));
+
+    destination
+        .cleanup()
+        .await
+        .expect("drop destination database");
+    source.cleanup().await.expect("drop source database");
 }
 
 #[tokio::test]

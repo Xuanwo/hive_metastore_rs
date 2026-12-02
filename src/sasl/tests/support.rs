@@ -2,13 +2,16 @@
 //! server-side wire helper.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 
 use crate::error::{AuthError, AuthErrorKind, Error};
-use crate::sasl::{Qop, SaslMechanismFactory, SaslSession};
+use crate::sasl::{Qop, SaslLimits, SaslMechanismFactory, SaslSession};
 
 pub(crate) const START: u8 = 0x01;
 pub(crate) const OK: u8 = 0x02;
@@ -32,7 +35,7 @@ pub(crate) struct MockFactory {
     responses: Vec<Vec<u8>>,
     complete_after_initial: bool,
     qop: Qop,
-    session_cap: usize,
+    session_limits: SaslLimits,
     requires_tls: bool,
     wrap_fails: bool,
     hosts: Mutex<Vec<String>>,
@@ -55,7 +58,7 @@ impl MockFactory {
             responses,
             complete_after_initial: false,
             qop,
-            session_cap: usize::MAX,
+            session_limits: SaslLimits::new(usize::MAX, usize::MAX, usize::MAX, usize::MAX),
             requires_tls: false,
             wrap_fails: false,
             hosts: Mutex::new(Vec::new()),
@@ -70,8 +73,8 @@ impl MockFactory {
         self
     }
 
-    pub(crate) fn with_session_cap(mut self, cap: usize) -> Self {
-        self.session_cap = cap;
+    pub(crate) fn with_session_limits(mut self, limits: SaslLimits) -> Self {
+        self.session_limits = limits;
         self
     }
 
@@ -129,7 +132,7 @@ impl SaslMechanismFactory for MockFactory {
             complete_after_initial: self.complete_after_initial,
             complete: false,
             qop: self.qop,
-            session_cap: self.session_cap,
+            session_limits: self.session_limits,
             wrap_fails: self.wrap_fails,
             wraps: self.wraps.clone(),
             unwraps: self.unwraps.clone(),
@@ -143,7 +146,7 @@ struct MockSession {
     complete_after_initial: bool,
     complete: bool,
     qop: Qop,
-    session_cap: usize,
+    session_limits: SaslLimits,
     wrap_fails: bool,
     wraps: Arc<AtomicUsize>,
     unwraps: Arc<AtomicUsize>,
@@ -178,8 +181,20 @@ impl SaslSession for MockSession {
         Ok(self.qop)
     }
 
-    fn max_frame_size(&self) -> usize {
-        self.session_cap
+    fn max_outgoing_plaintext(&self) -> usize {
+        self.session_limits.max_outgoing_plaintext()
+    }
+
+    fn max_outgoing_protected(&self) -> usize {
+        self.session_limits.max_outgoing_protected()
+    }
+
+    fn max_incoming_wire(&self) -> usize {
+        self.session_limits.max_incoming_wire()
+    }
+
+    fn max_incoming_plaintext(&self) -> usize {
+        self.session_limits.max_incoming_plaintext()
     }
 
     fn wrap(&mut self, message: &[u8]) -> Result<Vec<u8>, Error> {
@@ -298,5 +313,106 @@ pub(crate) fn auth_error_kind(error: &Error) -> AuthErrorKind {
     match error {
         Error::Auth(auth) => auth.kind(),
         other => panic!("expected an authentication error, got {other}"),
+    }
+}
+
+/// An IO wrapper that can fail a selected write or flush after the handshake.
+pub(crate) struct FaultyIo {
+    inner: DuplexStream,
+    state: Arc<FaultState>,
+}
+
+/// Arms and observes a [`FaultyIo`].
+pub(crate) struct FaultHandle {
+    state: Arc<FaultState>,
+}
+
+#[derive(Default)]
+struct FaultState {
+    write_calls: AtomicUsize,
+    fail_on_write: Mutex<Option<usize>>,
+    fail_flush: AtomicBool,
+}
+
+impl FaultyIo {
+    pub(crate) fn new(inner: DuplexStream) -> (Self, FaultHandle) {
+        let state = Arc::new(FaultState::default());
+        (
+            Self {
+                inner,
+                state: state.clone(),
+            },
+            FaultHandle { state },
+        )
+    }
+}
+
+impl FaultHandle {
+    /// Arms a failure on the `call`-th write after this call.
+    pub(crate) fn fail_write(&self, call: usize) {
+        self.state.write_calls.store(0, Ordering::SeqCst);
+        *self.state.fail_on_write.lock().unwrap() = Some(call);
+        self.state.fail_flush.store(false, Ordering::SeqCst);
+    }
+
+    /// Arms a failure on the next flush after this call.
+    pub(crate) fn fail_flush(&self) {
+        self.state.write_calls.store(0, Ordering::SeqCst);
+        *self.state.fail_on_write.lock().unwrap() = None;
+        self.state.fail_flush.store(true, Ordering::SeqCst);
+    }
+
+    /// Clears armed faults and resets the write counter.
+    pub(crate) fn reset(&self) {
+        self.state.write_calls.store(0, Ordering::SeqCst);
+        *self.state.fail_on_write.lock().unwrap() = None;
+        self.state.fail_flush.store(false, Ordering::SeqCst);
+    }
+
+    pub(crate) fn writes(&self) -> usize {
+        self.state.write_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl AsyncRead for FaultyIo {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for FaultyIo {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let call = this.state.write_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if *this.state.fail_on_write.lock().unwrap() == Some(call) {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "injected write failure",
+            )));
+        }
+        Pin::new(&mut this.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.state.fail_flush.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "injected flush failure",
+            )));
+        }
+        Pin::new(&mut this.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
     }
 }

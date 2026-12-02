@@ -7,8 +7,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 use tokio::time::timeout;
 
 use super::support::*;
-use crate::error::{AuthErrorKind, Error, ProtocolErrorKind};
-use crate::sasl::{LinkSecurity, Qop, SaslConfig, SaslTransport};
+use crate::error::{AuthErrorKind, Error, ProtocolErrorKind, TransportStage};
+use crate::sasl::{LinkSecurity, Qop, SaslConfig, SaslLimits, SaslTransport};
 
 async fn handshake_with(factory: Arc<MockFactory>, qop: Qop) -> (SaslTransport, DuplexStream) {
     let (client_io, mut server) = duplex(64 * 1024);
@@ -158,9 +158,10 @@ async fn outgoing_message_over_the_limit_fails_before_writing() {
         .send_message(&[0u8; 9])
         .await
         .expect_err("a message above the frame cap must fail");
+    assert!(!err.may_have_sent());
     assert!(matches!(
-        err,
-        Error::Protocol(ref protocol)
+        err.error(),
+        Error::Protocol(protocol)
             if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
 
@@ -172,8 +173,8 @@ async fn outgoing_message_over_the_limit_fails_before_writing() {
 async fn mechanism_session_cap_is_honored() {
     let (client_io, mut server) = duplex(64 * 1024);
     let factory = Arc::new(
-        MockFactory::new("MOCK", b"".to_vec(), vec![b"final".to_vec()], Qop::Auth)
-            .with_session_cap(4),
+        MockFactory::new("MOCK", b"".to_vec(), vec![b"final".to_vec()], Qop::AuthInt)
+            .with_session_limits(SaslLimits::new(4, usize::MAX, usize::MAX, usize::MAX)),
     );
     let config = SaslConfig::from_shared(factory);
     let server_task = tokio::spawn(async move {
@@ -198,9 +199,10 @@ async fn mechanism_session_cap_is_honored() {
         .send_message(b"hello")
         .await
         .expect_err("the mechanism session cap must be enforced");
+    assert!(!err.may_have_sent());
     assert!(matches!(
-        err,
-        Error::Protocol(ref protocol)
+        err.error(),
+        Error::Protocol(protocol)
             if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
     drop(transport);
@@ -343,7 +345,377 @@ async fn wrap_failure_is_a_message_protection_error() {
         .send_message(b"hello")
         .await
         .expect_err("a wrap failure must fail the message");
-    assert_eq!(auth_error_kind(&err), AuthErrorKind::MessageProtection);
+    assert!(!err.may_have_sent());
+    assert_eq!(
+        auth_error_kind(err.error()),
+        AuthErrorKind::MessageProtection
+    );
     drop(transport);
     server_task.await.unwrap();
+}
+
+async fn asymmetric_directions(qop: Qop) {
+    let (client_io, mut server) = duplex(256 * 1024);
+    let session_limits = SaslLimits::new(900, 1024, 64 * 1024, 63 * 1024);
+    let config_limits = SaslLimits::new(1024, 2048, 128 * 1024, 128 * 1024);
+    let factory = Arc::new(
+        MockFactory::new("MOCK", b"".to_vec(), vec![b"final".to_vec()], qop)
+            .with_session_limits(session_limits),
+    );
+    let config = SaslConfig::from_shared(factory).with_limits(config_limits);
+    let marker = match qop {
+        Qop::AuthConf => 0xa2,
+        _ => 0xa1,
+    };
+
+    let server_task = tokio::spawn(async move {
+        one_round_handshake(&mut server, "MOCK", b"", b"c1", b"final").await;
+
+        let frame = read_frame(&mut server).await;
+        assert_eq!(frame.len(), 901);
+        assert_eq!(frame[0], marker);
+        assert!(frame[1..].iter().all(|byte| *byte == b'a'));
+
+        // The peer is allowed to send a record that unwraps to more than our
+        // outbound wrap limit. RFC 4752 negotiates the two directions
+        // independently.
+        let mut payload = vec![marker];
+        payload.extend(std::iter::repeat_n(b'x', 4096));
+        write_frame(&mut server, &payload).await;
+    });
+
+    let mut transport = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        transport.limits(),
+        SaslLimits::new(900, 1024, 64 * 1024, 63 * 1024)
+    );
+
+    transport.send_message(&vec![b'a'; 900]).await.unwrap();
+    let reply = transport.receive_message().await.unwrap();
+    assert_eq!(reply.len(), 4096);
+    assert!(reply.iter().all(|byte| *byte == b'x'));
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn auth_int_directions_are_independent() {
+    asymmetric_directions(Qop::AuthInt).await;
+}
+
+#[tokio::test]
+async fn auth_conf_directions_are_independent() {
+    asymmetric_directions(Qop::AuthConf).await;
+}
+
+#[tokio::test]
+async fn configured_incoming_plaintext_cap_does_not_use_the_outgoing_cap() {
+    let (client_io, mut server) = duplex(64 * 1024);
+    let factory = Arc::new(MockFactory::new(
+        "MOCK",
+        b"".to_vec(),
+        vec![b"final".to_vec()],
+        Qop::AuthInt,
+    ));
+    let config =
+        SaslConfig::from_shared(factory).with_limits(SaslLimits::new(1024, 2048, 64 * 1024, 4));
+    let server_task = tokio::spawn(async move {
+        one_round_handshake(&mut server, "MOCK", b"", b"c1", b"final").await;
+        let mut payload = vec![0xa1];
+        payload.extend_from_slice(b"12345");
+        write_frame(&mut server, &payload).await;
+    });
+
+    let mut transport = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .unwrap();
+    let err = transport
+        .receive_message()
+        .await
+        .expect_err("the incoming plaintext cap must be enforced");
+    assert!(matches!(
+        err,
+        Error::Protocol(ref protocol)
+            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+    ));
+    drop(transport);
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn session_incoming_wire_limit_is_checked_before_allocation() {
+    let (client_io, mut server) = duplex(64 * 1024);
+    let factory = Arc::new(
+        MockFactory::new("MOCK", b"".to_vec(), vec![b"final".to_vec()], Qop::AuthInt)
+            .with_session_limits(SaslLimits::new(usize::MAX, usize::MAX, 8, usize::MAX)),
+    );
+    let config = SaslConfig::from_shared(factory);
+    let server_task = tokio::spawn(async move {
+        one_round_handshake(&mut server, "MOCK", b"", b"c1", b"final").await;
+        // Only the header is written; the client must reject it before
+        // reading or allocating a body.
+        server.write_all(&9i32.to_be_bytes()).await.unwrap();
+        server.flush().await.unwrap();
+    });
+
+    let mut transport = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .unwrap();
+    let err = transport
+        .receive_message()
+        .await
+        .expect_err("the session incoming wire cap must be enforced");
+    assert!(matches!(
+        err,
+        Error::Protocol(ref protocol)
+            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+    ));
+    drop(transport);
+    server_task.await.unwrap();
+}
+
+async fn faulty_transport(config: SaslConfig) -> (SaslTransport, FaultHandle, DuplexStream) {
+    let (client_io, mut server) = duplex(64 * 1024);
+    let (faulty, handle) = FaultyIo::new(client_io);
+    let server_task = tokio::spawn(async move {
+        one_round_handshake(&mut server, "MOCK", b"", b"c1", b"final").await;
+        server
+    });
+    let transport = SaslTransport::over_io(
+        faulty,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .unwrap();
+    let server = server_task.await.unwrap();
+    handle.reset();
+    (transport, handle, server)
+}
+
+#[tokio::test]
+async fn local_size_rejection_never_writes() {
+    let factory = Arc::new(MockFactory::new(
+        "MOCK",
+        b"".to_vec(),
+        vec![b"final".to_vec()],
+        Qop::Auth,
+    ));
+    let config = SaslConfig::from_shared(factory).with_max_frame_size(8);
+    let (mut transport, handle, _server) = faulty_transport(config).await;
+
+    let err = transport
+        .send_message(&[0u8; 9])
+        .await
+        .expect_err("the local size cap must reject the message");
+    assert!(!err.may_have_sent());
+    assert!(matches!(
+        err.error(),
+        Error::Protocol(protocol)
+            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+    ));
+    assert_eq!(handle.writes(), 0);
+}
+
+#[tokio::test]
+async fn local_wrap_failure_never_writes() {
+    let factory = Arc::new(
+        MockFactory::new("MOCK", b"".to_vec(), vec![b"final".to_vec()], Qop::AuthInt)
+            .with_wrap_failure(),
+    );
+    let config = SaslConfig::from_shared(factory);
+    let (mut transport, handle, _server) = faulty_transport(config).await;
+
+    let err = transport
+        .send_message(b"hello")
+        .await
+        .expect_err("the wrap failure must reject the message");
+    assert!(!err.may_have_sent());
+    assert_eq!(
+        auth_error_kind(err.error()),
+        AuthErrorKind::MessageProtection
+    );
+    assert_eq!(handle.writes(), 0);
+}
+
+#[tokio::test]
+async fn local_protected_size_rejection_never_writes() {
+    let factory = Arc::new(
+        MockFactory::new("MOCK", b"".to_vec(), vec![b"final".to_vec()], Qop::AuthInt)
+            .with_session_limits(SaslLimits::new(1024, 4, usize::MAX, usize::MAX)),
+    );
+    let config = SaslConfig::from_shared(factory);
+    let (mut transport, handle, _server) = faulty_transport(config).await;
+
+    let err = transport
+        .send_message(b"wrap")
+        .await
+        .expect_err("the protected size cap must reject the message");
+    assert!(!err.may_have_sent());
+    assert!(matches!(
+        err.error(),
+        Error::Protocol(protocol)
+            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+    ));
+    assert_eq!(handle.writes(), 0);
+}
+
+#[tokio::test]
+async fn prefix_io_failure_may_have_sent() {
+    let factory = Arc::new(MockFactory::new(
+        "MOCK",
+        b"".to_vec(),
+        vec![b"final".to_vec()],
+        Qop::Auth,
+    ));
+    let config = SaslConfig::from_shared(factory);
+    let (mut transport, handle, _server) = faulty_transport(config).await;
+    handle.fail_write(1);
+
+    let err = transport
+        .send_message(b"hello")
+        .await
+        .expect_err("the injected prefix write failure must fail the send");
+    assert!(err.may_have_sent());
+    match err.into_error() {
+        Error::Transport(transport) => {
+            assert_eq!(transport.stage(), TransportStage::Write);
+        }
+        other => panic!("expected a transport error, got {other}"),
+    }
+    assert_eq!(handle.writes(), 1);
+}
+
+#[tokio::test]
+async fn body_io_failure_may_have_sent() {
+    let factory = Arc::new(MockFactory::new(
+        "MOCK",
+        b"".to_vec(),
+        vec![b"final".to_vec()],
+        Qop::Auth,
+    ));
+    let config = SaslConfig::from_shared(factory);
+    let (mut transport, handle, _server) = faulty_transport(config).await;
+    handle.fail_write(2);
+
+    let err = transport
+        .send_message(b"hello")
+        .await
+        .expect_err("the injected body write failure must fail the send");
+    assert!(err.may_have_sent());
+    match err.error() {
+        Error::Transport(transport) => {
+            assert_eq!(transport.stage(), TransportStage::Write);
+        }
+        other => panic!("expected a transport error, got {other}"),
+    }
+    assert_eq!(handle.writes(), 2);
+}
+
+#[tokio::test]
+async fn flush_io_failure_may_have_sent() {
+    let factory = Arc::new(MockFactory::new(
+        "MOCK",
+        b"".to_vec(),
+        vec![b"final".to_vec()],
+        Qop::Auth,
+    ));
+    let config = SaslConfig::from_shared(factory);
+    let (mut transport, handle, _server) = faulty_transport(config).await;
+    handle.fail_flush();
+
+    let err = transport
+        .send_message(b"hello")
+        .await
+        .expect_err("the injected flush failure must fail the send");
+    assert!(err.may_have_sent());
+    match err.error() {
+        Error::Transport(transport) => {
+            assert_eq!(transport.stage(), TransportStage::Flush);
+        }
+        other => panic!("expected a transport error, got {other}"),
+    }
+    assert_eq!(handle.writes(), 2);
+}
+
+#[tokio::test]
+async fn session_incoming_plaintext_cap_is_enforced() {
+    let (client_io, mut server) = duplex(64 * 1024);
+    let factory = Arc::new(
+        MockFactory::new("MOCK", b"".to_vec(), vec![b"final".to_vec()], Qop::AuthInt)
+            .with_session_limits(SaslLimits::new(usize::MAX, usize::MAX, usize::MAX, 4)),
+    );
+    let config = SaslConfig::from_shared(factory);
+    let server_task = tokio::spawn(async move {
+        one_round_handshake(&mut server, "MOCK", b"", b"c1", b"final").await;
+        let mut payload = vec![0xa1];
+        payload.extend_from_slice(b"12345");
+        write_frame(&mut server, &payload).await;
+    });
+
+    let mut transport = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .unwrap();
+    let err = transport
+        .receive_message()
+        .await
+        .expect_err("the session incoming plaintext cap must be enforced");
+    assert!(matches!(
+        err,
+        Error::Protocol(ref protocol)
+            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+    ));
+    drop(transport);
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn configured_protected_size_rejection_never_writes() {
+    let factory = Arc::new(MockFactory::new(
+        "MOCK",
+        b"".to_vec(),
+        vec![b"final".to_vec()],
+        Qop::AuthInt,
+    ));
+    let config = SaslConfig::from_shared(factory).with_limits(SaslLimits::new(
+        1024,
+        4,
+        usize::MAX,
+        usize::MAX,
+    ));
+    let (mut transport, handle, _server) = faulty_transport(config).await;
+
+    let err = transport
+        .send_message(b"wrap")
+        .await
+        .expect_err("the configured protected size cap must reject the message");
+    assert!(!err.may_have_sent());
+    assert!(matches!(
+        err.error(),
+        Error::Protocol(protocol)
+            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+    ));
+    assert_eq!(handle.writes(), 0);
 }

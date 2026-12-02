@@ -46,11 +46,14 @@
 //!
 //! # Buffer and frame caps
 //!
-//! [`SaslConfig::max_frame_size`] caps the wire size of one protected data
-//! record and, together with a one MiB hard ceiling, one handshake payload.
-//! A mechanism can impose a smaller plaintext cap through
-//! [`SaslSession::max_frame_size`]. Incoming lengths are checked before any
-//! allocation, and a record that exceeds a cap fails the connection.
+//! [`SaslConfig::limits`] and [`SaslSession`] bound four independent sizes:
+//! outgoing plaintext, outgoing protected, incoming wire, and incoming
+//! plaintext. The transport applies the smaller config/session value in each
+//! direction. This matters for GSSAPI, where RFC 4752 negotiates the maximum
+//! output token each side can receive: a reply may legally unwrap to a larger
+//! plaintext than the largest message this side is able to wrap. Incoming wire
+//! lengths are checked before allocation, and a record that exceeds a cap
+//! fails the connection.
 
 mod plain;
 #[cfg(test)]
@@ -58,7 +61,7 @@ mod tests;
 mod transport;
 
 pub use plain::PlainMechanism;
-pub use transport::SaslTransport;
+pub use transport::{SaslSendError, SaslTransport};
 
 use std::fmt;
 use std::sync::Arc;
@@ -137,6 +140,125 @@ impl QopPolicy {
     }
 }
 
+/// Directional byte limits for one SASL connection.
+///
+/// The four limits are independent because SASL protection is not symmetric.
+/// RFC 4752, for example, negotiates the maximum `output_token` each side can
+/// receive: the peer's advertised value bounds outbound protected records,
+/// while the value we advertise bounds inbound records. Wrapping also changes
+/// the plaintext-to-protected size by a mechanism-specific amount, so one
+/// direction can accept a larger plaintext than the other can wrap.
+///
+/// A [`SaslConfig`] supplies application policy limits; a [`SaslSession`]
+/// supplies mechanism and negotiation limits. The transport applies the
+/// smaller value in each direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SaslLimits {
+    max_outgoing_plaintext: usize,
+    max_outgoing_protected: usize,
+    max_incoming_wire: usize,
+    max_incoming_plaintext: usize,
+}
+
+impl SaslLimits {
+    /// Creates directional limits.
+    ///
+    /// Each value is clamped to `i32::MAX`, the largest record the signed
+    /// four-byte SASL length prefix can describe.
+    pub fn new(
+        max_outgoing_plaintext: usize,
+        max_outgoing_protected: usize,
+        max_incoming_wire: usize,
+        max_incoming_plaintext: usize,
+    ) -> Self {
+        Self {
+            max_outgoing_plaintext: clamp_limit(max_outgoing_plaintext),
+            max_outgoing_protected: clamp_limit(max_outgoing_protected),
+            max_incoming_wire: clamp_limit(max_incoming_wire),
+            max_incoming_plaintext: clamp_limit(max_incoming_plaintext),
+        }
+    }
+
+    /// Creates limits with the same value in all four directions.
+    pub fn symmetric(max: usize) -> Self {
+        Self::new(max, max, max, max)
+    }
+
+    /// Returns the largest outbound plaintext message.
+    pub const fn max_outgoing_plaintext(&self) -> usize {
+        self.max_outgoing_plaintext
+    }
+
+    /// Returns the largest protected record this side may emit.
+    pub const fn max_outgoing_protected(&self) -> usize {
+        self.max_outgoing_protected
+    }
+
+    /// Returns the largest protected record this side may receive.
+    pub const fn max_incoming_wire(&self) -> usize {
+        self.max_incoming_wire
+    }
+
+    /// Returns the largest plaintext this side may restore from one record.
+    pub const fn max_incoming_plaintext(&self) -> usize {
+        self.max_incoming_plaintext
+    }
+
+    /// Sets the largest outbound plaintext message.
+    pub fn with_max_outgoing_plaintext(mut self, max: usize) -> Self {
+        self.max_outgoing_plaintext = clamp_limit(max);
+        self
+    }
+
+    /// Sets the largest protected record this side may emit.
+    pub fn with_max_outgoing_protected(mut self, max: usize) -> Self {
+        self.max_outgoing_protected = clamp_limit(max);
+        self
+    }
+
+    /// Sets the largest protected record this side may receive.
+    pub fn with_max_incoming_wire(mut self, max: usize) -> Self {
+        self.max_incoming_wire = clamp_limit(max);
+        self
+    }
+
+    /// Sets the largest plaintext this side may restore from one record.
+    pub fn with_max_incoming_plaintext(mut self, max: usize) -> Self {
+        self.max_incoming_plaintext = clamp_limit(max);
+        self
+    }
+
+    pub(crate) fn has_zero_limit(&self) -> bool {
+        self.max_outgoing_plaintext == 0
+            || self.max_outgoing_protected == 0
+            || self.max_incoming_wire == 0
+            || self.max_incoming_plaintext == 0
+    }
+}
+
+impl Default for SaslLimits {
+    fn default() -> Self {
+        Self::symmetric(DEFAULT_MAX_FRAME_SIZE)
+    }
+}
+
+impl fmt::Display for SaslLimits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "out-plaintext={} out-protected={} in-wire={} in-plaintext={}",
+            self.max_outgoing_plaintext,
+            self.max_outgoing_protected,
+            self.max_incoming_wire,
+            self.max_incoming_plaintext
+        )
+    }
+}
+
+fn clamp_limit(limit: usize) -> usize {
+    limit.min(i32::MAX as usize)
+}
+
 /// The confidentiality of a byte stream handed to [`SaslTransport::over_io`].
 ///
 /// `Confidential` means the caller has completed TLS (or an equivalent
@@ -200,6 +322,10 @@ pub trait SaslMechanismFactory: Send + Sync {
 /// session never observes the state of another connection. Methods return
 /// [`Error::Auth`] for negotiation, challenge, QOP, and message-protection
 /// failures.
+///
+/// The directional limits below are consulted for `auth-int` and `auth-conf`,
+/// where records are wrapped. `auth` does not wrap, so its only bounds are the
+/// configured transport limits.
 pub trait SaslSession: Send {
     /// Returns the initial response sent after the `START` message.
     ///
@@ -224,11 +350,44 @@ pub trait SaslSession: Send {
     /// enforces the configured [`QopPolicy`].
     fn negotiated_qop(&self) -> Result<Qop, Error>;
 
-    /// Returns the largest plaintext message this mechanism can protect.
+    /// Returns the largest outbound plaintext message this session can wrap.
     ///
-    /// The effective plaintext limit is this value capped by
-    /// [`SaslConfig::max_frame_size`]. The default imposes no mechanism cap.
-    fn max_frame_size(&self) -> usize {
+    /// For GSSAPI this is derived from the peer's RFC 4752 receive limit with
+    /// `GSS_Wrap_size_limit`, so it can be smaller than
+    /// [`SaslSession::max_incoming_plaintext`]. The transport takes the smaller
+    /// of this value and the configured outbound plaintext limit. The default
+    /// imposes no mechanism cap.
+    fn max_outgoing_plaintext(&self) -> usize {
+        usize::MAX
+    }
+
+    /// Returns the largest protected record this session may emit.
+    ///
+    /// For GSSAPI this is the peer's advertised maximum `output_token` from
+    /// RFC 4752. The transport takes the smaller of this value and the
+    /// configured outbound protected limit. The default imposes no mechanism
+    /// cap.
+    fn max_outgoing_protected(&self) -> usize {
+        usize::MAX
+    }
+
+    /// Returns the largest protected record this session may receive.
+    ///
+    /// For GSSAPI this is the maximum `output_token` we advertised to the peer
+    /// during RFC 4752 negotiation. It bounds the wire length before any
+    /// allocation. The default imposes no mechanism cap.
+    fn max_incoming_wire(&self) -> usize {
+        usize::MAX
+    }
+
+    /// Returns the largest plaintext this session may restore from one record.
+    ///
+    /// This is deliberately independent of
+    /// [`SaslSession::max_outgoing_plaintext`]: if the peer may send larger
+    /// protected records than this side can produce, the unwrapped plaintext
+    /// may be larger than what this side can wrap. The default imposes no
+    /// mechanism cap.
+    fn max_incoming_plaintext(&self) -> usize {
         usize::MAX
     }
 
@@ -266,7 +425,7 @@ pub(crate) fn message_protection_error(message: impl Into<String>) -> Error {
 pub struct SaslConfig {
     factory: Arc<dyn SaslMechanismFactory>,
     qop_policy: QopPolicy,
-    max_frame_size: usize,
+    limits: SaslLimits,
 }
 
 impl SaslConfig {
@@ -280,7 +439,7 @@ impl SaslConfig {
         Self {
             factory,
             qop_policy: QopPolicy::default(),
-            max_frame_size: DEFAULT_MAX_FRAME_SIZE,
+            limits: SaslLimits::default(),
         }
     }
 
@@ -290,14 +449,20 @@ impl SaslConfig {
         self
     }
 
-    /// Sets the maximum wire size of one protected data record.
+    /// Sets all four directional limits to the same value.
     ///
-    /// The default is 128 MiB. This also caps one handshake payload together
-    /// with a one MiB hard ceiling. Values above `i32::MAX` are clamped to the
-    /// largest record the signed four-byte length prefix can describe. Zero is
-    /// rejected when a connection is opened.
+    /// This is a convenient starting point for peers whose protection is
+    /// symmetric. Use [`SaslConfig::with_limits`] when the negotiated
+    /// directions differ, as they can for GSSAPI under RFC 4752. Each value is
+    /// clamped to `i32::MAX`; zero is rejected when a connection is opened.
     pub fn with_max_frame_size(mut self, max_frame_size: usize) -> Self {
-        self.max_frame_size = max_frame_size.min(i32::MAX as usize);
+        self.limits = SaslLimits::symmetric(max_frame_size);
+        self
+    }
+
+    /// Sets the directional limits.
+    pub fn with_limits(mut self, limits: SaslLimits) -> Self {
+        self.limits = limits;
         self
     }
 
@@ -321,9 +486,12 @@ impl SaslConfig {
         self.factory.requires_confidential_transport()
     }
 
-    /// Returns the configured maximum wire record size.
-    pub fn max_frame_size(&self) -> usize {
-        self.max_frame_size
+    /// Returns the configured directional limits.
+    ///
+    /// The transport applies the smaller of these and the session limits in
+    /// each direction.
+    pub fn limits(&self) -> SaslLimits {
+        self.limits
     }
 
     pub(crate) fn factory(&self) -> &dyn SaslMechanismFactory {
@@ -331,7 +499,7 @@ impl SaslConfig {
     }
 
     pub(crate) fn validate(&self) -> Result<(), Error> {
-        if self.max_frame_size == 0 {
+        if self.limits.has_zero_limit() {
             return Err(Error::Config(ConfigError::ZeroMaxFrameSize));
         }
         Ok(())
@@ -344,7 +512,7 @@ impl fmt::Debug for SaslConfig {
             .field("mechanism", &self.mechanism_name())
             .field("identity", &self.identity())
             .field("qop_policy", &self.qop_policy)
-            .field("max_frame_size", &self.max_frame_size)
+            .field("limits", &self.limits)
             .finish()
     }
 }

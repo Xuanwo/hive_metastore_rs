@@ -1,11 +1,12 @@
 //! The TSASL handshake and message transport.
 
+use std::error::Error as StdError;
 use std::fmt;
 use std::io;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use super::{LinkSecurity, Qop, SaslConfig, SaslSession};
+use super::{LinkSecurity, Qop, SaslConfig, SaslLimits, SaslSession};
 use crate::error::{
     AuthError, AuthErrorKind, ConfigError, Error, ProtocolError, ProtocolErrorKind, TransportError,
     TransportStage,
@@ -40,16 +41,17 @@ const MAX_HANDSHAKE_ROUNDS: usize = 32;
 /// over an already-connected [`Transport`], which is useful when the caller
 /// owns endpoint selection or dialing.
 ///
-/// After a successful handshake, an I/O error from `send_message` may mean
-/// that part of the record reached the peer. A failed `receive_message` leaves
-/// the reply boundary unknown. Both cases require discarding the connection.
+/// After a successful handshake, [`send_message`](Self::send_message) reports
+/// whether a failure happened before any record byte was written; an I/O
+/// failure may have delivered part of the record. A failed
+/// [`receive_message`](Self::receive_message) leaves the reply boundary
+/// unknown. Every send or receive error requires discarding the connection.
 pub struct SaslTransport {
     io: Box<dyn MessageIo>,
     session: Box<dyn SaslSession>,
     mechanism_name: String,
     qop: Qop,
-    max_frame_size: usize,
-    max_plaintext: usize,
+    limits: SaslLimits,
 }
 
 impl SaslTransport {
@@ -134,89 +136,91 @@ impl SaslTransport {
         validate_mechanism_name(&mechanism_name)?;
 
         let mut session = sasl.factory().create_session(host)?;
-        let handshake_cap = sasl.max_frame_size().min(HANDSHAKE_MAX_PAYLOAD);
+        let config_limits = sasl.limits();
         perform_handshake(
             io.as_mut(),
             session.as_mut(),
             &mechanism_name,
-            handshake_cap,
+            config_limits
+                .max_outgoing_plaintext()
+                .min(HANDSHAKE_MAX_PAYLOAD),
+            config_limits
+                .max_incoming_plaintext()
+                .min(HANDSHAKE_MAX_PAYLOAD),
         )
         .await?;
 
         let qop = session.negotiated_qop()?;
         sasl.qop_policy().check(qop)?;
-
-        let mechanism_cap = session.max_frame_size();
-        if mechanism_cap == 0 {
-            return Err(Error::Config(ConfigError::ZeroMaxFrameSize));
-        }
-        let max_plaintext = sasl.max_frame_size().min(mechanism_cap);
+        let limits = effective_limits(qop, config_limits, session.as_ref())?;
 
         Ok(Self {
             io,
             session,
             mechanism_name,
             qop,
-            max_frame_size: sasl.max_frame_size(),
-            max_plaintext,
+            limits,
         })
     }
 
     /// Sends exactly one Thrift message as one TSASL record.
     ///
     /// For `auth-int` and `auth-conf` the message is wrapped before it is
-    /// framed. Message size and protected size are checked against the
-    /// negotiated limits before any byte is written. Once writing starts, an
-    /// error leaves the record partially written; the caller must treat the
-    /// message as possibly delivered and discard the connection.
-    pub async fn send_message(&mut self, message: &[u8]) -> Result<(), Error> {
-        if message.len() > self.max_plaintext {
-            return Err(resource_limit(format!(
-                "a {}-byte message exceeds the {} byte SASL plaintext limit",
+    /// framed. Outgoing plaintext and protected sizes are checked against the
+    /// directional limits before the length prefix is written. A
+    /// [`SaslSendError`] reports whether any byte could have reached the peer;
+    /// a wrapping failure reports `false` but may still have changed the
+    /// session, so every send error requires discarding the connection.
+    pub async fn send_message(&mut self, message: &[u8]) -> Result<(), SaslSendError> {
+        if message.len() > self.limits.max_outgoing_plaintext() {
+            return Err(SaslSendError::local(resource_limit(format!(
+                "a {}-byte message exceeds the {} byte SASL outgoing plaintext limit",
                 message.len(),
-                self.max_plaintext
-            )));
+                self.limits.max_outgoing_plaintext()
+            ))));
         }
 
         let protected = if self.qop == Qop::Auth {
             None
         } else {
-            Some(self.session.wrap(message)?)
+            Some(self.session.wrap(message).map_err(SaslSendError::local)?)
         };
         let frame = protected.as_deref().unwrap_or(message);
-        if frame.len() > self.max_frame_size {
-            return Err(resource_limit(format!(
-                "a {}-byte protected message exceeds the {} byte SASL frame limit",
+        if frame.len() > self.limits.max_outgoing_protected() {
+            return Err(SaslSendError::local(resource_limit(format!(
+                "a {}-byte protected message exceeds the {} byte SASL outgoing protected limit",
                 frame.len(),
-                self.max_frame_size
-            )));
+                self.limits.max_outgoing_protected()
+            ))));
         }
 
         let length = i32::try_from(frame.len()).map_err(|_| {
-            resource_limit(format!(
+            SaslSendError::local(resource_limit(format!(
                 "a {}-byte SASL frame cannot be length prefixed",
                 frame.len()
-            ))
+            )))
         })?;
         self.io
             .write_all(&length.to_be_bytes())
             .await
-            .map_err(|err| transport_error(TransportStage::Write, err))?;
+            .map_err(|err| SaslSendError::after_io(transport_error(TransportStage::Write, err)))?;
         self.io
             .write_all(frame)
             .await
-            .map_err(|err| transport_error(TransportStage::Write, err))?;
+            .map_err(|err| SaslSendError::after_io(transport_error(TransportStage::Write, err)))?;
         self.io
             .flush()
             .await
-            .map_err(|err| transport_error(TransportStage::Flush, err))
+            .map_err(|err| SaslSendError::after_io(transport_error(TransportStage::Flush, err)))
     }
 
     /// Receives exactly one Thrift message from one TSASL record.
     ///
-    /// The four-byte length is validated before allocation. For `auth-int` and
-    /// `auth-conf` the record is unwrapped before it is returned. A successful
-    /// call never consumes bytes from the following record.
+    /// The four-byte length is validated against the incoming wire limit
+    /// before allocation. For `auth-int` and `auth-conf` the record is
+    /// unwrapped before it is returned; the resulting plaintext is checked
+    /// against the incoming plaintext limit, not the outbound wrap limit. A
+    /// successful call never consumes bytes from the following record.
     pub async fn receive_message(&mut self) -> Result<Vec<u8>, Error> {
         let mut header = [0u8; 4];
         self.io
@@ -230,10 +234,10 @@ impl SaslTransport {
             )));
         }
         let length = length as usize;
-        if length > self.max_frame_size {
+        if length > self.limits.max_incoming_wire() {
             return Err(resource_limit(format!(
-                "a {length}-byte SASL frame exceeds the {} byte limit",
-                self.max_frame_size
+                "a {length}-byte SASL frame exceeds the {} byte incoming wire limit",
+                self.limits.max_incoming_wire()
             )));
         }
 
@@ -248,11 +252,11 @@ impl SaslTransport {
         } else {
             self.session.unwrap(&frame)?
         };
-        if message.len() > self.max_plaintext {
+        if message.len() > self.limits.max_incoming_plaintext() {
             return Err(resource_limit(format!(
-                "a {}-byte message exceeds the {} byte SASL plaintext limit",
+                "a {}-byte message exceeds the {} byte SASL incoming plaintext limit",
                 message.len(),
-                self.max_plaintext
+                self.limits.max_incoming_plaintext()
             )));
         }
         Ok(message)
@@ -268,9 +272,12 @@ impl SaslTransport {
         &self.mechanism_name
     }
 
-    /// Returns the maximum wire size of one protected record.
-    pub fn max_frame_size(&self) -> usize {
-        self.max_frame_size
+    /// Returns the effective directional limits for this connection.
+    ///
+    /// These are the smaller of the configured limits and, for protected
+    /// connections, the negotiated session limits.
+    pub fn limits(&self) -> SaslLimits {
+        self.limits
     }
 
     /// Shuts down the underlying connection.
@@ -289,9 +296,71 @@ impl fmt::Debug for SaslTransport {
         f.debug_struct("SaslTransport")
             .field("mechanism", &self.mechanism_name)
             .field("qop", &self.qop)
-            .field("max_frame_size", &self.max_frame_size)
-            .field("max_plaintext", &self.max_plaintext)
+            .field("limits", &self.limits)
             .finish_non_exhaustive()
+    }
+}
+
+/// A failed SASL message send.
+///
+/// [`may_have_sent`](Self::may_have_sent) is `false` only when validation,
+/// wrapping, or a size check rejected the message before the four-byte length
+/// prefix was written. An I/O failure at any later point reports `true`.
+///
+/// A wrapping failure reports `false` before any I/O but can still change the
+/// session state. Callers must discard the connection after every send error,
+/// even when `may_have_sent` is `false`.
+#[derive(Debug)]
+pub struct SaslSendError {
+    error: Error,
+    may_have_sent: bool,
+}
+
+impl SaslSendError {
+    fn local(error: Error) -> Self {
+        Self {
+            error,
+            may_have_sent: false,
+        }
+    }
+
+    fn after_io(error: Error) -> Self {
+        Self {
+            error,
+            may_have_sent: true,
+        }
+    }
+
+    /// Returns the underlying error.
+    pub fn error(&self) -> &Error {
+        &self.error
+    }
+
+    /// Consumes this error and returns the underlying error.
+    pub fn into_error(self) -> Error {
+        self.error
+    }
+
+    /// Returns whether any byte of the record could have reached the peer.
+    ///
+    /// `false` means the failure happened before the length prefix was
+    /// written. It is safe to fail over a mutating RPC in that case, but the
+    /// connection must still be discarded because wrapping may have changed
+    /// the session state.
+    pub fn may_have_sent(&self) -> bool {
+        self.may_have_sent
+    }
+}
+
+impl fmt::Display for SaslSendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl StdError for SaslSendError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        Some(&self.error)
     }
 }
 
@@ -347,12 +416,13 @@ async fn perform_handshake(
     io: &mut dyn MessageIo,
     session: &mut dyn SaslSession,
     mechanism_name: &str,
-    max_payload: usize,
+    max_write_payload: usize,
+    max_read_payload: usize,
 ) -> Result<(), Error> {
     // Compute the initial response before START so a failing or oversized
     // mechanism does not leave a half-open negotiation on the wire.
     let initial_response = session.initial_response()?;
-    check_payload_len(&initial_response, max_payload)?;
+    check_payload_len(&initial_response, max_write_payload)?;
     let initial_status = if session.is_complete() {
         SaslStatus::Complete
     } else {
@@ -363,10 +433,10 @@ async fn perform_handshake(
         io,
         SaslStatus::Start,
         mechanism_name.as_bytes(),
-        max_payload,
+        max_write_payload,
     )
     .await?;
-    write_sasl_message(io, initial_status, &initial_response, max_payload).await?;
+    write_sasl_message(io, initial_status, &initial_response, max_write_payload).await?;
 
     let mut last_status = None;
     let mut rounds = 0;
@@ -378,7 +448,7 @@ async fn perform_handshake(
             )));
         }
 
-        let (status, challenge) = read_sasl_message(io, max_payload).await?;
+        let (status, challenge) = read_sasl_message(io, max_read_payload).await?;
         check_negotiation_status(status, &challenge)?;
 
         let response = session.evaluate_challenge(&challenge)?;
@@ -397,14 +467,14 @@ async fn perform_handshake(
         } else {
             SaslStatus::Ok
         };
-        write_sasl_message(io, response_status, &response, max_payload).await?;
+        write_sasl_message(io, response_status, &response, max_write_payload).await?;
         last_status = Some(SaslStatus::Ok);
     }
 
     // A client that is complete still waits for the server's final COMPLETE,
     // unless the server already sent it as the last challenge.
     if last_status != Some(SaslStatus::Complete) {
-        let (status, payload) = read_sasl_message(io, max_payload).await?;
+        let (status, payload) = read_sasl_message(io, max_read_payload).await?;
         if status != SaslStatus::Complete {
             check_negotiation_status(status, &payload)?;
             return Err(malformed(format!(
@@ -499,6 +569,46 @@ async fn read_sasl_message(
         .await
         .map_err(|err| transport_error(TransportStage::Read, err))?;
     Ok((status, payload))
+}
+
+fn effective_limits(
+    qop: Qop,
+    config: SaslLimits,
+    session: &dyn SaslSession,
+) -> Result<SaslLimits, Error> {
+    if qop == Qop::Auth {
+        // RFC 4752 sets the advertised buffer size to zero when no security
+        // layer is selected. Protected-token limits do not apply without
+        // wrapping, so the configured transport limits are the whole contract.
+        return Ok(config);
+    }
+
+    let session_limits = SaslLimits::new(
+        session.max_outgoing_plaintext(),
+        session.max_outgoing_protected(),
+        session.max_incoming_wire(),
+        session.max_incoming_plaintext(),
+    );
+    if session_limits.has_zero_limit() {
+        return Err(auth_negotiation(
+            "the SASL session advertises a zero directional limit for a protected connection",
+        ));
+    }
+
+    Ok(SaslLimits::new(
+        config
+            .max_outgoing_plaintext()
+            .min(session_limits.max_outgoing_plaintext()),
+        config
+            .max_outgoing_protected()
+            .min(session_limits.max_outgoing_protected()),
+        config
+            .max_incoming_wire()
+            .min(session_limits.max_incoming_wire()),
+        config
+            .max_incoming_plaintext()
+            .min(session_limits.max_incoming_plaintext()),
+    ))
 }
 
 fn validate_mechanism_name(name: &str) -> Result<(), Error> {

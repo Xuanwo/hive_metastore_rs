@@ -272,9 +272,11 @@ impl Transport {
     /// transport has no frame boundaries; use it directly instead.
     ///
     /// This is the reply boundary for framed RPCs: decoding a reply through
-    /// the returned reader cannot consume bytes from the next frame. If the
-    /// previous frame was not fully consumed, this returns
-    /// [`io::ErrorKind::InvalidData`] and the connection must be discarded.
+    /// the returned reader cannot consume bytes from the next frame. Pass
+    /// [`TransportFrameReader::frame_len`] as the framed message length to the
+    /// wire decoder. If the previous frame was not fully consumed, this
+    /// returns [`io::ErrorKind::InvalidData`] and the connection must be
+    /// discarded.
     pub async fn next_frame(&mut self) -> io::Result<Option<TransportFrameReader<'_>>> {
         match &mut self.inner {
             TransportInner::Framed(framed) => Ok(framed
@@ -300,6 +302,14 @@ pub struct TransportFrameReader<'a> {
 }
 
 impl TransportFrameReader<'_> {
+    /// Returns the frame payload length, excluding the four-byte prefix.
+    ///
+    /// This is the length to pass to a framed wire decoder. It is stable for
+    /// the lifetime of the reader.
+    pub fn frame_len(&self) -> usize {
+        self.inner.frame_len()
+    }
+
     /// Returns the number of payload bytes not yet consumed.
     pub fn remaining(&self) -> usize {
         self.inner.remaining()

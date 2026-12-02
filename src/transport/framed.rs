@@ -149,9 +149,10 @@ impl<S> Framed<S> {
         S: AsyncRead + Unpin,
     {
         match std::future::poll_fn(|cx| self.poll_next_frame(cx)).await? {
-            Some(remaining) => Ok(Some(FrameReader {
+            Some(frame_len) => Ok(Some(FrameReader {
                 framed: self,
-                remaining,
+                frame_len,
+                remaining: frame_len,
             })),
             None => Ok(None),
         }
@@ -255,10 +256,21 @@ impl<S> Framed<S> {
 #[derive(Debug)]
 pub struct FrameReader<'a, S> {
     framed: &'a mut Framed<S>,
+    /// Total payload length of the frame, excluding the length prefix.
+    frame_len: usize,
+    /// Payload bytes not yet consumed.
     remaining: usize,
 }
 
 impl<S> FrameReader<'_, S> {
+    /// Returns the frame payload length, excluding the four-byte prefix.
+    ///
+    /// This is the length the wire decoder must be given for this frame. It is
+    /// stable for the lifetime of the reader.
+    pub fn frame_len(&self) -> usize {
+        self.frame_len
+    }
+
     /// Returns the number of payload bytes not yet consumed.
     pub fn remaining(&self) -> usize {
         self.remaining

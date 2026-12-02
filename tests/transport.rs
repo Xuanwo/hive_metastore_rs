@@ -306,6 +306,7 @@ async fn transport_next_frame_reads_one_frame_at_a_time() {
 
     {
         let mut first = transport.next_frame().await.unwrap().unwrap();
+        assert_eq!(first.frame_len(), 4);
         let mut payload = Vec::new();
         first.read_to_end(&mut payload).await.unwrap();
         assert_eq!(payload, b"ping");

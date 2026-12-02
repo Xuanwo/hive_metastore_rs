@@ -29,29 +29,24 @@ environment. The repository-side identity is:
 
 Verify the `hive_metastore` entry under the crate's
 **Settings → Trusted Publishing** page before tagging. The
-`hive_metastore_kerberos` entry is added during its first-publish bootstrap
-below. The `release` environment exists in the GitHub repository; the
-environment name is part of the token exchange check.
+`hive_metastore_kerberos` entry can be added only after its separate first
+publication is approved and completed. The `release` environment exists in the
+GitHub repository; the environment name is part of the token exchange check.
 
-## First publish of a new crate
+## First publication is pending
 
-crates.io requires a crate to exist before trusted publishing can be configured
-for it. The first publish of `hive_metastore_kerberos` therefore cannot use the
-normal tag workflow. Because the workflow stops before any core upload when the
-companion is missing, finish the bootstrap before the first release tag:
+`hive_metastore_kerberos` has no crates.io record. crates.io requires an
+initial publication with an API token before trusted publishing can be
+configured for it. That first publication is a separate maintainer decision;
+this repository does not automate it, add a token path, or assume a local
+token.
 
-1. From a clean checkout at the release commit, publish `hive_metastore` with a
-   one-time crates.io API token.
-2. Publish `hive_metastore_kerberos` with the same token.
-3. Add the `Xuanwo/hive_metastore_rs` / `publish.yml` / `release` trusted
-   publisher to `hive_metastore_kerberos` on crates.io.
-4. Revoke the one-time token and remove it from the local environment.
-5. Push the release tag. The tag workflow verifies both published archives and
-   creates the GitHub release without uploading a crate.
-
-Do not commit a token, add a long-lived token secret to the repository, or
-assume a local token exists on a build host. Later releases use the tag
-workflow and its short-lived OIDC token for both crates.
+Until that decision is made and the companion exists, the tag workflow stops
+before any core upload. Any approved bootstrap must preserve dependency order:
+`hive_metastore` must be available before `hive_metastore_kerberos`. After the
+companion exists and its trusted publisher is configured for
+`Xuanwo/hive_metastore_rs` / `publish.yml` / `release`, later releases use the
+tag workflow and its short-lived OIDC token for both crates.
 
 ## Publication order and registry propagation
 
@@ -75,18 +70,26 @@ works before `hive_metastore 0.4.0` is on crates.io. Use it for local package
 validation; a companion-only `cargo package -p hive_metastore_kerberos` still
 resolves its registry dependency and fails until the core version is published.
 
-When a version is already published, the workflow does not skip it blindly.
-It verifies:
+When a version is already published, the workflow does not compare a fresh
+local package's checksum: a clean repackage can resolve a different lockfile or
+use a different toolchain. The stable identity is the published archive plus
+the tag payload. It verifies:
 
 - the exact version is present and unyanked in the crates.io sparse index;
-- the sparse-index checksum equals the locally packaged archive checksum;
-- the downloaded crates.io archive checksum equals the same value;
+- the downloaded crates.io archive checksum equals the index checksum;
+- the package name and version match the requested crate;
 - the archive's `.cargo_vcs_info.json` revision equals the approved tag commit
-  and the archive was not built from a dirty tree.
+  and the archive was not built from a dirty tree;
+- every committed payload file in the archive equals the tag content.
+  Generated `Cargo.lock`, normalized `Cargo.toml`, and
+  `.cargo_vcs_info.json` are not part of the stable payload identity.
 
-A mismatch fails the job instead of reusing an unknown publication. The GitHub
-release step verifies an existing release's tag and target, and uses
-`--verify-tag` when creating a release so it cannot create a new tag.
+A mismatch fails the job instead of reusing an unknown publication. A 200
+response with an unreadable or incomplete index is an error, never an absent
+version; only a true 404 or a valid parsed index without the target version
+authorizes that outcome. The GitHub release step verifies an existing release's
+tag and target, and uses `--verify-tag` when creating a release so it cannot
+create a new tag.
 
 ## Pre-release checks
 

@@ -3,8 +3,9 @@
 # Release helpers for the crate publication workflow.
 #
 # The functions in this file deliberately keep registry reads separate from
-# package assembly. A transient network failure must never look like "this
-# version is not published", because that would start an upload.
+# package assembly. A transient network failure or an unreadable index document
+# must never look like "this version is not published", because that would
+# start an upload.
 
 set -euo pipefail
 
@@ -56,17 +57,36 @@ fetch_index() {
     http_get "$index_base/$(index_path "$name")" "$out"
 }
 
-# Prints the index JSON entry for an exact version, or nothing.
+# A 200 response is usable only when every line is a complete index entry.
+# Parse errors and schema mismatches are registry failures, not an absent
+# version.
+validate_index_file() {
+    local index_file=$1
+    jq -s -e '
+        length > 0 and
+        all(.[];
+            type == "object" and
+            (.name | type == "string") and
+            (.vers | type == "string") and
+            (.cksum | type == "string") and
+            (.yanked | type == "boolean")
+        )
+    ' "$index_file" >/dev/null 2>&1
+}
+
+# Prints the index JSON entry for an exact version, or nothing. The caller must
+# validate the file first.
 index_entry() {
     local index_file=$1 version=$2
     jq -c --arg version "$version" 'select(.vers == $version)' "$index_file" \
         | head -n 1
 }
 
-# Prints published, absent, or yanked. Returns 2 for a transient response so
-# the caller can fail instead of treating it as an absent version.
+# Prints published, absent, or yanked. Returns 2 for a transient response or an
+# unreadable index document so the caller can fail instead of treating it as an
+# absent version.
 version_state() {
-    local name=$1 version=$2 tmp status entry state
+    local name=$1 version=$2 tmp status entry
     tmp="$(mktemp)"
     status="$(fetch_index "$name" "$tmp")"
     if [ "$status" != 200 ]; then
@@ -83,6 +103,11 @@ version_state() {
         esac
     fi
 
+    if ! validate_index_file "$tmp"; then
+        rm -f "$tmp"
+        log "unreadable crates.io index document for ${name}"
+        return 2
+    fi
     entry="$(index_entry "$tmp" "$version")"
     rm -f "$tmp"
     if [ -z "$entry" ]; then
@@ -95,11 +120,16 @@ version_state() {
 }
 
 # Returns 0 when the crate exists in the index, 1 when it does not, and 2 for
-# a transient registry failure.
+# a transient or unreadable index.
 require_crate() {
     local name=$1 tmp status
     tmp="$(mktemp)"
     status="$(fetch_index "$name" "$tmp")"
+    if [ "$status" = 200 ] && ! validate_index_file "$tmp"; then
+        rm -f "$tmp"
+        log "unreadable crates.io index document for ${name}"
+        return 2
+    fi
     rm -f "$tmp"
     case "$status" in
         200) return 0 ;;
@@ -118,6 +148,10 @@ await_index() {
         tmp="$(mktemp)"
         status="$(fetch_index "$name" "$tmp")"
         if [ "$status" = 200 ]; then
+            if ! validate_index_file "$tmp"; then
+                rm -f "$tmp"
+                die "crates.io index document for ${name} is unreadable"
+            fi
             entry="$(index_entry "$tmp" "$version")"
             rm -f "$tmp"
             if [ -n "$entry" ]; then
@@ -141,13 +175,54 @@ await_index() {
     die "${name} ${version} did not become visible and unyanked in the crates.io index"
 }
 
-# Verifies that a locally packaged archive has clean VCS metadata for the
-# approved tag commit, then prints its SHA-256.
-verify_local_archive() {
-    local name=$1 version=$2 tag_sha=$3 archive=$4 vcs sha dirty
-    [ -f "$archive" ] || die "local package is missing: ${archive}"
+# Returns the repository-relative manifest path for a workspace package.
+package_manifest_path() {
+    local name=$1 metadata manifest root
+    metadata="$(cargo metadata --no-deps --format-version 1)"
+    manifest="$(jq -r --arg name "$name" \
+        '.packages[] | select(.name == $name) | .manifest_path' <<<"$metadata" \
+        | head -n 1)"
+    [ -n "$manifest" ] || die "cannot locate the ${name} package manifest"
+    root="$(git rev-parse --show-toplevel)"
+    case "$manifest" in
+        "$root"/*) printf '%s\n' "${manifest#"$root"/}" ;;
+        *) die "package manifest ${manifest} is outside ${root}" ;;
+    esac
+}
+
+# Verifies the stable identity of a crate archive:
+# - package name and version from the normalized manifest;
+# - a clean VCS revision matching the approved tag;
+# - every committed payload entry matching the tag content.
+#
+# Cargo.lock, the normalized Cargo.toml, and .cargo_vcs_info.json are generated
+# per invocation and are therefore not part of the stable payload identity. A
+# clean repackage may resolve a different lockfile or use a different
+# toolchain while still representing the same source.
+verify_archive_payload() {
+    local name=$1 version=$2 tag_sha=$3 archive=$4
+    local prefix="${name}-${version}/" manifest pkg_name pkg_version
+    local vcs sha dirty manifest_rel count=0 entry rel archive_hash git_hash
+
+    [ -f "$archive" ] || die "package archive is missing: ${archive}"
+
+    manifest="$(tar -xOf "$archive" "${prefix}Cargo.toml")" || \
+        die "${archive} has no ${prefix}Cargo.toml"
+    pkg_name="$(awk -F' = ' '
+        /^\[package\]/ { in_package = 1; next }
+        /^\[/ { in_package = 0 }
+        in_package && $1 == "name" { gsub(/"/, "", $2); print $2; exit }
+    ' <<<"$manifest")"
+    pkg_version="$(awk -F' = ' '
+        /^\[package\]/ { in_package = 1; next }
+        /^\[/ { in_package = 0 }
+        in_package && $1 == "version" { gsub(/"/, "", $2); print $2; exit }
+    ' <<<"$manifest")"
+    [ "$pkg_name" = "$name" ] || die "${archive} package name is ${pkg_name}, expected ${name}"
+    [ "$pkg_version" = "$version" ] || die "${archive} package version is ${pkg_version}, expected ${version}"
+
     vcs="$(mktemp)"
-    if ! tar -xOf "$archive" "${name}-${version}/.cargo_vcs_info.json" >"$vcs"; then
+    if ! tar -xOf "$archive" "${prefix}.cargo_vcs_info.json" >"$vcs"; then
         rm -f "$vcs"
         die "${archive} has no .cargo_vcs_info.json"
     fi
@@ -156,6 +231,47 @@ verify_local_archive() {
     rm -f "$vcs"
     [ "$sha" = "$tag_sha" ] || die "${archive} VCS revision ${sha} is not ${tag_sha}"
     [ "$dirty" = false ] || die "${archive} was packaged from a dirty tree"
+
+    manifest_rel="$(package_manifest_path "$name")"
+    tar -tzf "$archive" | grep -qx "${prefix}Cargo.toml.orig" || \
+        die "${archive} has no ${prefix}Cargo.toml.orig"
+    while IFS= read -r entry; do
+        case "$entry" in
+            */) continue ;;
+            "${prefix}.cargo_vcs_info.json" | "${prefix}Cargo.lock" | "${prefix}Cargo.toml")
+                continue
+                ;;
+            "${prefix}Cargo.toml.orig")
+                archive_hash="$(tar -xOf "$archive" "$entry" | sha256sum | awk '{print $1}')"
+                git_hash="$(git show "${tag_sha}:${manifest_rel}" | sha256sum | awk '{print $1}')"
+                [ "$archive_hash" = "$git_hash" ] || \
+                    die "${archive} Cargo.toml.orig differs from ${tag_sha}:${manifest_rel}"
+                count=$((count + 1))
+                continue
+                ;;
+        esac
+        case "$entry" in
+            "$prefix"*) ;;
+            *) die "${archive} contains an unexpected path: ${entry}" ;;
+        esac
+        rel="${entry#"$prefix"}"
+        git cat-file -e "${tag_sha}:${rel}" 2>/dev/null || \
+            die "${archive} entry ${rel} is not tracked at ${tag_sha}"
+        archive_hash="$(tar -xOf "$archive" "$entry" | sha256sum | awk '{print $1}')"
+        git_hash="$(git show "${tag_sha}:${rel}" | sha256sum | awk '{print $1}')"
+        [ "$archive_hash" = "$git_hash" ] || \
+            die "${archive} entry ${rel} differs from ${tag_sha}"
+        count=$((count + 1))
+    done < <(tar -tzf "$archive")
+    [ "$count" -gt 0 ] || die "${archive} has no committed payload"
+}
+
+# Verifies that a locally packaged archive represents the approved tag and
+# prints its SHA-256 for diagnostics. The checksum is not used as the identity
+# of a previous publication.
+verify_local_archive() {
+    local name=$1 version=$2 tag_sha=$3 archive=$4
+    verify_archive_payload "$name" "$version" "$tag_sha" "$archive"
     sha256sum "$archive" | awk '{print $1}'
 }
 
@@ -176,18 +292,23 @@ download_archive() {
     return 1
 }
 
-# Verifies an already published version against the local package before a
-# rerun may skip it. Checks the index checksum, the downloaded archive
-# checksum, and the archive's VCS revision.
+# Verifies an already published version before a rerun may skip it. The
+# registry identity is the exact index checksum and downloaded archive. The
+# source identity is the tag revision plus committed payload; a regenerated
+# lockfile or toolchain does not change it.
 verify_published() {
-    local name=$1 version=$2 tag_sha=$3 local_archive=$4
-    local index_file expected local_sha archive archive_sha vcs download_sha dirty status
+    local name=$1 version=$2 tag_sha=$3
+    local index_file status expected archive archive_sha
     index_file="$(mktemp)"
     status="$(fetch_index "$name" "$index_file")"
     [ "$status" = 200 ] || {
         rm -f "$index_file"
         die "cannot read the ${name} index while verifying ${version} (HTTP ${status})"
     }
+    if ! validate_index_file "$index_file"; then
+        rm -f "$index_file"
+        die "crates.io index document for ${name} is unreadable"
+    fi
     expected="$(jq -r --arg version "$version" \
         'select(.vers == $version) | .cksum' "$index_file")"
     [ -n "$expected" ] && [ "$expected" != null ] || {
@@ -201,12 +322,6 @@ verify_published() {
     fi
     rm -f "$index_file"
 
-    if ! local_sha="$(verify_local_archive "$name" "$version" "$tag_sha" "$local_archive")"; then
-        die "local ${name} ${version} archive verification failed"
-    fi
-    [ "$local_sha" = "$expected" ] || die \
-        "local ${name} ${version} checksum ${local_sha} does not match index ${expected}"
-
     archive="$(mktemp)"
     if ! download_archive "$name" "$version" "$archive"; then
         rm -f "$archive"
@@ -217,36 +332,21 @@ verify_published() {
         rm -f "$archive"
         die "downloaded ${name} ${version} checksum ${archive_sha} does not match index ${expected}"
     }
-    [ "$archive_sha" = "$local_sha" ] || {
-        rm -f "$archive"
-        die "published ${name} ${version} is not the locally packaged archive"
-    }
 
-    vcs="$(mktemp)"
-    if ! tar -xOf "$archive" "${name}-${version}/.cargo_vcs_info.json" >"$vcs"; then
-        rm -f "$archive" "$vcs"
-        die "published ${name} ${version} has no .cargo_vcs_info.json"
-    fi
-    download_sha="$(jq -r '.git.sha1 // .sha1 // empty' "$vcs")"
-    dirty="$(jq -r '.git.dirty // .dirty // false' "$vcs")"
-    rm -f "$archive" "$vcs"
-    [ "$download_sha" = "$tag_sha" ] || die \
-        "published ${name} ${version} VCS revision ${download_sha} is not ${tag_sha}"
-    [ "$dirty" = false ] || die \
-        "published ${name} ${version} was packaged from a dirty tree"
-
-    log "published ${name} ${version} matches the local archive and tag ${tag_sha}"
+    verify_archive_payload "$name" "$version" "$tag_sha" "$archive"
+    rm -f "$archive"
+    log "published ${name} ${version} matches the registry checksum and tag ${tag_sha} payload"
 }
 
 # Prints published after verifying provenance, or absent when a publish is
-# needed. A yanked, inconsistent, or transient state is fatal.
+# needed. A yanked, unreadable, inconsistent, or transient state is fatal.
 decide_version() {
-    local name=$1 version=$2 local_archive=$3 tag_sha=$4 state
+    local name=$1 version=$2 tag_sha=$3 state
     state="$(version_state "$name" "$version")" || die \
         "could not determine whether ${name} ${version} is published"
     case "$state" in
         published)
-            verify_published "$name" "$version" "$tag_sha" "$local_archive"
+            verify_published "$name" "$version" "$tag_sha"
             printf 'published\n'
             ;;
         absent)
@@ -278,13 +378,13 @@ check_tag() {
 }
 
 # Stops before any core upload when the companion has no crates.io record.
-# The first publication is an explicit maintainer bootstrap; this script does
-# not implement a token path.
+# The first publication is a separate maintainer decision; this script does
+# not implement a token path or prescribe a bootstrap procedure.
 preflight_companion() {
     local status=0
     require_crate hive_metastore_kerberos || status=$?
     if [ "$status" -eq 1 ]; then
-        die "hive_metastore_kerberos is not bootstrapped on crates.io; stopping before any core upload. Publish it once with an API token and configure its trusted publisher, then rerun. See RELEASING.md."
+        die "hive_metastore_kerberos is not bootstrapped on crates.io; stopping before any core upload. First publication is a separate maintainer decision and must preserve dependency order: hive_metastore before hive_metastore_kerberos. See RELEASING.md."
     elif [ "$status" -ne 0 ]; then
         die "could not determine whether hive_metastore_kerberos exists; refusing to publish the core crate"
     fi
@@ -354,7 +454,7 @@ main() {
             version_state "${1:?crate name}" "${2:?version}"
             ;;
         decide)
-            decide_version "${1:?crate name}" "${2:?version}" "${3:?local archive}" "${4:?tag commit}"
+            decide_version "${1:?crate name}" "${2:?version}" "${3:?tag commit}"
             ;;
         await-index)
             await_index "${1:?crate name}" "${2:?version}"
@@ -363,7 +463,7 @@ main() {
             verify_local_archive "${1:?crate name}" "${2:?version}" "${3:?tag commit}" "${4:?local archive}"
             ;;
         verify-published)
-            verify_published "${1:?crate name}" "${2:?version}" "${3:?tag commit}" "${4:?local archive}"
+            verify_published "${1:?crate name}" "${2:?version}" "${3:?tag commit}"
             ;;
         release)
             release_github "${1:?tag}" "${2:?repository}"

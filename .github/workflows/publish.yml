@@ -61,8 +61,7 @@ jobs:
           VERSION: ${{ steps.release.outputs.version }}
           SHA: ${{ steps.release.outputs.sha }}
         run: |
-          state="$(.github/scripts/release.sh decide hive_metastore "$VERSION" \
-            "target/package/hive_metastore-${VERSION}.crate" "$SHA")"
+          state="$(.github/scripts/release.sh decide hive_metastore "$VERSION" "$SHA")"
           echo "state=${state}" >> "$GITHUB_OUTPUT"
 
       # Pinned to v1.0.5. This job mints the crates.io token, so it does not follow the moving v1 branch.
@@ -117,8 +116,7 @@ jobs:
           VERSION: ${{ steps.release.outputs.version }}
           SHA: ${{ steps.release.outputs.sha }}
         run: |
-          state="$(.github/scripts/release.sh decide hive_metastore_kerberos "$VERSION" \
-            "target/package/hive_metastore_kerberos-${VERSION}.crate" "$SHA")"
+          state="$(.github/scripts/release.sh decide hive_metastore_kerberos "$VERSION" "$SHA")"
           echo "state=${state}" >> "$GITHUB_OUTPUT"
 
       - name: Wait for the exact core version in the crates.io index

@@ -96,6 +96,12 @@ the first occurrence, then tries the remaining endpoints in order.
 direct `get_table_req` call in 0.3 becomes `get_table` in 0.4. There is no need
 to construct a `GetTableRequest` for the common lookup.
 
+`GetTableRequest` is an internal wire type in 0.4 and is not exported.
+`get_table` fills the request itself. A 0.3 caller that set request-specific
+fields such as `capabilities` has no direct 0.4 entry point; open an issue
+describing the request field instead of expecting the internal type in the
+public API.
+
 ## Models
 
 The 0.4 models follow the Hive 4.0.0 IDL names and use Rust strings and maps
@@ -336,8 +342,8 @@ evidence; no third-party remote was written.
 - Replace struct literals with `builder()` calls and update renamed fields.
 - Replace `FastStr` / `AHashMap` arguments and fields with `&str`, `String`, and
   `Map`.
-- Change `get_table_req` lookups to `get_table` unless request-level fields are
-  required.
+- Change `get_table_req` lookups to `get_table`. `GetTableRequest` is internal;
+  request-specific fields such as `capabilities` have no direct entry point.
 - Review retry loops for `Error::UncertainOutcome` on mutating RPCs.
 - Check that any RPC outside the implemented domains is either unused or still
   served by `0.3`.

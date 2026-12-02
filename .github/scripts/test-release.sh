@@ -139,18 +139,29 @@ export PATH="$work/bin:$PATH"
 export GH="$work/bin/gh"
 export CURL="$work/bin/curl"
 
-tag_sha="0123456789abcdef0123456789abcdef01234567"
+tag_sha="$(git -C "$root" rev-parse HEAD)"
 version="0.4.0"
 name="hive_metastore"
 
+# Builds a real tar archive with Cargo's generated-file shape. Cargo.lock is
+# intentionally variable: Cargo may resolve a different valid lockfile when the
+# same source is packaged again.
 make_archive() {
-    local path=$1 sha=$2 dirty=$3
+    local path=$1 sha=$2 dirty=$3 lock=${4:-"lock one"} readme=${5:-}
     local dir="$work/archive-work/${name}-${version}"
     rm -rf "$work/archive-work"
     mkdir -p "$dir"
-    printf '{"git":{"sha1":"%s","dirty":%s},"pkg":{"name":"%s"},"path_in_vcs":""}\n' "$sha" "$dirty" "$name" \
-        >"$dir/.cargo_vcs_info.json"
-    printf 'payload\n' >"$dir/Cargo.toml"
+    printf '{"git":{"sha1":"%s","dirty":%s},"pkg":{"name":"%s"},"path_in_vcs":""}\n' \
+        "$sha" "$dirty" "$name" >"$dir/.cargo_vcs_info.json"
+    printf '[package]\nname = "%s"\nversion = "%s"\n' "$name" "$version" \
+        >"$dir/Cargo.toml"
+    cp "$root/Cargo.toml" "$dir/Cargo.toml.orig"
+    printf '%s\n' "$lock" >"$dir/Cargo.lock"
+    if [ -n "$readme" ]; then
+        printf '%s\n' "$readme" >"$dir/README.md"
+    else
+        cp "$root/README.md" "$dir/README.md"
+    fi
     tar -czf "$path" -C "$work/archive-work" "${name}-${version}"
 }
 
@@ -167,12 +178,16 @@ printf '{"name":"%s","vers":"0.3.0","deps":[],"cksum":"00","features":{},"yanked
 index_yanked="$work/index-yanked"
 printf '{"name":"%s","vers":"%s","deps":[],"cksum":"%s","features":{},"yanked":true}\n' \
     "$name" "$version" "$local_sha" >"$index_yanked"
+index_invalid="$work/index-invalid"
+printf 'invalid JSON\n' >"$index_invalid"
+index_incomplete="$work/index-incomplete"
+printf '{"name":"%s","vers":"%s"}\n' "$name" "$version" >"$index_incomplete"
 
 export FAKE_INDEX_BODY="$index_published"
 export FAKE_ARCHIVE="$local_archive"
 
 test_version_state() {
-    local state
+    local state rc
     FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_absent" \
         state="$(version_state "$name" "$version")"
     assert_eq "$state" absent
@@ -189,12 +204,42 @@ test_version_state() {
         state="$(version_state "$name" "$version")"
     assert_eq "$state" yanked
 
-    local rc=0
+    rc=0
     set +e
-    FAKE_INDEX_STATUS=503 version_state "$name" "$version" >/dev/null
+    ( FAKE_INDEX_STATUS=503 version_state "$name" "$version" ) >/dev/null
     rc=$?
     set -e
     [ "$rc" -eq 2 ] || fail "transient version_state returned $rc, expected 2"
+
+    for body in "$index_invalid" "$index_incomplete"; do
+        rc=0
+        set +e
+        ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$body" \
+            version_state "$name" "$version" ) >/dev/null
+        rc=$?
+        set -e
+        [ "$rc" -eq 2 ] || fail "unusable index $body returned $rc, expected 2"
+    done
+}
+
+test_require_crate() {
+    local rc=0
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" require_crate "$name"
+
+    set +e
+    FAKE_INDEX_STATUS=404 require_crate "$name"
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "missing crate returned $rc, expected 1"
+
+    for body in "$index_invalid" "$index_incomplete"; do
+        rc=0
+        set +e
+        ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$body" require_crate "$name" )
+        rc=$?
+        set -e
+        [ "$rc" -eq 2 ] || fail "unusable index $body returned $rc, expected 2"
+    done
 }
 
 test_preflight_companion() {
@@ -205,6 +250,7 @@ test_preflight_companion() {
     set -e
     [ "$rc" -eq 1 ] || fail "missing companion preflight returned $rc, expected 1"
     assert_contains "$(cat "$work/preflight.err")" "stopping before any core upload"
+    assert_contains "$(cat "$work/preflight.err")" "hive_metastore before hive_metastore_kerberos"
 
     rc=0
     set +e
@@ -218,65 +264,105 @@ test_preflight_companion() {
 }
 
 test_decide() {
-    local state
+    local state rc
     FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" \
-        state="$(decide_version "$name" "$version" "$local_archive" "$tag_sha")"
+        state="$(decide_version "$name" "$version" "$tag_sha")"
     assert_eq "$state" published
 
     FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_absent" \
-        state="$(decide_version "$name" "$version" "$local_archive" "$tag_sha")"
+        state="$(decide_version "$name" "$version" "$tag_sha")"
     assert_eq "$state" absent
 
-    local rc=0
+    rc=0
     set +e
     ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_yanked" \
-        decide_version "$name" "$version" "$local_archive" "$tag_sha" ) >/dev/null
+        decide_version "$name" "$version" "$tag_sha" ) >/dev/null
     rc=$?
     set -e
     [ "$rc" -eq 1 ] || fail "yanked decide returned $rc, expected 1"
+
+    for body in "$index_invalid" "$index_incomplete"; do
+        rc=0
+        set +e
+        ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$body" \
+            decide_version "$name" "$version" "$tag_sha" ) >/dev/null
+        rc=$?
+        set -e
+        [ "$rc" -eq 1 ] || fail "unusable index $body decided with $rc, expected 1"
+    done
+}
+
+test_repackage_with_different_lock() {
+    local archive_b="$work/${name}-${version}-b.crate"
+    local archive_c="$work/${name}-${version}-c.crate"
+    make_archive "$archive_b" "$tag_sha" false "lock two"
+    make_archive "$archive_c" "$tag_sha" false "lock three"
+    verify_local_archive "$name" "$version" "$tag_sha" "$local_archive" >/dev/null
+    verify_local_archive "$name" "$version" "$tag_sha" "$archive_b" >/dev/null
+    verify_local_archive "$name" "$version" "$tag_sha" "$archive_c" >/dev/null
+
+    # The published archive is the stable identity; a local repackage with a
+    # different valid lockfile must not be compared to the registry checksum.
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" \
+        FAKE_ARCHIVE="$local_archive" \
+        verify_published "$name" "$version" "$tag_sha" >/dev/null
 }
 
 test_published_mismatch() {
-    local rc=0
-    local bad_index="$work/index-bad-checksum"
+    local rc=0 bad_index bad_archive bad_sha bad_vcs_index dirty_archive dirty_sha dirty_index
+    local wrong_source wrong_source_sha wrong_source_index
+
+    bad_index="$work/index-bad-checksum"
     printf '{"name":"%s","vers":"%s","deps":[],"cksum":"deadbeef","features":{},"yanked":false}\n' \
         "$name" "$version" >"$bad_index"
     set +e
     ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$bad_index" \
-        verify_published "$name" "$version" "$tag_sha" "$local_archive" ) >/dev/null
+        verify_published "$name" "$version" "$tag_sha" ) >/dev/null
     rc=$?
     set -e
     [ "$rc" -eq 1 ] || fail "checksum mismatch returned $rc, expected 1"
 
-    local bad_archive="$work/bad-vcs.crate"
+    bad_archive="$work/bad-vcs.crate"
     make_archive "$bad_archive" "fedcba9876543210fedcba9876543210fedcba98" false
-    local bad_sha
     bad_sha="$(sha256sum "$bad_archive" | awk '{print $1}')"
-    local bad_vcs_index="$work/index-bad-vcs"
+    bad_vcs_index="$work/index-bad-vcs"
     printf '{"name":"%s","vers":"%s","deps":[],"cksum":"%s","features":{},"yanked":false}\n' \
         "$name" "$version" "$bad_sha" >"$bad_vcs_index"
     rc=0
     set +e
     ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$bad_vcs_index" FAKE_ARCHIVE="$bad_archive" \
-        verify_published "$name" "$version" "$tag_sha" "$bad_archive" ) >/dev/null
+        verify_published "$name" "$version" "$tag_sha" ) >/dev/null
     rc=$?
     set -e
     [ "$rc" -eq 1 ] || fail "VCS mismatch returned $rc, expected 1"
 
-    local dirty_archive="$work/dirty.crate"
+    dirty_archive="$work/dirty.crate"
     make_archive "$dirty_archive" "$tag_sha" true
-    local dirty_sha
     dirty_sha="$(sha256sum "$dirty_archive" | awk '{print $1}')"
-    local dirty_index="$work/index-dirty"
+    dirty_index="$work/index-dirty"
     printf '{"name":"%s","vers":"%s","deps":[],"cksum":"%s","features":{},"yanked":false}\n' \
         "$name" "$version" "$dirty_sha" >"$dirty_index"
     rc=0
     set +e
     ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$dirty_index" FAKE_ARCHIVE="$dirty_archive" \
-        verify_published "$name" "$version" "$tag_sha" "$dirty_archive" ) >/dev/null
+        verify_published "$name" "$version" "$tag_sha" ) >/dev/null
     rc=$?
     set -e
     [ "$rc" -eq 1 ] || fail "dirty archive returned $rc, expected 1"
+
+    wrong_source="$work/wrong-source.crate"
+    make_archive "$wrong_source" "$tag_sha" false "lock one" "tampered payload"
+    wrong_source_sha="$(sha256sum "$wrong_source" | awk '{print $1}')"
+    wrong_source_index="$work/index-wrong-source"
+    printf '{"name":"%s","vers":"%s","deps":[],"cksum":"%s","features":{},"yanked":false}\n' \
+        "$name" "$version" "$wrong_source_sha" >"$wrong_source_index"
+    rc=0
+    set +e
+    ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$wrong_source_index" FAKE_ARCHIVE="$wrong_source" \
+        verify_published "$name" "$version" "$tag_sha" ) >/dev/null
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "wrong source returned $rc, expected 1"
 }
 
 test_download_retry() {
@@ -284,11 +370,12 @@ test_download_retry() {
     export FAKE_DOWNLOAD_FAILS=2
     rm -f "$FAKE_DOWNLOAD_COUNTER"
     FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" \
-        verify_published "$name" "$version" "$tag_sha" "$local_archive" >/dev/null
+        verify_published "$name" "$version" "$tag_sha" >/dev/null
     unset FAKE_DOWNLOAD_COUNTER FAKE_DOWNLOAD_FAILS
 }
 
 test_await_index() {
+    local rc=0
     export FAKE_INDEX_COUNTER="$work/index-counter"
     export FAKE_INDEX_FAILS=2
     rm -f "$FAKE_INDEX_COUNTER"
@@ -296,7 +383,6 @@ test_await_index() {
         await_index "$name" "$version"
     unset FAKE_INDEX_COUNTER FAKE_INDEX_FAILS
 
-    local rc=0
     set +e
     ( FAKE_INDEX_STATUS=404 await_index "$name" "$version" ) 2>"$work/await.err"
     rc=$?
@@ -310,17 +396,28 @@ test_await_index() {
     rc=$?
     set -e
     [ "$rc" -eq 1 ] || fail "await yanked returned $rc, expected 1"
+
+    for body in "$index_invalid" "$index_incomplete"; do
+        rc=0
+        set +e
+        ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$body" \
+            await_index "$name" "$version" ) 2>"$work/await-unreadable.err"
+        rc=$?
+        set -e
+        [ "$rc" -eq 1 ] || fail "await unreadable index $body returned $rc, expected 1"
+        assert_contains "$(cat "$work/await-unreadable.err")" "unreadable"
+    done
 }
 
 test_workflow_order() {
-    local block
+    local block preflight publish
     block="$(awk '
         /^  publish-core:/ { inside=1; next }
         /^  [A-Za-z0-9_-]+:/ { if (inside) exit }
         inside { print }
     ' "$root/.github/workflows/publish.yml")"
-    local preflight publish
-    preflight="$(grep -n 'Require the companion to be bootstrapped before any core upload' <<<"$block" | cut -d: -f1 || true)"
+    preflight="$(grep -n 'Require the companion to be bootstrapped before any core upload' \
+        <<<"$block" | cut -d: -f1 || true)"
     publish="$(grep -n 'Publish hive_metastore$' <<<"$block" | cut -d: -f1 || true)"
     [ -n "$preflight" ] && [ -n "$publish" ] && [ "$preflight" -lt "$publish" ] || \
         fail "companion preflight does not precede the core publish"
@@ -345,7 +442,7 @@ test_workflow_order() {
 }
 
 test_github_release() {
-    local repo="$work/repo"
+    local repo="$work/repo" head rc=0
     mkdir -p "$repo"
     (
         cd "$repo"
@@ -359,7 +456,6 @@ test_github_release() {
         git commit -qm first
         git tag v0.4.0
     )
-    local head
     head="$(git -C "$repo" rev-parse HEAD)"
     export FAKE_REMOTE_TAG_SHA="$head"
     export FAKE_GH_LOG="$work/gh.log"
@@ -370,7 +466,6 @@ test_github_release() {
         release_github v0.4.0 owner/repo )
     [ ! -s "$FAKE_GH_LOG" ] || fail "existing release was recreated"
 
-    local rc=0
     set +e
     ( cd "$repo" && FAKE_RELEASE_MODE=existing \
         FAKE_RELEASE_JSON='{"tag_name":"v9.9.9","draft":false,"prerelease":false,"target_commitish":"main"}' \
@@ -418,8 +513,10 @@ test_check_tag() {
 }
 
 test_version_state
+test_require_crate
 test_preflight_companion
 test_decide
+test_repackage_with_different_lock
 test_published_mismatch
 test_download_retry
 test_await_index

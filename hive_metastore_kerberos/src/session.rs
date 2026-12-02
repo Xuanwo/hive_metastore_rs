@@ -148,9 +148,15 @@ impl SaslSession for KerberosSession {
             if selected == Qop::Auth {
                 (usize::MAX, usize::MAX, usize::MAX)
             } else {
+                // Application records are protected with negotiated
+                // confidentiality, and MIT encryption overhead exceeds the
+                // integrity-only overhead. Query the limit with the flag the
+                // application `wrap` calls use; the negotiation reply itself
+                // stays integrity-only regardless of the selected layer.
+                let confidential = selected == Qop::AuthConf;
                 let max_plaintext = self
                     .context
-                    .wrap_size_limit(false, offer.max_buffer())
+                    .wrap_size_limit(confidential, offer.max_buffer())
                     .map_err(|err| auth_error("could not query the GSSAPI wrap size limit", err))?;
                 if max_plaintext == 0 {
                     return Err(Error::Auth(AuthError::new(

@@ -143,6 +143,31 @@ if [ "${HMS_KERBEROS_SKIP_CORE:-0}" != "1" ]; then
       fi
       echo "verified: no krb5 headers or development link libraries"
       cargo build --locked -p hive_metastore
+      # An rlib alone proves nothing at link time. Build a minimal default
+      # consumer binary against the path dependency so the check covers the
+      # ordinary consumer link, which would fail if the core ever linked a
+      # native Kerberos library.
+      mkdir -p /tmp/no-krb5-consumer/src
+      cat > /tmp/no-krb5-consumer/Cargo.toml <<EOF
+[package]
+name = "no-krb5-consumer"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+hive_metastore = { path = "/src" }
+
+[workspace]
+EOF
+      cat > /tmp/no-krb5-consumer/src/main.rs <<EOF
+fn main() {
+    let _ = hive_metastore::Client::builder();
+}
+EOF
+      cd /tmp/no-krb5-consumer
+      cargo build --quiet
+      echo "verified: a default consumer links without krb5"
     '
 fi
 

@@ -339,6 +339,52 @@ async fn sasl_transport_reports_the_servers_layer() {
 }
 
 #[tokio::test]
+async fn protected_application_records_respect_the_advertised_boundary() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if config.expected == Qop::Auth {
+        // Authentication-only connections do not wrap records; the
+        // config-level message limits apply instead.
+        return;
+    }
+    let Some(mechanism) = config
+        .keytab_mechanism()
+        .or_else(|| config.ccache_mechanism())
+    else {
+        return;
+    };
+    let (host, port) = endpoint(&config.uri);
+    let mut transport = loop_handshake(&config, host, port, mechanism).await;
+    let limit = transport.limits().max_outgoing_plaintext();
+    assert!(
+        limit > 1024,
+        "the negotiated application record limit {limit} is implausibly small"
+    );
+
+    // The payload is intentionally not a valid Thrift message: only the
+    // record-protection boundary is under test, not the RPC handler. A record
+    // at the negotiated plaintext limit must wrap to at most the server's
+    // advertised protected buffer; encryption overhead for auth-conf makes
+    // this strictly tighter than the integrity-only negotiation limit.
+    let at_boundary = vec![0u8; limit];
+    transport
+        .send_message(&at_boundary)
+        .await
+        .expect("an at-boundary protected record must be sent");
+
+    let over_boundary = vec![0u8; limit + 1];
+    let error = transport
+        .send_message(&over_boundary)
+        .await
+        .expect_err("an over-boundary protected record must be rejected");
+    assert!(
+        !error.may_have_sent(),
+        "the over-boundary rejection must happen before any byte is written"
+    );
+}
+
+#[tokio::test]
 async fn a_stronger_minimum_qop_is_rejected_before_any_rpc() {
     let Some(config) = Config::from_env() else {
         return;

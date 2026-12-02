@@ -148,7 +148,7 @@ make_archive() {
     local dir="$work/archive-work/${name}-${version}"
     rm -rf "$work/archive-work"
     mkdir -p "$dir"
-    printf '{"pkg":{"name":"%s"},"sha1":"%s","dirty":%s}\n' "$name" "$sha" "$dirty" \
+    printf '{"git":{"sha1":"%s","dirty":%s},"pkg":{"name":"%s"},"path_in_vcs":""}\n' "$sha" "$dirty" "$name" \
         >"$dir/.cargo_vcs_info.json"
     printf 'payload\n' >"$dir/Cargo.toml"
     tar -czf "$path" -C "$work/archive-work" "${name}-${version}"

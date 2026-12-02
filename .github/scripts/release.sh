@@ -151,8 +151,8 @@ verify_local_archive() {
         rm -f "$vcs"
         die "${archive} has no .cargo_vcs_info.json"
     fi
-    sha="$(jq -r '.sha1 // empty' "$vcs")"
-    dirty="$(jq -r '.dirty // false' "$vcs")"
+    sha="$(jq -r '.git.sha1 // .sha1 // empty' "$vcs")"
+    dirty="$(jq -r '.git.dirty // .dirty // false' "$vcs")"
     rm -f "$vcs"
     [ "$sha" = "$tag_sha" ] || die "${archive} VCS revision ${sha} is not ${tag_sha}"
     [ "$dirty" = false ] || die "${archive} was packaged from a dirty tree"
@@ -227,8 +227,8 @@ verify_published() {
         rm -f "$archive" "$vcs"
         die "published ${name} ${version} has no .cargo_vcs_info.json"
     fi
-    download_sha="$(jq -r '.sha1 // empty' "$vcs")"
-    dirty="$(jq -r '.dirty // false' "$vcs")"
+    download_sha="$(jq -r '.git.sha1 // .sha1 // empty' "$vcs")"
+    dirty="$(jq -r '.git.dirty // .dirty // false' "$vcs")"
     rm -f "$archive" "$vcs"
     [ "$download_sha" = "$tag_sha" ] || die \
         "published ${name} ${version} VCS revision ${download_sha} is not ${tag_sha}"

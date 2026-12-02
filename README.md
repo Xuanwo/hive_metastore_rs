@@ -17,6 +17,7 @@ The repository is being rewritten for `0.4`: the client will speak the HMS Thrif
 - [docs.rs](https://docs.rs/hive_metastore/0.3.0)
 - [`release/0.3` branch](https://github.com/Xuanwo/hive_metastore_rs/tree/release/0.3)
 - [0.3 README](https://github.com/Xuanwo/hive_metastore_rs/blob/release/0.3/README.md)
+- [0.3 Quick Start](https://github.com/Xuanwo/hive_metastore_rs/blob/f248cb6916cd3bca8ef6d66cf28d966c124a0802/README.md#quick-start) — the working example was added after the `v0.3.0` tag
 
 The `release/0.3` branch is frozen at `v0.3.0` and receives critical fixes only.
 

@@ -1,6 +1,6 @@
 use crate::model::{
-    AlterTableRequest, Database, DatabaseType, FieldSchema, Map, Order, PrincipalType, SerDeInfo,
-    StorageDescriptor, Table,
+    AlterTableRequest, Catalog, DEFAULT_CATALOG_NAME, Database, DatabaseType, FieldSchema, Map,
+    Order, PrincipalType, SerDeInfo, StorageDescriptor, Table,
 };
 use crate::wire::{
     AllocationBudget, TBinaryEncoder, ThriftValue, WireConfig, WireReader, WireType,
@@ -296,4 +296,27 @@ async fn database_description_presence_survives_parameter_mutation() {
     database.description = Some(String::new());
     let explicit: Database = decode(&encode(&database)).await;
     assert_eq!(explicit.description.as_deref(), Some(""));
+}
+
+#[tokio::test]
+async fn catalog_keeps_optional_fields_and_unknown_bytes() {
+    let mut catalog = Catalog::builder("analytics")
+        .description("analytics catalog")
+        .location_uri("file:/tmp/analytics-catalog")
+        .create_time(1_700_000_000)
+        .build();
+    let future_value = encode_value(&"future catalog field".to_owned());
+    catalog
+        .unknown_fields
+        .insert(99, WireType::String, future_value.clone())
+        .expect("retain unknown catalog field");
+
+    let decoded: Catalog = decode(&encode(&catalog)).await;
+    assert_eq!(decoded, catalog);
+    assert_eq!(decoded.create_time, Some(1_700_000_000));
+    assert_eq!(
+        decoded.unknown_fields().get(99).unwrap().bytes(),
+        future_value.as_slice()
+    );
+    assert_eq!(DEFAULT_CATALOG_NAME, "hive");
 }

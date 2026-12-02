@@ -147,6 +147,12 @@ pub enum ConfigError {
     /// Sending only one side would silently downgrade the update to an
     /// unconditional alter.
     InvalidAlterTableCondition { reason: String },
+    /// A catalog-scoped request cannot be routed safely.
+    ///
+    /// This covers an empty or delimiter-containing catalog name and an empty
+    /// database name, which Hive's `@catalog#database` wire form would parse as
+    /// a different request than the caller intended.
+    InvalidCatalogRoute { reason: String },
     /// `set_ugi` was combined with SASL authentication.
     UgiWithSasl,
 }
@@ -200,6 +206,9 @@ impl fmt::Display for ConfigError {
             }
             Self::InvalidAlterTableCondition { reason } => {
                 write!(f, "invalid alter table condition: {reason}")
+            }
+            Self::InvalidCatalogRoute { reason } => {
+                write!(f, "invalid catalog route: {reason}")
             }
             Self::UgiWithSasl => write!(
                 f,

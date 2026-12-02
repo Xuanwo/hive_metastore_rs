@@ -1,6 +1,7 @@
 //! Typed HMS RPCs for the Database and Table domains.
 
 mod args;
+pub(crate) mod catalog;
 mod database;
 mod table;
 
@@ -13,7 +14,7 @@ use crate::model::{
 pub(crate) use args::*;
 
 /// Convert a declared HMS exception into the public server-error variant.
-trait IntoServerError {
+pub(crate) trait IntoServerError {
     fn into_server_error(self) -> ServerError;
 }
 
@@ -36,7 +37,7 @@ map_exception!(NoSuchObjectException, NoSuchObjectException);
 map_exception!(InvalidOperationException, InvalidOperationException);
 map_exception!(UnknownDbException, UnknownDbException);
 
-fn server_error(exception: impl IntoServerError) -> Error {
+pub(crate) fn server_error(exception: impl IntoServerError) -> Error {
     Error::Server(exception.into_server_error())
 }
 

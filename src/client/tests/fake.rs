@@ -12,6 +12,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::client::rpc::catalog::{GetCatalogsResponse, GetCatalogsResult};
 use crate::transport::Framing;
 use crate::wire::{
     ApplicationExceptionKind, MessageType, ThriftValue, WireConfig, encode_message, read_request,
@@ -32,12 +33,15 @@ pub(crate) struct FakeHms {
     accepts: Arc<AtomicUsize>,
     echo_calls: Arc<AtomicUsize>,
     write_calls: Arc<AtomicUsize>,
+    catalogs_calls: Arc<AtomicUsize>,
     set_ugi_calls: SetUgiCalls,
     hang_seen: Arc<Notify>,
     reject_ugi: Arc<AtomicBool>,
     echo_delay: Arc<AtomicU64>,
     write_delay: Arc<AtomicU64>,
     drop_echo: Arc<AtomicBool>,
+    catalog_support: Arc<AtomicBool>,
+    drop_catalogs: Arc<AtomicBool>,
     supervisor: Option<JoinHandle<()>>,
 }
 
@@ -50,23 +54,29 @@ impl FakeHms {
         let accepts = Arc::new(AtomicUsize::new(0));
         let echo_calls = Arc::new(AtomicUsize::new(0));
         let write_calls = Arc::new(AtomicUsize::new(0));
+        let catalogs_calls = Arc::new(AtomicUsize::new(0));
         let set_ugi_calls = Arc::new(Mutex::new(Vec::new()));
         let hang_seen = Arc::new(Notify::new());
         let reject_ugi = Arc::new(AtomicBool::new(false));
         let echo_delay = Arc::new(AtomicU64::new(0));
         let write_delay = Arc::new(AtomicU64::new(0));
         let drop_echo = Arc::new(AtomicBool::new(false));
+        let catalog_support = Arc::new(AtomicBool::new(true));
+        let drop_catalogs = Arc::new(AtomicBool::new(false));
 
         let state = ServerState {
             framing,
             echo_calls: echo_calls.clone(),
             write_calls: write_calls.clone(),
+            catalogs_calls: catalogs_calls.clone(),
             set_ugi_calls: set_ugi_calls.clone(),
             hang_seen: hang_seen.clone(),
             reject_ugi: reject_ugi.clone(),
             echo_delay: echo_delay.clone(),
             write_delay: write_delay.clone(),
             drop_echo: drop_echo.clone(),
+            catalog_support: catalog_support.clone(),
+            drop_catalogs: drop_catalogs.clone(),
         };
         let accept_count = accepts.clone();
         let supervisor = tokio::spawn(async move {
@@ -95,12 +105,15 @@ impl FakeHms {
             accepts,
             echo_calls,
             write_calls,
+            catalogs_calls,
             set_ugi_calls,
             hang_seen,
             reject_ugi,
             echo_delay,
             write_delay,
             drop_echo,
+            catalog_support,
+            drop_catalogs,
             supervisor: Some(supervisor),
         }
     }
@@ -123,6 +136,18 @@ impl FakeHms {
 
     pub(crate) fn write_calls(&self) -> usize {
         self.write_calls.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn catalogs_calls(&self) -> usize {
+        self.catalogs_calls.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_catalog_support(&self, supported: bool) {
+        self.catalog_support.store(supported, Ordering::SeqCst);
+    }
+
+    pub(crate) fn drop_catalogs(&self, drop_reply: bool) {
+        self.drop_catalogs.store(drop_reply, Ordering::SeqCst);
     }
 
     pub(crate) fn set_ugi_calls(&self) -> Vec<(String, Vec<String>)> {
@@ -168,18 +193,22 @@ struct ServerState {
     framing: Framing,
     echo_calls: Arc<AtomicUsize>,
     write_calls: Arc<AtomicUsize>,
+    catalogs_calls: Arc<AtomicUsize>,
     set_ugi_calls: SetUgiCalls,
     hang_seen: Arc<Notify>,
     reject_ugi: Arc<AtomicBool>,
     echo_delay: Arc<AtomicU64>,
     write_delay: Arc<AtomicU64>,
     drop_echo: Arc<AtomicBool>,
+    catalog_support: Arc<AtomicBool>,
+    drop_catalogs: Arc<AtomicBool>,
 }
 
 enum Action {
     Echo(String),
     Void,
     Ugi(Vec<String>),
+    Catalogs,
     DeclaredUgi(TestMetaException),
     Drop,
     Hang,
@@ -228,6 +257,14 @@ async fn serve_buffered(stream: TcpStream, state: ServerState) {
                 )
                 .await
                 .is_err()
+                {
+                    break;
+                }
+            }
+            Action::Catalogs => {
+                if send_catalogs(reader.get_mut(), false, &header.method, header.seqid)
+                    .await
+                    .is_err()
                 {
                     break;
                 }
@@ -312,6 +349,14 @@ async fn serve_framed(mut stream: TcpStream, state: ServerState) {
                     break;
                 }
             }
+            Action::Catalogs => {
+                if send_catalogs(&mut stream, true, &message.method, message.seqid)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
             Action::DeclaredUgi(error) => {
                 let result = UgiResult::declared(UgiError::Meta(error));
                 if send_result(&mut stream, true, &message.method, message.seqid, &result)
@@ -351,6 +396,17 @@ async fn dispatch(method: &str, args: &TestArgs, state: &ServerState) -> Action 
             }
             sleep_millis(state.echo_delay.load(Ordering::SeqCst)).await;
             Action::Echo(args.text.clone())
+        }
+        "get_catalogs" => {
+            state.catalogs_calls.fetch_add(1, Ordering::SeqCst);
+            if state.drop_catalogs.load(Ordering::SeqCst) {
+                return Action::Drop;
+            }
+            if state.catalog_support.load(Ordering::SeqCst) {
+                Action::Catalogs
+            } else {
+                Action::Unknown
+            }
         }
         "write_once" => {
             state.write_calls.fetch_add(1, Ordering::SeqCst);
@@ -410,6 +466,19 @@ async fn send_void(
     seqid: i32,
 ) -> io::Result<()> {
     send_result(stream, framed, method, seqid, &VoidResult::empty()).await
+}
+
+async fn send_catalogs(
+    stream: &mut TcpStream,
+    framed: bool,
+    method: &str,
+    seqid: i32,
+) -> io::Result<()> {
+    let result = GetCatalogsResult::success(GetCatalogsResponse {
+        names: vec!["hive".to_owned()],
+        unknown_fields: Default::default(),
+    });
+    send_result(stream, framed, method, seqid, &result).await
 }
 
 async fn send_ugi(

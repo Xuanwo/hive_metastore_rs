@@ -21,6 +21,16 @@ impl LockState {
             Self(val) => val.to_string(),
         }
     }
+
+    pub fn try_from_i32(value: i32) -> ::std::option::Option<Self> {
+        match value {
+            1 => Some(Self::ACQUIRED),
+            2 => Some(Self::WAITING),
+            3 => Some(Self::ABORT),
+            4 => Some(Self::NOT_ACQUIRED),
+            _ => None,
+        }
+    }
 }
 
 impl ::std::convert::From<i32> for LockState {
@@ -50,7 +60,7 @@ impl ::pilota::thrift::Message for LockState {
         __protocol: &mut T,
     ) -> ::std::result::Result<Self, ::pilota::thrift::ThriftException> {
         #[allow(unused_imports)]
-        use ::pilota::{thrift::TLengthProtocolExt, Buf};
+        use ::pilota::{Buf, thrift::TLengthProtocolExt};
         let value = __protocol.read_i32()?;
         ::std::result::Result::Ok(::std::convert::TryFrom::try_from(value).map_err(|err| {
             ::pilota::thrift::new_protocol_exception(

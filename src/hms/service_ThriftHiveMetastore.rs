@@ -1482,13 +1482,15 @@ pub trait ThriftHiveMetastore {
         &self,
         token_identifier: ::pilota::FastStr,
         delegation_token: ::pilota::FastStr,
-    ) -> impl ::std::future::Future<Output = ::core::result::Result<bool, ::volo_thrift::ServerError>>
-           + Send;
+    ) -> impl ::std::future::Future<
+        Output = ::core::result::Result<bool, ::volo_thrift::ServerError>,
+    > + Send;
     fn remove_token(
         &self,
         token_identifier: ::pilota::FastStr,
-    ) -> impl ::std::future::Future<Output = ::core::result::Result<bool, ::volo_thrift::ServerError>>
-           + Send;
+    ) -> impl ::std::future::Future<
+        Output = ::core::result::Result<bool, ::volo_thrift::ServerError>,
+    > + Send;
     fn get_token(
         &self,
         token_identifier: ::pilota::FastStr,
@@ -1525,8 +1527,9 @@ pub trait ThriftHiveMetastore {
     fn remove_master_key(
         &self,
         key_seq: i32,
-    ) -> impl ::std::future::Future<Output = ::core::result::Result<bool, ::volo_thrift::ServerError>>
-           + Send;
+    ) -> impl ::std::future::Future<
+        Output = ::core::result::Result<bool, ::volo_thrift::ServerError>,
+    > + Send;
     fn get_master_keys(
         &self,
     ) -> impl ::std::future::Future<

@@ -22,15 +22,15 @@ pub struct ThriftHiveMetastoreGenericClient<S>(pub ::volo_thrift::Client<S>);
 pub struct ThriftHiveMetastoreOneShotClient<S>(pub ::volo_thrift::Client<S>);
 
 impl<
-        S: ::volo::service::Service<
-                ::volo_thrift::context::ClientContext,
-                ThriftHiveMetastoreRequestSend,
-                Response = ::std::option::Option<ThriftHiveMetastoreResponseRecv>,
-                Error = ::volo_thrift::ClientError,
-            > + Send
-            + Sync
-            + 'static,
-    > ThriftHiveMetastoreGenericClient<S>
+    S: ::volo::service::Service<
+            ::volo_thrift::context::ClientContext,
+            ThriftHiveMetastoreRequestSend,
+            Response = ::std::option::Option<ThriftHiveMetastoreResponseRecv>,
+            Error = ::volo_thrift::ClientError,
+        > + Send
+        + Sync
+        + 'static,
+> ThriftHiveMetastoreGenericClient<S>
 {
     pub fn with_callopt<Opt: ::volo::client::Apply<::volo_thrift::context::ClientContext>>(
         self,
@@ -6196,15 +6196,15 @@ impl<
 }
 
 impl<
-        S: ::volo::client::OneShotService<
-                ::volo_thrift::context::ClientContext,
-                ThriftHiveMetastoreRequestSend,
-                Response = ::std::option::Option<ThriftHiveMetastoreResponseRecv>,
-                Error = ::volo_thrift::ClientError,
-            > + Send
-            + Sync
-            + 'static,
-    > ThriftHiveMetastoreOneShotClient<S>
+    S: ::volo::client::OneShotService<
+            ::volo_thrift::context::ClientContext,
+            ThriftHiveMetastoreRequestSend,
+            Response = ::std::option::Option<ThriftHiveMetastoreResponseRecv>,
+            Error = ::volo_thrift::ClientError,
+        > + Send
+        + Sync
+        + 'static,
+> ThriftHiveMetastoreOneShotClient<S>
 {
     pub async fn get_meta_conf(
         self,

@@ -54,6 +54,11 @@
 //! plaintext than the largest message this side is able to wrap. Incoming wire
 //! lengths are checked before allocation, and a record that exceeds a cap
 //! fails the connection.
+//!
+//! Handshake tokens use a separate [`SaslConfig::max_handshake_payload`] cap
+//! (one MiB by default and as a hard ceiling), so a small application record
+//! limit does not reject a large Kerberos ticket or PLAIN credential. Both
+//! handshake directions are bounded before I/O or allocation.
 
 mod plain;
 #[cfg(test)]
@@ -74,6 +79,14 @@ use crate::error::{AuthError, AuthErrorKind, ConfigError, Error};
 /// overhead. A hostile or misconfigured peer cannot force an unbounded
 /// allocation before the transport checks the configured limit.
 const DEFAULT_MAX_FRAME_SIZE: usize = 128 * 1024 * 1024;
+
+/// Hard ceiling on one handshake payload.
+///
+/// Handshake tokens are small (Kerberos tickets, PLAIN credentials, digest
+/// challenges); one MiB is far above any legitimate negotiation and keeps a
+/// hostile server from allocating an arbitrary buffer before authentication
+/// completes.
+pub(crate) const HANDSHAKE_MAX_PAYLOAD: usize = 1024 * 1024;
 
 /// The SASL quality of protection negotiated for a connection.
 ///
@@ -419,13 +432,15 @@ pub(crate) fn message_protection_error(message: impl Into<String>) -> Error {
 /// A validated SASL configuration shared by every connection of a client.
 ///
 /// The configuration owns the mechanism factory, the minimum quality of
-/// protection, and the directional limits. It is cheap to clone because the
-/// factory is shared; every connection still gets its own session.
+/// protection, the directional data limits, and the handshake payload cap.
+/// It is cheap to clone because the factory is shared; every connection still
+/// gets its own session.
 #[derive(Clone)]
 pub struct SaslConfig {
     factory: Arc<dyn SaslMechanismFactory>,
     qop_policy: QopPolicy,
     limits: SaslLimits,
+    max_handshake_payload: usize,
 }
 
 impl SaslConfig {
@@ -440,6 +455,7 @@ impl SaslConfig {
             factory,
             qop_policy: QopPolicy::default(),
             limits: SaslLimits::default(),
+            max_handshake_payload: HANDSHAKE_MAX_PAYLOAD,
         }
     }
 
@@ -449,23 +465,38 @@ impl SaslConfig {
         self
     }
 
-    /// Sets all four directional limits to the same value.
+    /// Sets all four directional limits and the handshake payload cap to the
+    /// same value.
     ///
     /// This is a convenient starting point for peers whose protection is
-    /// symmetric. Use [`SaslConfig::with_limits`] when the negotiated
-    /// directions differ, as they can for GSSAPI under RFC 4752. Each value is
-    /// clamped to `i32::MAX`; zero is rejected when a connection is opened.
+    /// symmetric. Use [`SaslConfig::with_limits`] and
+    /// [`SaslConfig::with_max_handshake_payload`] when those policies differ.
+    /// Each data value is clamped to `i32::MAX` and the handshake value to the
+    /// one MiB hard ceiling; zero is rejected when a connection is opened.
     pub fn with_max_frame_size(mut self, max_frame_size: usize) -> Self {
         self.limits = SaslLimits::symmetric(max_frame_size);
+        self.max_handshake_payload = max_frame_size.min(HANDSHAKE_MAX_PAYLOAD);
         self
     }
 
-    /// Sets the directional limits.
+    /// Sets the directional data limits.
     ///
-    /// The outgoing and incoming plaintext limits also bound one handshake
-    /// payload together with a one MiB hard ceiling.
+    /// This does not change the handshake payload cap; use
+    /// [`SaslConfig::with_max_handshake_payload`] for that. The default
+    /// handshake cap is one MiB, which is also the hard ceiling.
     pub fn with_limits(mut self, limits: SaslLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Sets the maximum payload of one handshake message.
+    ///
+    /// Values above the one MiB hard ceiling are clamped. Zero is rejected
+    /// when a connection is opened. Handshake limits are separate from data
+    /// record limits so a small post-authentication record cap does not reject
+    /// a large Kerberos ticket or PLAIN credential.
+    pub fn with_max_handshake_payload(mut self, max_handshake_payload: usize) -> Self {
+        self.max_handshake_payload = max_handshake_payload.min(HANDSHAKE_MAX_PAYLOAD);
         self
     }
 
@@ -489,7 +520,7 @@ impl SaslConfig {
         self.factory.requires_confidential_transport()
     }
 
-    /// Returns the configured directional limits.
+    /// Returns the configured directional data limits.
     ///
     /// The transport applies the smaller of these and the session limits in
     /// each direction.
@@ -497,12 +528,17 @@ impl SaslConfig {
         self.limits
     }
 
+    /// Returns the configured handshake payload cap.
+    pub fn max_handshake_payload(&self) -> usize {
+        self.max_handshake_payload
+    }
+
     pub(crate) fn factory(&self) -> &dyn SaslMechanismFactory {
         self.factory.as_ref()
     }
 
     pub(crate) fn validate(&self) -> Result<(), Error> {
-        if self.limits.has_zero_limit() {
+        if self.limits.has_zero_limit() || self.max_handshake_payload == 0 {
             return Err(Error::Config(ConfigError::ZeroMaxFrameSize));
         }
         Ok(())
@@ -516,6 +552,7 @@ impl fmt::Debug for SaslConfig {
             .field("identity", &self.identity())
             .field("qop_policy", &self.qop_policy)
             .field("limits", &self.limits)
+            .field("max_handshake_payload", &self.max_handshake_payload)
             .finish()
     }
 }

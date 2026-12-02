@@ -13,14 +13,6 @@ use crate::error::{
 };
 use crate::transport::{AuthMode, Framing, Transport, TransportConfig};
 
-/// The largest handshake payload this transport accepts.
-///
-/// Mechanisms exchange small tokens (Kerberos tickets, PLAIN credentials,
-/// digest challenges); one MiB is far above any legitimate negotiation and
-/// keeps a hostile server from allocating an arbitrary buffer before the
-/// handshake completes. The configured frame limit can lower it further.
-const HANDSHAKE_MAX_PAYLOAD: usize = 1024 * 1024;
-
 /// Bound on challenge/response rounds so a hostile peer cannot keep a
 /// connection in negotiation forever.
 const MAX_HANDSHAKE_ROUNDS: usize = 32;
@@ -141,12 +133,7 @@ impl SaslTransport {
             io.as_mut(),
             session.as_mut(),
             &mechanism_name,
-            config_limits
-                .max_outgoing_plaintext()
-                .min(HANDSHAKE_MAX_PAYLOAD),
-            config_limits
-                .max_incoming_plaintext()
-                .min(HANDSHAKE_MAX_PAYLOAD),
+            sasl.max_handshake_payload(),
         )
         .await?;
 
@@ -171,6 +158,11 @@ impl SaslTransport {
     /// [`SaslSendError`] reports whether any byte could have reached the peer;
     /// a wrapping failure reports `false` but may still have changed the
     /// session, so every send error requires discarding the connection.
+    ///
+    /// Dropping this future while the send is in progress interrupts the
+    /// write. No error is returned in that case, but bytes may already have
+    /// reached the peer. Treat a cancelled send as possibly delivered and
+    /// discard the transport; never return it to a pool.
     pub async fn send_message(&mut self, message: &[u8]) -> Result<(), SaslSendError> {
         if message.len() > self.limits.max_outgoing_plaintext() {
             return Err(SaslSendError::local(resource_limit(format!(
@@ -221,6 +213,10 @@ impl SaslTransport {
     /// unwrapped before it is returned; the resulting plaintext is checked
     /// against the incoming plaintext limit, not the outbound wrap limit. A
     /// successful call never consumes bytes from the following record.
+    ///
+    /// Dropping this future while a record is being read interrupts the I/O
+    /// and leaves the record boundary unknown. Discard the transport; it must
+    /// not be reused.
     pub async fn receive_message(&mut self) -> Result<Vec<u8>, Error> {
         let mut header = [0u8; 4];
         self.io
@@ -416,13 +412,12 @@ async fn perform_handshake(
     io: &mut dyn MessageIo,
     session: &mut dyn SaslSession,
     mechanism_name: &str,
-    max_write_payload: usize,
-    max_read_payload: usize,
+    max_payload: usize,
 ) -> Result<(), Error> {
     // Compute the initial response before START so a failing or oversized
     // mechanism does not leave a half-open negotiation on the wire.
     let initial_response = session.initial_response()?;
-    check_payload_len(&initial_response, max_write_payload)?;
+    check_payload_len(&initial_response, max_payload)?;
     let initial_status = if session.is_complete() {
         SaslStatus::Complete
     } else {
@@ -433,10 +428,10 @@ async fn perform_handshake(
         io,
         SaslStatus::Start,
         mechanism_name.as_bytes(),
-        max_write_payload,
+        max_payload,
     )
     .await?;
-    write_sasl_message(io, initial_status, &initial_response, max_write_payload).await?;
+    write_sasl_message(io, initial_status, &initial_response, max_payload).await?;
 
     let mut last_status = None;
     let mut rounds = 0;
@@ -448,7 +443,7 @@ async fn perform_handshake(
             )));
         }
 
-        let (status, challenge) = read_sasl_message(io, max_read_payload).await?;
+        let (status, challenge) = read_sasl_message(io, max_payload).await?;
         check_negotiation_status(status, &challenge)?;
 
         let response = session.evaluate_challenge(&challenge)?;
@@ -467,14 +462,14 @@ async fn perform_handshake(
         } else {
             SaslStatus::Ok
         };
-        write_sasl_message(io, response_status, &response, max_write_payload).await?;
+        write_sasl_message(io, response_status, &response, max_payload).await?;
         last_status = Some(SaslStatus::Ok);
     }
 
     // A client that is complete still waits for the server's final COMPLETE,
     // unless the server already sent it as the last challenge.
     if last_status != Some(SaslStatus::Complete) {
-        let (status, payload) = read_sasl_message(io, max_read_payload).await?;
+        let (status, payload) = read_sasl_message(io, max_payload).await?;
         if status != SaslStatus::Complete {
             check_negotiation_status(status, &payload)?;
             return Err(malformed(format!(

@@ -419,8 +419,8 @@ pub(crate) fn message_protection_error(message: impl Into<String>) -> Error {
 /// A validated SASL configuration shared by every connection of a client.
 ///
 /// The configuration owns the mechanism factory, the minimum quality of
-/// protection, and the frame limit. It is cheap to clone because the factory
-/// is shared; every connection still gets its own session.
+/// protection, and the directional limits. It is cheap to clone because the
+/// factory is shared; every connection still gets its own session.
 #[derive(Clone)]
 pub struct SaslConfig {
     factory: Arc<dyn SaslMechanismFactory>,
@@ -461,6 +461,9 @@ impl SaslConfig {
     }
 
     /// Sets the directional limits.
+    ///
+    /// The outgoing and incoming plaintext limits also bound one handshake
+    /// payload together with a one MiB hard ceiling.
     pub fn with_limits(mut self, limits: SaslLimits) -> Self {
         self.limits = limits;
         self

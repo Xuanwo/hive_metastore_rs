@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hive_metastore::Error;
 use hive_metastore::error::{ServerError, Unsupported};
 use hive_metastore::model::{
-    ColumnStatistics, ColumnStatisticsData, ColumnStatisticsDesc, ColumnStatisticsObj, FieldSchema,
-    LongColumnStatsData, PartitionsStatsRequest, SerDeInfo, SetPartitionsStatsRequest,
+    Catalog, ColumnStatistics, ColumnStatisticsData, ColumnStatisticsDesc, ColumnStatisticsObj,
+    FieldSchema, LongColumnStatsData, PartitionsStatsRequest, SerDeInfo, SetPartitionsStatsRequest,
     StorageDescriptor, Table, TableStatsRequest,
 };
 
@@ -718,4 +718,174 @@ async fn hive4_partition_column_statistics_engine_isolation() {
     );
 
     database.cleanup().await.expect("drop database");
+}
+
+#[tokio::test]
+async fn hive2_3_rejects_explicit_catalog_statistics_without_touching_default() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if !config.has_capability("catalog_unsupported") {
+        return;
+    }
+    let _guard = STATISTICS_TEST_LOCK.lock().await;
+    let database = TestDatabase::create(&config, "statscat23")
+        .await
+        .expect("create database");
+    let client = database.client().clone();
+    let db = database.name().to_owned();
+    client
+        .create_table(&stats_table(&db, "events", false))
+        .await
+        .expect("create table");
+    let stats = table_stats(&db, "events", 3, 2);
+    client
+        .update_table_column_statistics(&stats)
+        .await
+        .expect("default-catalog stats update");
+
+    let mut explicit_update = table_stats(&db, "events", 9, 9);
+    explicit_update.stats_desc.cat_name = Some("other_catalog".to_owned());
+    let error = client
+        .update_table_column_statistics(&explicit_update)
+        .await
+        .expect_err("Hive 2.3 must not write an explicit catalog");
+    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+
+    let error = client
+        .get_table_column_statistics_in("other_catalog", &db, "events", "id")
+        .await
+        .expect_err("Hive 2.3 must not read an explicit catalog");
+    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+
+    let error = client
+        .get_table_statistics(
+            &TableStatsRequest::new(&db, "events", vec!["id".to_owned()]).cat_name("other_catalog"),
+        )
+        .await
+        .expect_err("Hive 2.3 must not read a catalog-scoped request");
+    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+
+    let error = client
+        .delete_table_column_statistics_in("other_catalog", &db, "events", "id", None)
+        .await
+        .expect_err("Hive 2.3 must not delete in an explicit catalog");
+    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+
+    let read = client
+        .get_table_column_statistics(&db, "events", "id")
+        .await
+        .expect("default stats must survive rejected catalog calls");
+    assert_eq!(long_branch(&read).num_nulls, 3);
+
+    database.cleanup().await.expect("drop database");
+}
+
+#[tokio::test]
+async fn statistics_are_isolated_between_catalogs() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if !config.has_capability("catalog_crud") {
+        return;
+    }
+    let _guard = STATISTICS_TEST_LOCK.lock().await;
+    let client = config.client();
+    let catalog_a = crate::harness::unique_name("statscat_a");
+    let catalog_b = crate::harness::unique_name("statscat_b");
+    let db = crate::harness::unique_name("shared_stats_db");
+
+    for (catalog, marker) in [(&catalog_a, "A"), (&catalog_b, "B")] {
+        client
+            .create_catalog(
+                &Catalog::builder(catalog.clone())
+                    .description(format!("statistics catalog {marker}"))
+                    .location_uri(format!("file:/tmp/hive_metastore_rs/{catalog}"))
+                    .build(),
+            )
+            .await
+            .expect("create catalog");
+        client
+            .create_database_in(
+                catalog,
+                &hive_metastore::model::Database::builder(db.clone())
+                    .description(format!("statistics database {marker}"))
+                    .location_uri(format!("file:/tmp/hive_metastore_rs/{catalog}/{db}"))
+                    .parameter("stats.catalog.marker", marker)
+                    .build(),
+            )
+            .await
+            .expect("create database in catalog");
+        client
+            .create_table_in(catalog, &stats_table(&db, "events", false))
+            .await
+            .expect("create table in catalog");
+    }
+
+    for (catalog, num_nulls, num_dvs) in [(&catalog_a, 3, 2), (&catalog_b, 7, 5)] {
+        let mut stats = table_stats(&db, "events", num_nulls, num_dvs);
+        stats.stats_desc.cat_name = Some(catalog.clone());
+        client
+            .update_table_column_statistics(&stats)
+            .await
+            .expect("catalog-scoped statistics update");
+    }
+
+    for (catalog, num_nulls, num_dvs) in [(&catalog_a, 3, 2), (&catalog_b, 7, 5)] {
+        let read = client
+            .get_table_statistics(
+                &TableStatsRequest::new(&db, "events", vec!["id".to_owned()])
+                    .cat_name(catalog.clone()),
+            )
+            .await
+            .expect("catalog-scoped statistics read");
+        let stats = read.table_stats[0]
+            .stats_data
+            .long_stats
+            .as_ref()
+            .expect("long statistics branch");
+        assert_eq!(stats.num_nulls, num_nulls);
+        assert_eq!(stats.num_dvs, num_dvs);
+        let legacy = client
+            .get_table_column_statistics_in(catalog, &db, "events", "id")
+            .await
+            .expect("legacy catalog-scoped read");
+        assert_eq!(long_branch(&legacy).num_nulls, num_nulls);
+    }
+
+    assert!(
+        client
+            .delete_table_column_statistics_in(&catalog_a, &db, "events", "id", None)
+            .await
+            .expect("catalog-scoped delete"),
+        "Hive must report a completed delete"
+    );
+    assert_no_such_object(
+        &client
+            .get_table_column_statistics_in(&catalog_a, &db, "events", "id")
+            .await
+            .expect_err("catalog A stats must be gone"),
+    );
+    assert_eq!(
+        long_branch(
+            &client
+                .get_table_column_statistics_in(&catalog_b, &db, "events", "id")
+                .await
+                .expect("catalog B stats must remain")
+        )
+        .num_nulls,
+        7
+    );
+
+    for catalog in [&catalog_a, &catalog_b] {
+        client
+            .drop_table_in(catalog, &db, "events", false)
+            .await
+            .expect("drop table in catalog");
+        client
+            .drop_database_in(catalog, &db, false, true)
+            .await
+            .expect("drop database in catalog");
+        client.drop_catalog(catalog).await.expect("drop catalog");
+    }
 }

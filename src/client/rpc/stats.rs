@@ -2,6 +2,7 @@
 
 use crate::client::Client;
 use crate::client::RpcSemantics;
+use crate::client::rpc::catalog::{CatalogRoute, catalog_db_name};
 use crate::client::rpc::{
     DeletePartitionColumnStatisticsArgs, DeletePartitionColumnStatisticsError,
     DeletePartitionColumnStatisticsResult, DeleteTableColumnStatisticsArgs,
@@ -38,14 +39,50 @@ impl Client {
         table_name: &str,
         column_name: &str,
     ) -> Result<ColumnStatistics> {
+        self.get_table_column_statistics_routed(
+            CatalogRoute::Default,
+            db_name,
+            table_name,
+            column_name,
+        )
+        .await
+    }
+
+    /// Reads table-level statistics in an explicit `catalog`.
+    pub async fn get_table_column_statistics_in(
+        &self,
+        catalog: &str,
+        db_name: &str,
+        table_name: &str,
+        column_name: &str,
+    ) -> Result<ColumnStatistics> {
+        self.get_table_column_statistics_routed(
+            CatalogRoute::Explicit(catalog),
+            db_name,
+            table_name,
+            column_name,
+        )
+        .await
+    }
+
+    async fn get_table_column_statistics_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        column_name: &str,
+    ) -> Result<ColumnStatistics> {
+        let db_name = catalog_db_name(route, db_name)?;
         let args = GetTableColumnStatisticsArgs {
-            db_name: db_name.to_owned(),
+            db_name: db_name.into_owned(),
             tbl_name: table_name.to_owned(),
             col_name: column_name.to_owned(),
             unknown_fields: Default::default(),
         };
         match self
-            .execute::<_, GetTableColumnStatisticsResult>(
+            .execute_routed::<_, GetTableColumnStatisticsResult>(
+                route,
+                "table column statistics read in an explicit catalog",
                 "get_table_column_statistics",
                 &args,
                 RpcSemantics::ReadOnly,
@@ -83,15 +120,55 @@ impl Client {
         partition_name: &str,
         column_name: &str,
     ) -> Result<ColumnStatistics> {
+        self.get_partition_column_statistics_routed(
+            CatalogRoute::Default,
+            db_name,
+            table_name,
+            partition_name,
+            column_name,
+        )
+        .await
+    }
+
+    /// Reads partition-level statistics in an explicit `catalog`.
+    pub async fn get_partition_column_statistics_in(
+        &self,
+        catalog: &str,
+        db_name: &str,
+        table_name: &str,
+        partition_name: &str,
+        column_name: &str,
+    ) -> Result<ColumnStatistics> {
+        self.get_partition_column_statistics_routed(
+            CatalogRoute::Explicit(catalog),
+            db_name,
+            table_name,
+            partition_name,
+            column_name,
+        )
+        .await
+    }
+
+    async fn get_partition_column_statistics_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        partition_name: &str,
+        column_name: &str,
+    ) -> Result<ColumnStatistics> {
+        let db_name = catalog_db_name(route, db_name)?;
         let args = GetPartitionColumnStatisticsArgs {
-            db_name: db_name.to_owned(),
+            db_name: db_name.into_owned(),
             tbl_name: table_name.to_owned(),
             part_name: partition_name.to_owned(),
             col_name: column_name.to_owned(),
             unknown_fields: Default::default(),
         };
         match self
-            .execute::<_, GetPartitionColumnStatisticsResult>(
+            .execute_routed::<_, GetPartitionColumnStatisticsResult>(
+                route,
+                "partition column statistics read in an explicit catalog",
                 "get_partition_column_statistics",
                 &args,
                 RpcSemantics::ReadOnly,
@@ -126,12 +203,14 @@ impl Client {
         &self,
         request: &TableStatsRequest,
     ) -> Result<TableStatsResult> {
+        let route = CatalogRoute::from_object(request.cat_name.as_deref());
         let args = GetTableStatisticsArgs {
             request: request.clone(),
             unknown_fields: Default::default(),
         };
         let reply = if request.engine.is_some() || request.valid_write_id_list.is_some() {
-            self.execute_hive4_stats::<_, GetTableStatisticsResult>(
+            self.execute_routed_hive4_stats::<_, GetTableStatisticsResult>(
+                route,
                 "engine- or snapshot-scoped table statistics read",
                 "get_table_statistics_req",
                 &args,
@@ -139,7 +218,9 @@ impl Client {
             )
             .await?
         } else {
-            self.execute::<_, GetTableStatisticsResult>(
+            self.execute_routed::<_, GetTableStatisticsResult>(
+                route,
+                "table statistics read in an explicit catalog",
                 "get_table_statistics_req",
                 &args,
                 RpcSemantics::ReadOnly,
@@ -169,12 +250,14 @@ impl Client {
         &self,
         request: &PartitionsStatsRequest,
     ) -> Result<PartitionsStatsResult> {
+        let route = CatalogRoute::from_object(request.cat_name.as_deref());
         let args = GetPartitionsStatisticsArgs {
             request: request.clone(),
             unknown_fields: Default::default(),
         };
         let reply = if request.engine.is_some() || request.valid_write_id_list.is_some() {
-            self.execute_hive4_stats::<_, GetPartitionsStatisticsResult>(
+            self.execute_routed_hive4_stats::<_, GetPartitionsStatisticsResult>(
+                route,
                 "engine- or snapshot-scoped partition statistics read",
                 "get_partitions_statistics_req",
                 &args,
@@ -182,7 +265,9 @@ impl Client {
             )
             .await?
         } else {
-            self.execute::<_, GetPartitionsStatisticsResult>(
+            self.execute_routed::<_, GetPartitionsStatisticsResult>(
+                route,
+                "partition statistics read in an explicit catalog",
                 "get_partitions_statistics_req",
                 &args,
                 RpcSemantics::ReadOnly,
@@ -214,12 +299,14 @@ impl Client {
     /// [`Client::update_table_column_statistics_req`] for a transactional
     /// update; this method never silently substitutes a different RPC.
     pub async fn update_table_column_statistics(&self, stats: &ColumnStatistics) -> Result<bool> {
+        let route = CatalogRoute::from_object(stats.stats_desc.cat_name.as_deref());
         let args = UpdateTableColumnStatisticsArgs {
             stats_obj: stats.clone(),
             unknown_fields: Default::default(),
         };
         let reply = if stats.engine.is_some() {
-            self.execute_hive4_stats::<_, UpdateTableColumnStatisticsResult>(
+            self.execute_routed_hive4_stats::<_, UpdateTableColumnStatisticsResult>(
+                route,
                 "engine-scoped legacy table statistics update",
                 "update_table_column_statistics",
                 &args,
@@ -227,7 +314,9 @@ impl Client {
             )
             .await?
         } else {
-            self.execute::<_, UpdateTableColumnStatisticsResult>(
+            self.execute_routed::<_, UpdateTableColumnStatisticsResult>(
+                route,
+                "legacy table statistics update in an explicit catalog",
                 "update_table_column_statistics",
                 &args,
                 RpcSemantics::Mutating,
@@ -268,12 +357,14 @@ impl Client {
         &self,
         stats: &ColumnStatistics,
     ) -> Result<bool> {
+        let route = CatalogRoute::from_object(stats.stats_desc.cat_name.as_deref());
         let args = UpdatePartitionColumnStatisticsArgs {
             stats_obj: stats.clone(),
             unknown_fields: Default::default(),
         };
         let reply = if stats.engine.is_some() {
-            self.execute_hive4_stats::<_, UpdatePartitionColumnStatisticsResult>(
+            self.execute_routed_hive4_stats::<_, UpdatePartitionColumnStatisticsResult>(
+                route,
                 "engine-scoped legacy partition statistics update",
                 "update_partition_column_statistics",
                 &args,
@@ -281,7 +372,9 @@ impl Client {
             )
             .await?
         } else {
-            self.execute::<_, UpdatePartitionColumnStatisticsResult>(
+            self.execute_routed::<_, UpdatePartitionColumnStatisticsResult>(
+                route,
+                "legacy partition statistics update in an explicit catalog",
                 "update_partition_column_statistics",
                 &args,
                 RpcSemantics::Mutating,
@@ -328,12 +421,16 @@ impl Client {
         request: &SetPartitionsStatsRequest,
     ) -> Result<bool> {
         let request = normalize_stats_update_engine(request).map_err(Error::Config)?;
+        let catalog_name = request.col_stats[0].stats_desc.cat_name.clone();
+        let route = CatalogRoute::from_object(catalog_name.as_deref());
         let args = UpdateTableColumnStatisticsReqArgs {
             req: request,
             unknown_fields: Default::default(),
         };
         match self
-            .execute::<_, UpdateTableColumnStatisticsReqResult>(
+            .execute_routed::<_, UpdateTableColumnStatisticsReqResult>(
+                route,
+                "transactional table statistics update in an explicit catalog",
                 "update_table_column_statistics_req",
                 &args,
                 RpcSemantics::Mutating,
@@ -388,12 +485,16 @@ impl Client {
         request: &SetPartitionsStatsRequest,
     ) -> Result<bool> {
         let request = normalize_stats_update_engine(request).map_err(Error::Config)?;
+        let catalog_name = request.col_stats[0].stats_desc.cat_name.clone();
+        let route = CatalogRoute::from_object(catalog_name.as_deref());
         let args = UpdatePartitionColumnStatisticsReqArgs {
             req: request,
             unknown_fields: Default::default(),
         };
         match self
-            .execute::<_, UpdatePartitionColumnStatisticsReqResult>(
+            .execute_routed::<_, UpdatePartitionColumnStatisticsReqResult>(
+                route,
+                "transactional partition statistics update in an explicit catalog",
                 "update_partition_column_statistics_req",
                 &args,
                 RpcSemantics::Mutating,
@@ -445,15 +546,54 @@ impl Client {
         column_name: &str,
         engine: Option<&str>,
     ) -> Result<bool> {
+        self.delete_table_column_statistics_routed(
+            CatalogRoute::Default,
+            db_name,
+            table_name,
+            column_name,
+            engine,
+        )
+        .await
+    }
+
+    /// Deletes table-level statistics in an explicit `catalog`.
+    pub async fn delete_table_column_statistics_in(
+        &self,
+        catalog: &str,
+        db_name: &str,
+        table_name: &str,
+        column_name: &str,
+        engine: Option<&str>,
+    ) -> Result<bool> {
+        self.delete_table_column_statistics_routed(
+            CatalogRoute::Explicit(catalog),
+            db_name,
+            table_name,
+            column_name,
+            engine,
+        )
+        .await
+    }
+
+    async fn delete_table_column_statistics_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        column_name: &str,
+        engine: Option<&str>,
+    ) -> Result<bool> {
+        let db_name = catalog_db_name(route, db_name)?;
         let args = DeleteTableColumnStatisticsArgs {
-            db_name: db_name.to_owned(),
+            db_name: db_name.into_owned(),
             tbl_name: table_name.to_owned(),
             col_name: column_name.to_owned(),
             engine: engine.map(str::to_owned),
             unknown_fields: Default::default(),
         };
         let reply = if args.engine.is_some() {
-            self.execute_hive4_stats::<_, DeleteTableColumnStatisticsResult>(
+            self.execute_routed_hive4_stats::<_, DeleteTableColumnStatisticsResult>(
+                route,
                 "engine-scoped table statistics delete",
                 "delete_table_column_statistics",
                 &args,
@@ -461,7 +601,9 @@ impl Client {
             )
             .await?
         } else {
-            self.execute::<_, DeleteTableColumnStatisticsResult>(
+            self.execute_routed::<_, DeleteTableColumnStatisticsResult>(
+                route,
+                "table statistics delete in an explicit catalog",
                 "delete_table_column_statistics",
                 &args,
                 RpcSemantics::Mutating,
@@ -506,8 +648,50 @@ impl Client {
         column_name: &str,
         engine: Option<&str>,
     ) -> Result<bool> {
+        self.delete_partition_column_statistics_routed(
+            CatalogRoute::Default,
+            db_name,
+            table_name,
+            partition_name,
+            column_name,
+            engine,
+        )
+        .await
+    }
+
+    /// Deletes partition-level statistics in an explicit `catalog`.
+    pub async fn delete_partition_column_statistics_in(
+        &self,
+        catalog: &str,
+        db_name: &str,
+        table_name: &str,
+        partition_name: &str,
+        column_name: &str,
+        engine: Option<&str>,
+    ) -> Result<bool> {
+        self.delete_partition_column_statistics_routed(
+            CatalogRoute::Explicit(catalog),
+            db_name,
+            table_name,
+            partition_name,
+            column_name,
+            engine,
+        )
+        .await
+    }
+
+    async fn delete_partition_column_statistics_routed(
+        &self,
+        route: CatalogRoute<'_>,
+        db_name: &str,
+        table_name: &str,
+        partition_name: &str,
+        column_name: &str,
+        engine: Option<&str>,
+    ) -> Result<bool> {
+        let db_name = catalog_db_name(route, db_name)?;
         let args = DeletePartitionColumnStatisticsArgs {
-            db_name: db_name.to_owned(),
+            db_name: db_name.into_owned(),
             tbl_name: table_name.to_owned(),
             part_name: partition_name.to_owned(),
             col_name: column_name.to_owned(),
@@ -515,7 +699,8 @@ impl Client {
             unknown_fields: Default::default(),
         };
         let reply = if args.engine.is_some() {
-            self.execute_hive4_stats::<_, DeletePartitionColumnStatisticsResult>(
+            self.execute_routed_hive4_stats::<_, DeletePartitionColumnStatisticsResult>(
+                route,
                 "engine-scoped partition statistics delete",
                 "delete_partition_column_statistics",
                 &args,
@@ -523,7 +708,9 @@ impl Client {
             )
             .await?
         } else {
-            self.execute::<_, DeletePartitionColumnStatisticsResult>(
+            self.execute_routed::<_, DeletePartitionColumnStatisticsResult>(
+                route,
+                "partition statistics delete in an explicit catalog",
                 "delete_partition_column_statistics",
                 &args,
                 RpcSemantics::Mutating,

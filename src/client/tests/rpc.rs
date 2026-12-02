@@ -502,7 +502,6 @@ async fn get_table_statistics_sends_engine_and_write_id() {
         "events",
         vec!["id".to_owned(), "data".to_owned()],
     )
-    .cat_name("hive")
     .valid_write_id_list("1:1:")
     .engine("spark")
     .id(42);

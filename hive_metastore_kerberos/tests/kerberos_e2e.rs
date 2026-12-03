@@ -88,8 +88,7 @@ impl Config {
         Some(
             KerberosMechanism::new()
                 .with_service_principal("hive/_HOST@EXAMPLE.COM")
-                .with_credential(KerberosCredential::keytab(path, principal))
-                .with_qop_policy(QopPolicy::AtLeast(self.expected)),
+                .with_credential(KerberosCredential::keytab(path, principal)),
         )
     }
 
@@ -98,8 +97,7 @@ impl Config {
         Some(
             KerberosMechanism::new()
                 .with_service_principal("hive/_HOST@EXAMPLE.COM")
-                .with_credential(KerberosCredential::cache_file(ccache))
-                .with_qop_policy(QopPolicy::AtLeast(self.expected)),
+                .with_credential(KerberosCredential::cache_file(ccache)),
         )
     }
 
@@ -111,9 +109,13 @@ impl Config {
     }
 
     fn client(&self, mechanism: KerberosMechanism) -> Client {
+        self.client_with_qop(mechanism, QopPolicy::AtLeast(self.expected))
+    }
+
+    fn client_with_qop(&self, mechanism: KerberosMechanism, qop_policy: QopPolicy) -> Client {
         Client::builder()
             .uri(&self.uri)
-            .sasl(SaslConfig::new(mechanism))
+            .sasl(SaslConfig::new(mechanism).with_qop_policy(qop_policy))
             .connect_timeout(Duration::from_secs(30))
             .attempt_timeout(Duration::from_secs(30))
             .request_timeout(Duration::from_secs(60))
@@ -261,14 +263,9 @@ async fn loop_handshake(
     let mut attempts = 0;
     loop {
         attempts += 1;
-        match SaslTransport::connect(
-            &config.tls_free_transport(),
-            host,
-            port,
-            &SaslConfig::new(mechanism.clone()),
-        )
-        .await
-        {
+        let sasl =
+            SaslConfig::new(mechanism.clone()).with_qop_policy(QopPolicy::AtLeast(config.expected));
+        match SaslTransport::connect(&config.tls_free_transport(), host, port, &sasl).await {
             Ok(transport) => return transport,
             Err(error) if retryable(&error) && attempts < 30 => {
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -310,9 +307,8 @@ async fn default_service_principal_uses_the_configured_realm() {
     };
     // No explicit realm: `hive/_HOST` is completed with the default realm
     // from the Kerberos configuration.
-    let mechanism = KerberosMechanism::new()
-        .with_credential(KerberosCredential::cache_file(ccache))
-        .with_qop_policy(QopPolicy::AtLeast(config.expected));
+    let mechanism =
+        KerberosMechanism::new().with_credential(KerberosCredential::cache_file(ccache));
     assert_round_trip(&config, mechanism, "default_realm").await;
 }
 
@@ -396,9 +392,8 @@ async fn a_stronger_minimum_qop_is_rejected_before_any_rpc() {
     };
     let mechanism = KerberosMechanism::new()
         .with_service_principal("hive/_HOST@EXAMPLE.COM")
-        .with_credential(KerberosCredential::cache_file(ccache))
-        .with_qop_policy(QopPolicy::AtLeast(Qop::AuthInt));
-    let client = config.client(mechanism);
+        .with_credential(KerberosCredential::cache_file(ccache));
+    let client = config.client_with_qop(mechanism, QopPolicy::AtLeast(Qop::AuthInt));
     let error = loop_rpc(&client).await;
     assert!(
         matches!(

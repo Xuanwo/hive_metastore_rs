@@ -255,26 +255,25 @@ async fn plain_identity_does_not_leak_the_credential() {
 
 #[tokio::test]
 async fn plain_qop_policy_cannot_require_integrity() {
-    let (client_io, mut server) = duplex(64 * 1024);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let transport = TransportConfig::builder()
+        .auth(AuthMode::Sasl)
+        .build()
+        .unwrap();
     let config = SaslConfig::new(
         PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
     )
     .with_qop_policy(crate::sasl::QopPolicy::AtLeast(Qop::AuthInt));
 
-    let server_task = tokio::spawn(async move {
-        expect_start(&mut server, "PLAIN").await;
-        let _ = read_handshake_message(&mut server).await;
-        write_handshake_message(&mut server, COMPLETE, b"").await;
-    });
-
-    let err = SaslTransport::over_io(
-        client_io,
-        "metastore.example",
-        LinkSecurity::Plaintext,
-        &config,
-    )
-    .await
-    .expect_err("PLAIN cannot provide integrity protection");
+    let err = SaslTransport::connect(&transport, "127.0.0.1", address.port(), &config)
+        .await
+        .expect_err("PLAIN cannot provide integrity protection");
     assert_eq!(auth_error_kind(&err), AuthErrorKind::QualityOfProtection);
-    server_task.await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err(),
+        "the QOP policy must be rejected before dialing"
+    );
 }

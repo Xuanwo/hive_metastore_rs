@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use super::{Qop, SaslMechanismFactory, SaslSession};
+use super::{Qop, QopPolicy, SaslMechanismFactory, SaslSession, SaslSessionContext};
 use crate::error::{AuthError, AuthErrorKind, Error};
 
 /// The SASL `PLAIN` mechanism (RFC 4616).
@@ -87,6 +87,22 @@ impl PlainMechanism {
         }
         Ok(())
     }
+
+    /// Rejects a policy that PLAIN's fixed `auth` negotiation cannot satisfy.
+    ///
+    /// Checking this before connecting avoids sending credentials on the wire
+    /// only to fail after the handshake.
+    fn validate_qop_policy(&self, qop_policy: QopPolicy) -> Result<(), Error> {
+        match qop_policy {
+            QopPolicy::AllowNegotiated | QopPolicy::AtLeast(Qop::Auth) => Ok(()),
+            QopPolicy::AtLeast(required) => Err(Error::from(AuthError::new(
+                AuthErrorKind::QualityOfProtection,
+                format!(
+                    "PLAIN only provides `auth`, but the connection requires at least `{required}`"
+                ),
+            ))),
+        }
+    }
 }
 
 impl fmt::Debug for PlainMechanism {
@@ -124,8 +140,9 @@ impl SaslMechanismFactory for PlainMechanism {
         !self.allow_plaintext_credentials
     }
 
-    fn validate_config(&self) -> Result<(), Error> {
-        self.validate_credentials()
+    fn validate_config(&self, qop_policy: QopPolicy) -> Result<(), Error> {
+        self.validate_credentials()?;
+        self.validate_qop_policy(qop_policy)
     }
 
     fn required_handshake_payload(&self) -> Option<usize> {
@@ -134,8 +151,8 @@ impl SaslMechanismFactory for PlainMechanism {
         Some(self.initial_response_len())
     }
 
-    fn create_session(&self, _host: &str) -> Result<Box<dyn SaslSession>, Error> {
-        self.validate_credentials()?;
+    fn create_session(&self, ctx: &SaslSessionContext<'_>) -> Result<Box<dyn SaslSession>, Error> {
+        self.validate_config(ctx.qop_policy())?;
 
         let mut response = Vec::with_capacity(self.initial_response_len());
         if let Some(authorization_id) = &self.authorization_id {
@@ -207,10 +224,14 @@ impl SaslSession for PlainSession {
 mod tests {
     use super::*;
 
+    fn session_context() -> SaslSessionContext<'static> {
+        SaslSessionContext::new("localhost", QopPolicy::AllowNegotiated)
+    }
+
     #[test]
     fn initial_response_has_the_rfc_4616_shape() {
         let mechanism = PlainMechanism::new("alice", "secret");
-        let mut session = mechanism.create_session("localhost").unwrap();
+        let mut session = mechanism.create_session(&session_context()).unwrap();
         assert_eq!(
             session.initial_response().unwrap(),
             b"\0alice\0secret".to_vec()
@@ -222,7 +243,7 @@ mod tests {
     #[test]
     fn authorization_identity_precedes_the_username() {
         let mechanism = PlainMechanism::new("alice", "secret").with_authorization_id("admin");
-        let mut session = mechanism.create_session("localhost").unwrap();
+        let mut session = mechanism.create_session(&session_context()).unwrap();
         assert_eq!(
             session.initial_response().unwrap(),
             b"admin\0alice\0secret".to_vec()
@@ -232,7 +253,7 @@ mod tests {
     #[test]
     fn nul_bytes_are_rejected_before_a_response_is_built() {
         let mechanism = PlainMechanism::new("ali\0ce", "secret");
-        let err = match mechanism.create_session("localhost") {
+        let err = match mechanism.create_session(&session_context()) {
             Ok(_) => panic!("a NUL byte must be rejected"),
             Err(err) => err,
         };
@@ -240,6 +261,25 @@ mod tests {
             err.auth_error(),
             Some(auth) if auth.kind() == AuthErrorKind::Identity
         ));
+    }
+
+    #[test]
+    fn qop_policies_stronger_than_auth_are_rejected() {
+        for required in [Qop::AuthInt, Qop::AuthConf] {
+            let mechanism = PlainMechanism::new("alice", "secret");
+            let error = mechanism
+                .validate_config(QopPolicy::AtLeast(required))
+                .expect_err("PLAIN cannot provide integrity or confidentiality");
+            assert!(matches!(
+                error.auth_error(),
+                Some(auth) if auth.kind() == AuthErrorKind::QualityOfProtection
+            ));
+        }
+        assert!(
+            PlainMechanism::new("alice", "secret")
+                .validate_config(QopPolicy::AtLeast(Qop::Auth))
+                .is_ok()
+        );
     }
 
     #[test]

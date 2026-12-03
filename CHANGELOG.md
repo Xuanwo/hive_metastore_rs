@@ -7,6 +7,26 @@ semantic versioning with the pre-1.0 compatibility rules described in
 
 ## [Unreleased]
 
+### Changed
+
+- SASL quality of protection is configured only on `SaslConfig`.
+  `KerberosMechanism::with_qop_policy` and `KerberosMechanism::qop_policy` were
+  removed; call `SaslConfig::with_qop_policy` after constructing the
+  mechanism. Custom `SaslMechanismFactory` implementations receive the
+  configured `QopPolicy` in `validate_config` and a `SaslSessionContext` with
+  the endpoint host and the same policy in `create_session`.
+- `SaslConfig::with_max_blocking_tasks` clamps its value to
+  `1..=tokio::sync::Semaphore::MAX_PERMITS`.
+
+### Fixed
+
+- PLAIN rejects a quality-of-protection policy stronger than `auth` during
+  client build or before dialing, instead of sending credentials and failing
+  after the handshake.
+- Kerberos validates its service-principal template, receive buffer, credential
+  paths, and keytab initiator principal locally during client build, and uses
+  the same principal grammar for static validation and endpoint expansion.
+
 ## [0.4.0] - 2026-12-03
 
 `0.4.0` is the native-client release. It replaces the generated `volo`,

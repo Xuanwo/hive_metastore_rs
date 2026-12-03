@@ -2,7 +2,7 @@
 
 use crate::client::{Client, Endpoint};
 use crate::error::{AuthErrorKind, ConfigError, Error};
-use crate::sasl::{PlainMechanism, SaslConfig, SaslLimits};
+use crate::sasl::{PlainMechanism, Qop, QopPolicy, SaslConfig, SaslLimits};
 use crate::transport::{AuthMode, Framing, TransportConfig};
 
 const URI: &str = "thrift://localhost:9083";
@@ -267,6 +267,20 @@ fn plain_with_a_nul_credential_fails_build() {
 }
 
 #[test]
+fn plain_with_an_unsatisfiable_qop_policy_fails_build() {
+    let sasl = plain_with_plaintext_opt_in().with_qop_policy(QopPolicy::AtLeast(Qop::AuthInt));
+    let error = Client::builder()
+        .uri(URI)
+        .sasl(sasl)
+        .build()
+        .expect_err("PLAIN cannot provide integrity protection");
+    assert_eq!(
+        error.auth_error().expect("auth error").kind(),
+        AuthErrorKind::QualityOfProtection
+    );
+}
+
+#[test]
 fn invalid_mechanism_name_fails_build() {
     use crate::sasl::{SaslMechanismFactory, SaslSession};
 
@@ -277,7 +291,10 @@ fn invalid_mechanism_name_fails_build() {
             "PLAIN WITH SPACE"
         }
 
-        fn create_session(&self, _host: &str) -> Result<Box<dyn SaslSession>, Error> {
+        fn create_session(
+            &self,
+            _ctx: &crate::sasl::SaslSessionContext<'_>,
+        ) -> Result<Box<dyn SaslSession>, Error> {
             unreachable!("the invalid mechanism name is rejected before session creation")
         }
     }
@@ -322,7 +339,10 @@ fn mechanism_name_is_checked_against_the_handshake_cap() {
             "MOCK"
         }
 
-        fn create_session(&self, _host: &str) -> Result<Box<dyn SaslSession>, Error> {
+        fn create_session(
+            &self,
+            _ctx: &crate::sasl::SaslSessionContext<'_>,
+        ) -> Result<Box<dyn SaslSession>, Error> {
             unreachable!("the static handshake size is checked before session creation")
         }
     }
@@ -358,7 +378,10 @@ fn dynamic_mechanism_sizes_are_not_checked_at_build() {
             "MOCK"
         }
 
-        fn create_session(&self, _host: &str) -> Result<Box<dyn SaslSession>, Error> {
+        fn create_session(
+            &self,
+            _ctx: &crate::sasl::SaslSessionContext<'_>,
+        ) -> Result<Box<dyn SaslSession>, Error> {
             self.sessions.fetch_add(1, Ordering::SeqCst);
             unreachable!("a dynamic mechanism must not be invoked at build time")
         }

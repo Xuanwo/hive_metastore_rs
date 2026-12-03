@@ -13,7 +13,8 @@ use tokio::net::TcpListener;
 use crate::Client;
 use crate::error::{Error, TimeoutStage};
 use crate::sasl::{
-    LinkSecurity, Qop, SaslConfig, SaslMechanismFactory, SaslSession, SaslTransport,
+    LinkSecurity, Qop, SaslConfig, SaslMechanismFactory, SaslSession, SaslSessionContext,
+    SaslTransport,
 };
 use crate::transport::{AuthMode, TransportConfig};
 
@@ -48,7 +49,7 @@ impl SaslMechanismFactory for BlockingFactory {
         true
     }
 
-    fn create_session(&self, _host: &str) -> Result<Box<dyn SaslSession>, Error> {
+    fn create_session(&self, _ctx: &SaslSessionContext<'_>) -> Result<Box<dyn SaslSession>, Error> {
         self.started.fetch_add(1, Ordering::SeqCst);
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_active.fetch_max(active, Ordering::SeqCst);

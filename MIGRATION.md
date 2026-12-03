@@ -137,6 +137,8 @@ that IDL-required fields are plain values and IDL-optional fields are `Option`.
 | `StorageDescriptor.cols` | `StorageDescriptor.columns` |
 | `StorageDescriptor.bucket_cols` | `StorageDescriptor.bucket_columns` |
 | `StorageDescriptor.sort_cols` | `StorageDescriptor.sort_columns` |
+| `StorageDescriptor.location: Option<FastStr>` | `StorageDescriptor.location: Option<String>` |
+| `SerDeInfo.name: Option<FastStr>` | `SerDeInfo.name: Option<String>` |
 | `StorageDescriptor.stored_as_sub_directories` | `StorageDescriptor.stored_as_subdirectories` |
 | `PrincipalType` newtype with `USER`/`ROLE`/`GROUP` constants | `#[non_exhaustive]` enum with the same variants |
 
@@ -250,6 +252,30 @@ that needs its own layout can still set `location_uri`; the migrated
 `iceberg-catalog-hms` no longer has to synthesize
 `<configured object-store URI>/<namespace>.db` when its configuration has no
 namespace location.
+
+### Storage location and serializer name are optional
+
+`StorageDescriptor.location` (IDL field 2) and `SerDeInfo.name` (IDL field 1)
+use Thrift default requiredness, but a request can omit them. The IDL documents
+a default location under the Hive warehouse and database locations for
+physical table and partition creation; a virtual view can keep its location
+absent because it has no data location of its own. The IDL also documents the
+table name as the default serializer name, but HMS may leave the name absent, so
+call `SerDeInfo::new(name, lib)` when it must be explicit. Both fields are
+`Option<String>` in 0.4. `None` omits the field, `Some(value)` sends that exact
+value, and `Some("")` stays an explicitly empty string rather than being read as
+absence.
+
+The setters keep their previous meaning: `StorageDescriptorBuilder::location(..)`
+and `SerDeInfo::new(name, lib)` set an explicit value. Use
+`StorageDescriptorBuilder::clear_location()` or
+`SerDeInfo::with_serialization_lib(lib)` to omit the field. `SerDeInfo::default()`
+also omits the name instead of emitting `name = ""`, but it still sends an
+empty serialization library.
+
+A read/modify/write cycle preserves what the server returned: an absent
+location or name stays absent, an explicit value stays explicit, and unrelated
+fields stay intact, including fields the client does not model.
 
 ### Column statistics are a single-branch union
 

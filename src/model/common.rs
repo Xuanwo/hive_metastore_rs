@@ -68,20 +68,54 @@ impl FieldSchema {
 thrift_struct! {
     serde
     /// `struct SerDeInfo` from the Hive 4.0.0 IDL.
+    ///
+    /// `name` uses Thrift default requiredness in the IDL, which documents the
+    /// table name as the default, but HMS may leave it absent. Clients that only
+    /// set the serialization library omit it. `None` omits field 1; `Some("")`
+    /// remains an explicit empty value.
     #[non_exhaustive]
     #[derive(Default)]
     pub struct SerDeInfo {
-        1: default name: String,
+        1: optional name: String,
         2: default serialization_lib: String,
         3: default parameters: BTreeMap<String, String>,
     }
 }
 
 impl SerDeInfo {
-    /// Creates serializer metadata with empty parameters.
+    /// Creates serializer metadata with an explicit name and empty parameters.
+    ///
+    /// The name is encoded even when it is empty. Use
+    /// [`SerDeInfo::with_serialization_lib`] to omit it.
     pub fn new(name: impl Into<String>, serialization_lib: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            name: Some(name.into()),
+            serialization_lib: serialization_lib.into(),
+            parameters: BTreeMap::new(),
+            unknown_fields: Default::default(),
+        }
+    }
+
+    /// Creates serializer metadata without a name and with empty parameters.
+    ///
+    /// Field 1 is omitted, so HMS may leave the serde name absent. Use
+    /// [`SerDeInfo::new`] when the name must be explicit.
+    ///
+    /// ```
+    /// use hive_metastore::model::SerDeInfo;
+    ///
+    /// let serde = SerDeInfo::with_serialization_lib(
+    ///     "org.apache.iceberg.mr.hive.HiveIcebergSerDe",
+    /// );
+    /// assert!(serde.name.is_none());
+    /// assert_eq!(
+    ///     serde.serialization_lib,
+    ///     "org.apache.iceberg.mr.hive.HiveIcebergSerDe"
+    /// );
+    /// ```
+    pub fn with_serialization_lib(serialization_lib: impl Into<String>) -> Self {
+        Self {
+            name: None,
             serialization_lib: serialization_lib.into(),
             parameters: BTreeMap::new(),
             unknown_fields: Default::default(),

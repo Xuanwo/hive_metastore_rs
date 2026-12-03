@@ -44,6 +44,14 @@ semantic versioning with the pre-1.0 compatibility rules described in
   the endpoint host and the same policy in `create_session`.
 - `SaslConfig::with_max_blocking_tasks` clamps its value to
   `1..=tokio::sync::Semaphore::MAX_PERMITS`.
+- `StorageDescriptor.location` is `Option<String>`. `None` omits the field, so
+  physical table and partition creation can use the IDL default location and a
+  virtual view can keep it absent, while `Some(uri)` preserves an explicit
+  value, including an explicitly empty string. The builder keeps `.location(..)`
+  and adds `.clear_location()`.
+- `SerDeInfo.name` is `Option<String>`. `None` omits the field, and HMS may
+  leave the name absent; `SerDeInfo::new(..)` sets an explicit name, and
+  `SerDeInfo::with_serialization_lib(..)` omits it.
 
 ### Fixed
 

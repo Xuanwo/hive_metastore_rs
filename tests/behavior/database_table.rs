@@ -311,7 +311,7 @@ async fn table_crud_workflow(config: Config) {
     assert_eq!(read.retention, 1234);
     assert_eq!(read.table_type, "EXTERNAL_TABLE");
     assert_eq!(read.sd.columns.len(), 2);
-    assert_eq!(read.sd.serde_info.name, "hmrs-serde");
+    assert_eq!(read.sd.serde_info.name.as_deref(), Some("hmrs-serde"));
     assert_eq!(read.parameters.get("hmrs.table"), Some(&"true".to_owned()));
 
     if config.require_capability("get_table_objects_by_name") {
@@ -664,7 +664,7 @@ async fn java_writes_rust_mutates_java_verifies() {
     assert_eq!(table.sd.columns.len(), 3);
     assert_eq!(table.sd.columns[0].comment.as_deref(), Some("id comment"));
     assert_eq!(table.sd.columns[2].comment, None);
-    assert_eq!(table.sd.serde_info.name, "java-serde");
+    assert_eq!(table.sd.serde_info.name.as_deref(), Some("java-serde"));
     assert_eq!(table.rewrite_enabled, Some(false));
     assert_eq!(
         table.parameters.get("java.table.param"),

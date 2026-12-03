@@ -32,6 +32,26 @@ async fn decode<T: ThriftValue>(bytes: &[u8]) -> T {
         .expect("decode model")
 }
 
+/// Returns the top-level field ids of one encoded Thrift struct.
+///
+/// Field ids inside a nested struct or container do not appear here, so a test
+/// can assert that an optional field is omitted without colliding with a nested
+/// field that happens to use the same id.
+async fn encoded_field_ids(bytes: &[u8]) -> Vec<i16> {
+    let config = config();
+    let budget = AllocationBudget::new(config.max_allocated_bytes);
+    let mut input = bytes;
+    let mut reader = WireReader::new(&mut input, config, &budget);
+    reader.enter_struct().expect("encoded struct");
+    let mut ids = Vec::new();
+    while let Some(field) = reader.read_field_begin().await.expect("field header") {
+        ids.push(field.id);
+        reader.skip_value(field.ty).await.expect("skip field value");
+    }
+    reader.leave_struct();
+    ids
+}
+
 fn storage_descriptor() -> StorageDescriptor {
     StorageDescriptor::builder()
         .columns([
@@ -137,6 +157,82 @@ async fn database_location_presence_distinguishes_absent_and_empty() {
 }
 
 #[tokio::test]
+async fn storage_descriptor_location_presence_distinguishes_absent_and_empty() {
+    let absent = StorageDescriptor::builder().build();
+    assert_eq!(absent.location, None);
+    let absent_bytes = encode(&absent);
+    assert_eq!(
+        encoded_field_ids(&absent_bytes).await,
+        vec![1, 3, 4, 5, 6, 7, 8, 9, 10],
+        "an absent location must not emit field 2"
+    );
+    let decoded: StorageDescriptor = decode(&absent_bytes).await;
+    assert_eq!(decoded.location, None);
+
+    let empty = StorageDescriptor::builder().location("").build();
+    assert_eq!(empty.location.as_deref(), Some(""));
+    let empty_bytes = encode(&empty);
+    assert_eq!(
+        encoded_field_ids(&empty_bytes).await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        "an explicit empty location must emit field 2"
+    );
+    let decoded: StorageDescriptor = decode(&empty_bytes).await;
+    assert_eq!(decoded.location.as_deref(), Some(""));
+
+    let present = StorageDescriptor::builder()
+        .location("file:/tmp/analytics/events")
+        .build();
+    let decoded: StorageDescriptor = decode(&encode(&present)).await;
+    assert_eq!(
+        decoded.location.as_deref(),
+        Some("file:/tmp/analytics/events")
+    );
+}
+
+#[tokio::test]
+async fn serde_info_name_presence_distinguishes_absent_and_empty() {
+    let unnamed =
+        SerDeInfo::with_serialization_lib("org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe");
+    assert_eq!(unnamed.name, None);
+    let unnamed_bytes = encode(&unnamed);
+    assert_eq!(
+        encoded_field_ids(&unnamed_bytes).await,
+        vec![2, 3],
+        "an unnamed serializer must not emit field 1"
+    );
+    let decoded: SerDeInfo = decode(&unnamed_bytes).await;
+    assert_eq!(decoded.name, None);
+    assert_eq!(
+        decoded.serialization_lib,
+        "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe"
+    );
+    assert_eq!(
+        encoded_field_ids(&encode(&SerDeInfo::default())).await,
+        vec![2, 3],
+        "the default serializer metadata must not emit field 1"
+    );
+
+    let empty = SerDeInfo::new("", "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe");
+    assert_eq!(empty.name.as_deref(), Some(""));
+    let empty_bytes = encode(&empty);
+    assert_eq!(
+        encoded_field_ids(&empty_bytes).await,
+        vec![1, 2, 3],
+        "an explicit empty name must emit field 1"
+    );
+    let decoded: SerDeInfo = decode(&empty_bytes).await;
+    assert_eq!(decoded.name.as_deref(), Some(""));
+
+    let named = SerDeInfo::new(
+        "table",
+        "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+    );
+    let decoded: SerDeInfo = decode(&encode(&named)).await;
+    assert_eq!(decoded.name.as_deref(), Some("table"));
+}
+
+#[tokio::test]
 async fn database_unknown_field_survives_parameter_mutation() {
     let mut database = Database::builder("analytics")
         .location_uri("file:/tmp/analytics")
@@ -207,6 +303,125 @@ async fn table_keeps_nested_unknown_fields_and_optional_bool() {
     assert_eq!(
         roundtrip.unknown_fields().get(23).unwrap().bytes(),
         future_table_value.as_slice()
+    );
+}
+
+#[tokio::test]
+async fn table_location_and_serde_name_omission_survive_parameter_mutation() {
+    let mut table = Table::builder("analytics", "events")
+        .sd(StorageDescriptor::builder()
+            .columns(vec![FieldSchema::new("id", "bigint")])
+            .clear_location()
+            .input_format("org.apache.hadoop.mapred.TextInputFormat")
+            .output_format("org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat")
+            .serde_info(SerDeInfo::with_serialization_lib(
+                "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+            ))
+            .parameter("server.sd.parameter", "kept")
+            .build())
+        .parameter("server.table.parameter", "kept")
+        .build();
+    let future_descriptor_value = encode_value(&7_i32);
+    table
+        .sd
+        .unknown_fields
+        .insert(99, WireType::I32, future_descriptor_value.clone())
+        .expect("retain unknown descriptor field");
+    table
+        .sd
+        .serde_info
+        .parameters
+        .insert("server.serde.parameter".to_owned(), "kept".to_owned());
+
+    let mut decoded: Table = decode(&encode(&table)).await;
+    assert_eq!(decoded.sd.location, None);
+    assert_eq!(decoded.sd.serde_info.name, None);
+
+    // Mutate fields an application owns and leave the server-set location and
+    // serializer metadata untouched.
+    decoded
+        .parameters
+        .insert("rust.mutated".to_owned(), "true".to_owned());
+    decoded
+        .sd
+        .serde_info
+        .parameters
+        .insert("rust.serde.mutated".to_owned(), "true".to_owned());
+
+    let roundtrip: Table = decode(&encode(&decoded)).await;
+    assert_eq!(roundtrip.sd.location, None);
+    assert_eq!(roundtrip.sd.serde_info.name, None);
+    assert_eq!(
+        encoded_field_ids(&encode(&roundtrip.sd)).await,
+        vec![1, 3, 4, 5, 6, 7, 8, 9, 10, 99],
+        "an edit must not synthesize storage field 2"
+    );
+    assert_eq!(
+        encoded_field_ids(&encode(&roundtrip.sd.serde_info)).await,
+        vec![2, 3],
+        "an edit must not synthesize SerDeInfo field 1"
+    );
+    assert_eq!(
+        roundtrip.parameters.get("server.table.parameter"),
+        Some(&"kept".to_owned())
+    );
+    assert_eq!(
+        roundtrip.sd.parameters.get("server.sd.parameter"),
+        Some(&"kept".to_owned())
+    );
+    assert_eq!(
+        roundtrip
+            .sd
+            .serde_info
+            .parameters
+            .get("server.serde.parameter"),
+        Some(&"kept".to_owned())
+    );
+    assert_eq!(
+        roundtrip.sd.serde_info.parameters.get("rust.serde.mutated"),
+        Some(&"true".to_owned())
+    );
+    assert_eq!(
+        roundtrip.sd.unknown_fields().get(99).unwrap().bytes(),
+        future_descriptor_value.as_slice()
+    );
+
+    // An explicit empty value is not the same as an absent field and must stay
+    // explicit across the same cycle.
+    let explicit_empty = Table::builder("analytics", "events")
+        .sd(StorageDescriptor::builder().location("").build())
+        .build();
+    let mut roundtrip: Table = decode(&encode(&explicit_empty)).await;
+    roundtrip
+        .parameters
+        .insert("rust.mutated".to_owned(), "true".to_owned());
+    let roundtrip: Table = decode(&encode(&roundtrip)).await;
+    assert_eq!(roundtrip.sd.location.as_deref(), Some(""));
+    assert!(
+        encoded_field_ids(&encode(&roundtrip.sd)).await.contains(&2),
+        "an explicit empty location must stay on the wire"
+    );
+
+    // An explicit empty serializer name is also distinct from an absent one.
+    let explicit_empty_name = Table::builder("analytics", "events")
+        .sd(StorageDescriptor::builder()
+            .serde_info(SerDeInfo::new(
+                "",
+                "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+            ))
+            .build())
+        .build();
+    let mut roundtrip: Table = decode(&encode(&explicit_empty_name)).await;
+    roundtrip
+        .parameters
+        .insert("rust.mutated".to_owned(), "true".to_owned());
+    let roundtrip: Table = decode(&encode(&roundtrip)).await;
+    assert_eq!(roundtrip.sd.serde_info.name.as_deref(), Some(""));
+    assert!(
+        encoded_field_ids(&encode(&roundtrip.sd.serde_info))
+            .await
+            .contains(&1),
+        "an explicit empty serializer name must stay on the wire"
     );
 }
 
@@ -622,6 +837,15 @@ mod serde_representation {
         );
         assert_json_round_trip(&Database::builder("analytics").build());
         assert_json_round_trip(&Database::builder("analytics").location_uri("").build());
+        assert_json_round_trip(&StorageDescriptor::builder().build());
+        assert_json_round_trip(&StorageDescriptor::builder().location("").build());
+        assert_json_round_trip(&SerDeInfo::with_serialization_lib(
+            "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+        ));
+        assert_json_round_trip(&SerDeInfo::new(
+            "",
+            "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+        ));
         assert_json_round_trip(&table());
         assert_json_round_trip(&partition());
         assert_json_round_trip(&column_statistics());
@@ -691,6 +915,43 @@ mod serde_representation {
             serde_json::from_str(r#"{"name": "analytics", "location_uri": "file:/tmp/analytics"}"#)
                 .expect("explicit location");
         assert_eq!(present.location_uri.as_deref(), Some("file:/tmp/analytics"));
+    }
+
+    #[test]
+    fn storage_location_and_serde_name_presence_round_trip_through_json() {
+        let absent: StorageDescriptor =
+            serde_json::from_str("{}").expect("absent storage location");
+        assert_eq!(absent.location, None);
+
+        let empty: StorageDescriptor =
+            serde_json::from_str(r#"{"location": ""}"#).expect("explicit empty location");
+        assert_eq!(empty.location.as_deref(), Some(""));
+
+        let present: StorageDescriptor =
+            serde_json::from_str(r#"{"location": "file:/tmp/analytics/events"}"#)
+                .expect("explicit location");
+        assert_eq!(
+            present.location.as_deref(),
+            Some("file:/tmp/analytics/events")
+        );
+
+        let unnamed: SerDeInfo = serde_json::from_str(
+            r#"{"serialization_lib": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe"}"#,
+        )
+        .expect("unnamed serializer");
+        assert_eq!(unnamed.name, None);
+
+        let empty_name: SerDeInfo = serde_json::from_str(
+            r#"{"name": "", "serialization_lib": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe"}"#,
+        )
+        .expect("explicit empty serializer name");
+        assert_eq!(empty_name.name.as_deref(), Some(""));
+
+        let named: SerDeInfo = serde_json::from_str(
+            r#"{"name": "table", "serialization_lib": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe"}"#,
+        )
+        .expect("named serializer");
+        assert_eq!(named.name.as_deref(), Some("table"));
     }
 
     #[test]

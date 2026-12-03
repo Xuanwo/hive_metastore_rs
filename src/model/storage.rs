@@ -9,14 +9,21 @@ thrift_struct! {
     serde
     /// `struct StorageDescriptor` from the Hive 4.0.0 IDL.
     ///
-    /// All twelve fields are modelled. `skewed_info` and
+    /// All twelve fields are modelled. `location`, `skewed_info`, and
     /// `stored_as_subdirectories` are optional; `None` and `Some(default)` are
     /// distinct on the wire and survive a read/modify/write cycle.
+    ///
+    /// `location` uses Thrift default requiredness in the IDL, which documents a
+    /// default path under the Hive warehouse and database locations for
+    /// physical table and partition creation. A client can omit field 2 when it
+    /// wants the server to choose that path; a virtual view can keep the
+    /// location absent. `None` omits the field; `Some("")` remains an explicit
+    /// empty value.
     #[non_exhaustive]
     #[derive(Default)]
     pub struct StorageDescriptor {
         1: default columns: Vec<FieldSchema>,
-        2: default location: String,
+        2: optional location: String,
         3: default input_format: String,
         4: default output_format: String,
         5: default compressed: bool,
@@ -42,7 +49,10 @@ impl StorageDescriptor {
     ///     .output_format("org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat")
     ///     .compressed(false)
     ///     .build();
-    /// assert_eq!(storage.location, "file:/tmp/analytics/events");
+    /// assert_eq!(
+    ///     storage.location.as_deref(),
+    ///     Some("file:/tmp/analytics/events")
+    /// );
     /// assert!(!storage.compressed);
     /// ```
     pub fn builder() -> StorageDescriptorBuilder {
@@ -70,9 +80,22 @@ impl StorageDescriptorBuilder {
         self
     }
 
-    /// Sets the table location.
+    /// Sets an explicit table location.
+    ///
+    /// An empty string is sent as an explicit value. Use
+    /// [`StorageDescriptorBuilder::clear_location`] to omit the field instead.
     pub fn location(mut self, value: impl Into<String>) -> Self {
-        self.value.location = value.into();
+        self.value.location = Some(value.into());
+        self
+    }
+
+    /// Clears the location, omitting the field on the wire.
+    ///
+    /// Physical table and partition creation can then use the IDL default; a
+    /// virtual view or another object without its own data location keeps the
+    /// field absent.
+    pub fn clear_location(mut self) -> Self {
+        self.value.location = None;
         self
     }
 

@@ -62,9 +62,9 @@ optional `hive_metastore_kerberos` companion crate.
   Tokio readiness cache lags.
 - TLS enables rustls without selecting a crypto provider; the application
   chooses a provider or installs a rustls process default.
-- The `hive_metastore` archive contains the crate sources, examples, and
-  documentation only; repository tests, fixtures, IDL, fuzz targets, and
-  benchmarks are not shipped.
+- The `hive_metastore` archive omits repository tests, fixtures, IDL, fuzz
+  targets, and benchmarks; it carries the crate sources, examples, and
+  documentation.
 
 ### Removed
 

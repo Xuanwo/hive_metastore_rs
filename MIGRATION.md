@@ -422,9 +422,9 @@ passed on both versions (16 unit + 1 integration + 1 doctest, plus the same 20
 loader cases), so the migration did not have to work around a pre-existing
 downstream failure.
 
-The later `ef938dc` documentation and lint follow-up replaced the Unix `unsafe`
-socket probe with `socket2`. The peer-close and TLS liveness tests pass on that
-commit; the downstream matrix was not rerun there.
+The later `ef938dc` documentation and lint follow-up replaced the
+platform-specific `unsafe` socket probe with `socket2`. The peer-close and TLS
+liveness tests pass on that commit; the downstream matrix was not rerun there.
 
 The `update_namespace` regression test reads the `Database` returned by HMS,
 changes one parameter through the catalog, and compares the full returned object

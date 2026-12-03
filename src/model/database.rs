@@ -12,13 +12,16 @@ thrift_struct! {
     /// Hive 3.x only defines fields 1 through 8. Fields 9 through 13 are
     /// optional Hive 4 additions; when they are absent they remain `None` and
     /// are not emitted by a later alter. `description` is also optional because
-    /// Hive omits it when the caller did not set one.
+    /// Hive omits it when the caller did not set one. `location_uri` uses
+    /// Thrift default requiredness but is exposed as `Option`: `None` omits the
+    /// field and lets HMS choose the database location, while `Some("")` is an
+    /// explicit empty value.
     #[non_exhaustive]
     #[derive(Default)]
     pub struct Database {
         1: default name: String,
         2: optional description: String,
-        3: default location_uri: String,
+        3: optional location_uri: String,
         4: default parameters: BTreeMap<String, String>,
         5: optional privileges: PrincipalPrivilegeSet,
         6: optional owner_name: String,
@@ -45,6 +48,7 @@ impl Database {
     ///     .build();
     /// assert_eq!(database.name, "analytics");
     /// assert_eq!(database.description.as_deref(), Some("analytics data"));
+    /// assert_eq!(database.location_uri.as_deref(), Some("file:/tmp/analytics"));
     /// assert_eq!(database.parameters["owner"], "data-platform");
     /// ```
     pub fn builder(name: impl Into<String>) -> DatabaseBuilder {
@@ -58,8 +62,9 @@ impl Database {
 
 /// Builder for [`Database`].
 ///
-/// Required fields default to empty values, so only the name is mandatory for
-/// a valid wire message.
+/// The name is the only required argument. Other fields default to empty or
+/// absent values, and an omitted location URI asks HMS to choose the database
+/// location.
 #[derive(Clone, Debug)]
 pub struct DatabaseBuilder {
     value: Database,
@@ -89,9 +94,19 @@ impl DatabaseBuilder {
         self
     }
 
-    /// Sets the location URI.
+    /// Sets an explicit location URI.
+    ///
+    /// An empty string is sent as an explicit value. Use
+    /// [`DatabaseBuilder::clear_location_uri`] to omit the field and let HMS
+    /// choose the database location.
     pub fn location_uri(mut self, value: impl Into<String>) -> Self {
-        self.value.location_uri = value.into();
+        self.value.location_uri = Some(value.into());
+        self
+    }
+
+    /// Clears the location URI, omitting the field on the wire.
+    pub fn clear_location_uri(mut self) -> Self {
+        self.value.location_uri = None;
         self
     }
 

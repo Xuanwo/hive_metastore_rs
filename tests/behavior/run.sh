@@ -88,6 +88,7 @@ else
 <configuration>
   <property><name>hive.metastore.thrift.framed.transport.enabled</name><value>${FRAMED}</value></property>
   ${DEFAULT_CATALOG_PROPERTY}
+  <property><name>hive.metastore.warehouse.dir</name><value>/tmp/hms-behavior-warehouse</value></property>
   <property><name>metastore.txn.timeout</name><value>${LOCK_TIMEOUT_SECS}</value></property>
   <property><name>hive.txn.timeout</name><value>${LOCK_TIMEOUT_SECS}</value></property>
   <property><name>metastore.acid.housekeeper.interval</name><value>3</value></property>

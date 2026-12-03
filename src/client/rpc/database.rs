@@ -100,7 +100,9 @@ impl Client {
     /// Creates a database in the catalog named by `database.catalog_name`.
     ///
     /// An absent `catalog_name` omits the catalog and uses the server default;
-    /// an explicit value, including `"hive"`, routes to that catalog.
+    /// an explicit value, including `"hive"`, routes to that catalog. An
+    /// absent `location_uri` omits that field and lets HMS choose the database
+    /// location; an explicit URI is sent unchanged.
     pub async fn create_database(&self, database: &Database) -> Result<()> {
         let route = CatalogRoute::from_object(database.catalog_name.as_deref());
         self.create_database_routed(route, database).await

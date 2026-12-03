@@ -104,6 +104,39 @@ async fn database_keeps_optional_presence() {
 }
 
 #[tokio::test]
+async fn database_location_presence_distinguishes_absent_and_empty() {
+    let absent = Database::builder("analytics").build();
+    assert_eq!(absent.location_uri, None);
+    let absent_bytes = encode(&absent);
+    assert!(
+        !absent_bytes
+            .windows(4)
+            .any(|window| window == [0x0b, 0, 3, 0]),
+        "an absent location URI must not emit field 3"
+    );
+    let decoded: Database = decode(&absent_bytes).await;
+    assert_eq!(decoded.location_uri, None);
+
+    let empty = Database::builder("analytics").location_uri("").build();
+    assert_eq!(empty.location_uri.as_deref(), Some(""));
+    let empty_bytes = encode(&empty);
+    assert!(
+        empty_bytes
+            .windows(4)
+            .any(|window| window == [0x0b, 0, 3, 0]),
+        "an explicit empty location URI must emit field 3"
+    );
+    let decoded: Database = decode(&empty_bytes).await;
+    assert_eq!(decoded.location_uri.as_deref(), Some(""));
+
+    let present = Database::builder("analytics")
+        .location_uri("file:/tmp/analytics")
+        .build();
+    let decoded: Database = decode(&encode(&present)).await;
+    assert_eq!(decoded.location_uri.as_deref(), Some("file:/tmp/analytics"));
+}
+
+#[tokio::test]
 async fn database_unknown_field_survives_parameter_mutation() {
     let mut database = Database::builder("analytics")
         .location_uri("file:/tmp/analytics")
@@ -551,6 +584,8 @@ mod serde_representation {
                 .database_type(DatabaseType::NATIVE)
                 .build(),
         );
+        assert_json_round_trip(&Database::builder("analytics").build());
+        assert_json_round_trip(&Database::builder("analytics").location_uri("").build());
         assert_json_round_trip(&table());
         assert_json_round_trip(&partition());
         assert_json_round_trip(&column_statistics());
@@ -601,9 +636,25 @@ mod serde_representation {
         let database: Database =
             serde_json::from_str(r#"{"name": "analytics"}"#).expect("partial database");
         assert_eq!(database.name, "analytics");
-        assert_eq!(database.location_uri, "");
+        assert_eq!(database.location_uri, None);
         assert!(database.parameters.is_empty());
         assert_eq!(database.description, None);
+    }
+
+    #[test]
+    fn database_location_presence_round_trips_through_json() {
+        let absent: Database =
+            serde_json::from_str(r#"{"name": "analytics"}"#).expect("absent location");
+        assert_eq!(absent.location_uri, None);
+
+        let empty: Database = serde_json::from_str(r#"{"name": "analytics", "location_uri": ""}"#)
+            .expect("explicit empty location");
+        assert_eq!(empty.location_uri.as_deref(), Some(""));
+
+        let present: Database =
+            serde_json::from_str(r#"{"name": "analytics", "location_uri": "file:/tmp/analytics"}"#)
+                .expect("explicit location");
+        assert_eq!(present.location_uri.as_deref(), Some("file:/tmp/analytics"));
     }
 
     #[test]

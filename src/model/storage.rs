@@ -14,8 +14,8 @@ thrift_struct! {
     /// distinct on the wire and survive a read/modify/write cycle.
     ///
     /// `location` uses Thrift default requiredness in the IDL, which defaults it
-    /// to a path under the Hive warehouse and database locations. Hive clients
-    /// omit field 2 for managed tables, partitions, and views so the server
+    /// to a path under the Hive warehouse and database locations. A client
+    /// can omit field 2 for managed tables, partitions, and views so the server
     /// chooses that default, and a read-back object can lack the field too.
     /// `None` omits the field; `Some("")` remains an explicit empty value.
     #[non_exhaustive]

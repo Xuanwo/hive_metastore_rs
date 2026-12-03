@@ -13,9 +13,9 @@ semantic versioning with the pre-1.0 compatibility rules described in
   HMS derives the location of a managed table, partition, or view, while
   `Some(uri)` preserves an explicit value, including an explicitly empty
   string. The builder keeps `.location(..)` and adds `.clear_location()`.
-- `SerDeInfo.name` is `Option<String>`. `None` omits the field so Hive derives
-  the serializer name from the table name. `SerDeInfo::new(..)` still sets an
-  explicit name, and `SerDeInfo::with_serialization_lib(..)` omits it.
+- `SerDeInfo.name` is `Option<String>`. `None` omits the field so the server
+  default (the table name, per the IDL) applies. `SerDeInfo::new(..)` still sets
+  an explicit name, and `SerDeInfo::with_serialization_lib(..)` omits it.
 
 ## [0.4.0] - 2026-12-03
 

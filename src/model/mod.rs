@@ -44,8 +44,8 @@
 //! can have no explicit location, a managed table or partition can have no
 //! location of its own, and serializer metadata can name only the
 //! serialization library. `None` omits the field and lets HMS or the catalog
-//! choose the database location or default the serializer name; `Some("")`
-//! remains an explicit empty value.
+//! choose the database location, and leaves the IDL default for the serializer
+//! name; `Some("")` remains an explicit empty value.
 //!
 //! Models are `#[non_exhaustive]`, so downstream code constructs them through
 //! `Default` or the `builder()` helpers on [`Catalog`], [`Database`], [`Table`],

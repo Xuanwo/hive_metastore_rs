@@ -70,9 +70,9 @@ thrift_struct! {
     /// `struct SerDeInfo` from the Hive 4.0.0 IDL.
     ///
     /// `name` uses Thrift default requiredness in the IDL, which documents the
-    /// table name as the default. Hive and its clients omit it when only the
-    /// serialization library is set. `None` omits field 1; `Some("")` remains
-    /// an explicit empty value.
+    /// table name as the default. Clients that only set the serialization
+    /// library omit it. `None` omits field 1; `Some("")` remains an explicit
+    /// empty value.
     #[non_exhaustive]
     #[derive(Default)]
     pub struct SerDeInfo {

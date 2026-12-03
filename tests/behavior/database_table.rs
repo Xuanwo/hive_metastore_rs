@@ -102,7 +102,7 @@ async fn read_parameter(client: &Client, db: &str, table: &str, key: &str) -> St
         .await
         .expect("get table")
         .parameters
-        .get(&key.to_owned())
+        .get(key)
         .cloned()
         .unwrap_or_default()
 }

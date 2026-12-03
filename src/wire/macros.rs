@@ -78,6 +78,12 @@ macro_rules! thrift_enum {
 /// with `Default::default()` and is emitted on the next encode. Unknown fields
 /// are retained privately as exact value bytes.
 ///
+/// Thrift `binary` fields use `required_binary`, `default_binary`, or
+/// `optional_binary` and declare `Vec<u8>`. Those markers select the Thrift
+/// `string` wire type and expose `Vec<u8>` or `Option<Vec<u8>>` in the model.
+/// An unmarked `Vec<T>` remains a Thrift `list<T>`; in particular, a
+/// `list<byte>` uses `Vec<i8>` and is not confused with `binary`.
+///
 /// Duplicate and mismatched field ids are deterministic:
 ///
 /// - A known field is decoded only when both its id and wire type match.
@@ -152,7 +158,9 @@ macro_rules! thrift_struct {
                 reader: &mut $crate::wire::WireReader<'_, R>,
             ) -> Result<Self, $crate::wire::WireError> {
                 $(
-                    let mut $field: Option<$ty> = None;
+                    let mut $field: Option<
+                        $crate::wire::__thrift_struct_value_type!($presence $ty)
+                    > = None;
                 )*
                 let mut unknown_fields = $crate::wire::UnknownFields::default();
                 reader.enter_struct()?;
@@ -163,10 +171,14 @@ macro_rules! thrift_struct {
                     match field.id {
                         $(
                             $id => {
-                                if field.ty == <$ty as $crate::wire::ThriftValue>::WIRE_TYPE {
+                                if field.ty == $crate::wire::__thrift_struct_wire_type!(
+                                    $presence $ty
+                                ) {
                                     let start = reader.begin_field()?;
-                                    let value =
-                                        $crate::wire::__thrift_decode_field!($ty, reader).await?;
+                                    let value = $crate::wire::__thrift_struct_decode_field!(
+                                        $presence $ty, reader
+                                    )
+                                    .await?;
                                     reader.end_field(start)?;
                                     $field = Some(value);
                                 } else {
@@ -601,12 +613,53 @@ macro_rules! thrift_result {
     };
 }
 
+/// Value type stored for one struct field, with binary markers normalized to
+/// `Vec<u8>`.
+macro_rules! __thrift_struct_value_type {
+    (required_binary $ty:ty) => { Vec<u8> };
+    (default_binary $ty:ty) => { Vec<u8> };
+    (optional_binary $ty:ty) => { Vec<u8> };
+    ($presence:ident $ty:ty) => { $ty };
+}
+
+/// Wire type selected by one struct field.
+macro_rules! __thrift_struct_wire_type {
+    (required_binary $ty:ty) => {
+        $crate::wire::WireType::String
+    };
+    (default_binary $ty:ty) => {
+        $crate::wire::WireType::String
+    };
+    (optional_binary $ty:ty) => {
+        $crate::wire::WireType::String
+    };
+    ($presence:ident $ty:ty) => {
+        <$ty as $crate::wire::ThriftValue>::WIRE_TYPE
+    };
+}
+
+/// Decode one struct field, using the binary reader for binary markers.
+macro_rules! __thrift_struct_decode_field {
+    (required_binary $ty:ty, $reader:expr) => {
+        $reader.read_binary()
+    };
+    (default_binary $ty:ty, $reader:expr) => {
+        $reader.read_binary()
+    };
+    (optional_binary $ty:ty, $reader:expr) => {
+        $reader.read_binary()
+    };
+    ($presence:ident $ty:ty, $reader:expr) => {
+        $crate::wire::__thrift_decode_field!($ty, $reader)
+    };
+}
+
 /// Decode a field directly or through a boxed future.
 ///
-/// Scalar fields decode inline. Composite fields (structs, lists, maps, sets)
-/// and enums go through a boxed concrete future. The box keeps
-/// debug-build struct decoders from reserving one large inline future per
-/// field arm while leaving the hot scalar path allocation-free.
+/// Scalars decode inline. Composite fields (structs, lists, maps, sets) and
+/// enums go through a boxed concrete future. The box keeps debug-build struct
+/// decoders from reserving one large inline future per field arm while leaving
+/// the hot scalar path allocation-free.
 macro_rules! __thrift_decode_field {
     (bool, $reader:expr) => {
         <bool as $crate::wire::ThriftValue>::decode($reader)
@@ -629,9 +682,6 @@ macro_rules! __thrift_decode_field {
     (String, $reader:expr) => {
         <String as $crate::wire::ThriftValue>::decode($reader)
     };
-    (Binary, $reader:expr) => {
-        <$crate::wire::Binary as $crate::wire::ThriftValue>::decode($reader)
-    };
     ($ty:ty, $reader:expr) => {{
         let budget = $reader.budget_handle();
         let future = <$ty as $crate::wire::ThriftValue>::decode($reader);
@@ -642,12 +692,31 @@ macro_rules! __thrift_decode_field {
 }
 
 macro_rules! __thrift_field_type {
+    (required_binary $ty:ty) => { Vec<u8> };
+    (default_binary $ty:ty) => { Vec<u8> };
+    (optional_binary $ty:ty) => { Option<Vec<u8>> };
     (required $ty:ty) => { $ty };
     (default $ty:ty) => { $ty };
     (optional $ty:ty) => { Option<$ty> };
 }
 
 macro_rules! __thrift_encode_field {
+    (optional_binary $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
+        if let Some(value) = &$self.$field {
+            $encoder.field_begin($crate::wire::WireType::String, $id)?;
+            $encoder.write_binary(value)?;
+        } else {
+            $self.unknown_fields.encode_at($id, $encoder)?;
+        }
+    };
+    (required_binary $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
+        $encoder.field_begin($crate::wire::WireType::String, $id)?;
+        $encoder.write_binary(&$self.$field)?;
+    };
+    (default_binary $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
+        $encoder.field_begin($crate::wire::WireType::String, $id)?;
+        $encoder.write_binary(&$self.$field)?;
+    };
     (optional $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
         if let Some(value) = &$self.$field {
             $encoder.field_begin(<$ty as $crate::wire::ThriftValue>::WIRE_TYPE, $id)?;
@@ -667,6 +736,16 @@ macro_rules! __thrift_encode_field {
 }
 
 macro_rules! __thrift_finish_field {
+    (required_binary $field:ident, $name:ident) => {
+        let $field = $field.ok_or($crate::wire::WireError::MissingRequiredField {
+            struct_name: stringify!($name),
+            field: stringify!($field),
+        })?;
+    };
+    (default_binary $field:ident, $name:ident) => {
+        let $field = $field.unwrap_or_default();
+    };
+    (optional_binary $field:ident, $name:ident) => {};
     (required $field:ident, $name:ident) => {
         let $field = $field.ok_or($crate::wire::WireError::MissingRequiredField {
             struct_name: stringify!($name),
@@ -708,6 +787,7 @@ macro_rules! __thrift_void_outcome {
 
 pub(crate) use {
     __thrift_decode_field, __thrift_encode_field, __thrift_field_type, __thrift_finish_field,
-    __thrift_is_void, __thrift_success_type, __thrift_void_outcome, thrift_enum, thrift_result,
-    thrift_struct, thrift_union,
+    __thrift_is_void, __thrift_struct_decode_field, __thrift_struct_value_type,
+    __thrift_struct_wire_type, __thrift_success_type, __thrift_void_outcome, thrift_enum,
+    thrift_result, thrift_struct, thrift_union,
 };

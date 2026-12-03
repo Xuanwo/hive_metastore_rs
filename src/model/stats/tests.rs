@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use crate::model::{
-    Binary, BooleanColumnStatsData, ColumnStatistics, ColumnStatisticsData, ColumnStatisticsDesc,
+    BooleanColumnStatsData, ColumnStatistics, ColumnStatisticsData, ColumnStatisticsDesc,
     ColumnStatisticsObj, Date, DateColumnStatsData, Decimal, DecimalColumnStatsData,
     DoubleColumnStatsData, LongColumnStatsData, PartitionsStatsRequest, PartitionsStatsResult,
     SetPartitionsStatsRequest, StringColumnStatsData, TableStatsRequest, TableStatsResult,
@@ -193,7 +195,7 @@ async fn table_and_partition_requests_keep_hive4_preconditions() {
     let decoded: TableStatsResult = decode(&encode(&result)).await;
     assert_eq!(decoded, result);
 
-    let mut part_stats = crate::model::Map::new();
+    let mut part_stats = BTreeMap::new();
     part_stats.insert(
         "dt=2026-12-02".to_owned(),
         vec![ColumnStatisticsObj::new(
@@ -208,9 +210,33 @@ async fn table_and_partition_requests_keep_hive4_preconditions() {
 }
 
 #[tokio::test]
+async fn binary_statistics_payloads_roundtrip_as_vec_bytes() {
+    let boolean = BooleanColumnStatsData {
+        bit_vectors: Some(vec![0x00, 0x01, 0xfe, 0xff]),
+        ..BooleanColumnStatsData::new(2, 3, 4)
+    };
+    let decoded: BooleanColumnStatsData = decode(&encode(&boolean)).await;
+    assert_eq!(decoded.bit_vectors.as_deref(), Some(&[0, 1, 254, 255][..]));
+
+    let long = LongColumnStatsData {
+        bit_vectors: Some(vec![0x10]),
+        histogram: Some(vec![0x20, 0x21]),
+        ..LongColumnStatsData::new(0, 1)
+    };
+    let decoded: LongColumnStatsData = decode(&encode(&long)).await;
+    assert_eq!(decoded.bit_vectors, Some(vec![0x10]));
+    assert_eq!(decoded.histogram, Some(vec![0x20, 0x21]));
+
+    let decimal = Decimal::new(3, vec![0x7f, 0x80]);
+    assert_eq!(decimal.unscaled, vec![0x7f, 0x80]);
+    let decoded: Decimal = decode(&encode(&decimal)).await;
+    assert_eq!(decoded.unscaled, vec![0x7f, 0x80]);
+}
+
+#[tokio::test]
 async fn decimal_encodes_fields_in_ascending_id_order() {
     let decimal = Decimal {
-        unscaled: Binary::new(vec![0x7f]),
+        unscaled: vec![0x7f],
         scale: 3,
         unknown_fields: Default::default(),
     };

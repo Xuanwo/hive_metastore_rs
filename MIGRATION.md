@@ -113,7 +113,7 @@ that IDL-required fields are plain values and IDL-optional fields are `Option`.
 | --- | --- |
 | `Database.name: Option<FastStr>` | `Database.name: String` |
 | `Database.location_uri: Option<FastStr>` | `Database.location_uri: String` |
-| `Database.parameters: Option<AHashMap<FastStr, FastStr>>` | `Database.parameters: Map<String, String>` |
+| `Database.parameters: Option<AHashMap<FastStr, FastStr>>` | `Database.parameters: BTreeMap<String, String>` |
 | `Table.table_name: Option<FastStr>` | `Table.table_name: String` |
 | `FieldSchema.r#type: Option<FastStr>` | `FieldSchema.field_type: String` |
 | `StorageDescriptor.cols` | `StorageDescriptor.columns` |
@@ -341,7 +341,8 @@ evidence; no third-party remote was written.
 - Replace `MaybeException` matching with `Result` and `Error::Server`.
 - Replace struct literals with `builder()` calls and update renamed fields.
 - Replace `FastStr` / `AHashMap` arguments and fields with `&str`, `String`, and
-  `Map`.
+  `BTreeMap`.
+- Thrift `binary` fields are `Vec<u8>`; a Thrift `list<byte>` remains `Vec<i8>`.
 - Change `get_table_req` lookups to `get_table`. `GetTableRequest` is internal;
   request-specific fields such as `capabilities` have no direct entry point.
 - Review retry loops for `Error::UncertainOutcome` on mutating RPCs.

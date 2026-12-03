@@ -39,7 +39,7 @@ fn bytes(g: &mut Gen, max_len: usize) -> Vec<u8> {
     value
 }
 
-fn unknown_fields(g: &mut Gen) -> UnknownFields {
+fn unknown_fields(g: &mut Gen, depth: usize) -> UnknownFields {
     let mut fields = UnknownFields::default();
     let count = *g
         .choose(&[0usize, 1, 2, 3])
@@ -60,20 +60,23 @@ fn unknown_fields(g: &mut Gen) -> UnknownFields {
                     encode(&vec![string(g, 8), string(g, 8)]),
                 )
                 .expect("insert an unknown list"),
-            _ => fields
-                .insert(id, WireType::Struct, encode(&arbitrary_inner(g)))
+            3 if depth < 2 => fields
+                .insert(id, WireType::Struct, encode(&arbitrary_inner(g, depth + 1)))
                 .expect("insert an unknown struct"),
+            _ => fields
+                .insert(id, WireType::Bool, encode(&bool::arbitrary(g)))
+                .expect("insert an unknown bool"),
         }
     }
     fields
 }
 
-fn arbitrary_inner(g: &mut Gen) -> Inner {
+fn arbitrary_inner(g: &mut Gen, depth: usize) -> Inner {
     Inner {
         name: string(g, 24),
         value: bool::arbitrary(g).then(|| i32::arbitrary(g)),
         flag: bool::arbitrary(g).then(|| bool::arbitrary(g)),
-        unknown_fields: unknown_fields(g),
+        unknown_fields: unknown_fields(g, depth),
     }
 }
 
@@ -85,10 +88,10 @@ struct GeneratedOuter {
 
 impl Arbitrary for GeneratedOuter {
     fn arbitrary(g: &mut Gen) -> Self {
-        let inner = bool::arbitrary(g).then(|| arbitrary_inner(g));
+        let inner = bool::arbitrary(g).then(|| arbitrary_inner(g, 0));
         let inners = bool::arbitrary(g).then(|| {
             let count = *g.choose(&[0usize, 1, 2, 3]).expect("choose an inner count");
-            (0..count).map(|_| arbitrary_inner(g)).collect()
+            (0..count).map(|_| arbitrary_inner(g, 0)).collect()
         });
         let tags = bool::arbitrary(g).then(|| {
             let count = *g.choose(&[0usize, 1, 2, 3]).expect("choose a tag count");
@@ -99,7 +102,7 @@ impl Arbitrary for GeneratedOuter {
         let by_name = bool::arbitrary(g).then(|| {
             let count = *g.choose(&[0usize, 1, 2, 3]).expect("choose a map count");
             (0..count)
-                .map(|_| (string(g, 12), arbitrary_inner(g)))
+                .map(|_| (string(g, 12), arbitrary_inner(g, 0)))
                 .collect::<BTreeMap<String, Inner>>()
         });
         let numbers = bool::arbitrary(g).then(|| {
@@ -125,19 +128,24 @@ impl Arbitrary for GeneratedOuter {
             _ => Some(Choice {
                 text: None,
                 number: None,
-                inner: Some(arbitrary_inner(g)),
+                inner: Some(arbitrary_inner(g, 0)),
                 unknown_fields: UnknownFields::default(),
             }),
         };
 
-        let expected_unknown = unknown_fields(g);
+        let expected_unknown = unknown_fields(g, 0);
         let outer = Outer {
             id: string(g, 24),
             inner,
             inners,
             tags,
             by_name,
-            kind: bool::arbitrary(g).then(|| Kind::from_i32(i32::arbitrary(g))),
+            kind: bool::arbitrary(g).then(|| {
+                let value = *g
+                    .choose(&[1i32, 2, 0, 3, 99, i32::MAX])
+                    .expect("choose a known or unknown enum value");
+                Kind::from_i32(value)
+            }),
             numbers,
             payload: bool::arbitrary(g).then(|| bytes(g, 32)),
             ratio: bool::arbitrary(g).then(|| f64::from(i32::arbitrary(g)) / 1000.0),
@@ -169,59 +177,31 @@ async fn decode_with<T: ThriftValue>(bytes: &[u8], config: WireConfig) -> Result
     Box::pin(T::decode(&mut reader)).await
 }
 
-fn is_decode_budget_refusal(error: &WireError) -> bool {
-    matches!(
-        error,
-        WireError::AllocationLimitExceeded { .. } | WireError::MessageBytesLimitExceeded { .. }
-    )
-}
-
-fn is_encode_budget_refusal(error: &WireError) -> bool {
-    matches!(
-        error,
-        WireError::EncodeMessageLimitExceeded { .. }
-            | WireError::FieldBytesLimitExceeded { .. }
-            | WireError::ContainerLengthLimitExceeded { .. }
-    )
-}
-
-/// Encodes and decodes a value, returning it with the bytes that produced it.
+/// Encodes and decodes a generated value, returning it with its wire bytes.
 ///
-/// A normalized value may need more than its original decode allocation
-/// budget when it is encoded again, so that refusal is not a test failure.
-fn round_trip<T>(value: &T) -> Option<(T, Vec<u8>)>
+/// Property inputs are bounded to fit the default budgets, so every case must
+/// complete. Budget refusals are not a valid outcome for these conformance
+/// values.
+fn round_trip<T>(value: &T) -> (T, Vec<u8>)
 where
     T: ThriftValue + PartialEq + Debug,
 {
     let config = WireConfig::default();
-    let bytes = match encode_with(value, config) {
-        Ok(bytes) => bytes,
-        Err(error) if is_encode_budget_refusal(&error) => return None,
-        Err(error) => panic!("unexpected encode error: {error:?}"),
-    };
-    match run(decode_with::<T>(&bytes, config)) {
-        Ok(decoded) => {
-            assert_eq!(decoded, *value, "a value must decode to itself");
-            Some((decoded, bytes))
-        }
-        Err(error) if is_decode_budget_refusal(&error) => None,
-        Err(error) => panic!("unexpected decode error: {error:?}"),
-    }
+    let bytes = encode_with(value, config).expect("encode a generated value");
+    let decoded = run(decode_with::<T>(&bytes, config)).expect("decode a generated value");
+    assert_eq!(decoded, *value, "a generated value must decode to itself");
+    (decoded, bytes)
 }
 
 #[test]
 fn generated_outer_roundtrips_and_reencodes_identically() {
     fn property(value: GeneratedOuter) -> bool {
-        let Some((decoded, bytes)) = round_trip(&value.outer) else {
-            return true;
-        };
-        if decoded.unknown_fields != value.expected_unknown {
-            return false;
-        }
-        match encode_with(&decoded, WireConfig::default()) {
-            Ok(reencoded) => reencoded == bytes,
-            Err(error) => is_encode_budget_refusal(&error),
-        }
+        let (decoded, bytes) = round_trip(&value.outer);
+        assert_eq!(
+            decoded.unknown_fields, value.expected_unknown,
+            "generated unknown fields must survive"
+        );
+        encode_with(&decoded, WireConfig::default()).expect("re-encode a generated value") == bytes
     }
 
     quickcheck::quickcheck(property as fn(GeneratedOuter) -> bool);
@@ -230,18 +210,19 @@ fn generated_outer_roundtrips_and_reencodes_identically() {
 #[test]
 fn unknown_fields_survive_known_field_mutation() {
     fn property(value: GeneratedOuter) -> bool {
-        let Some((mut decoded, _bytes)) = round_trip(&value.outer) else {
-            return true;
-        };
-        if decoded.unknown_fields != value.expected_unknown {
-            return false;
-        }
+        let (mut decoded, _bytes) = round_trip(&value.outer);
+        assert_eq!(
+            decoded.unknown_fields, value.expected_unknown,
+            "generated unknown fields must survive the first round trip"
+        );
 
         decoded.id.push_str("-mutated");
-        let Some((roundtrip, _bytes)) = round_trip(&decoded) else {
-            return true;
-        };
-        roundtrip.id == decoded.id && roundtrip.unknown_fields == value.expected_unknown
+        let (roundtrip, _bytes) = round_trip(&decoded);
+        assert_eq!(
+            roundtrip.unknown_fields, value.expected_unknown,
+            "generated unknown fields must survive a known-field mutation"
+        );
+        roundtrip.id == decoded.id
     }
 
     quickcheck::quickcheck(property as fn(GeneratedOuter) -> bool);

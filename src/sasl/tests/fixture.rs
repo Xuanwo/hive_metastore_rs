@@ -64,6 +64,11 @@ async fn multi_round_handshake_then_representative_received_records() {
     .await
     .expect("complete the scripted handshake");
     assert_eq!(transport.qop(), Qop::AuthInt);
+    assert_eq!(
+        factory.challenges(),
+        vec![b"challenge-1".to_vec(), b"challenge-2".to_vec()],
+        "the session must receive each scripted challenge in order"
+    );
 
     for expected in [
         b"".as_slice(),

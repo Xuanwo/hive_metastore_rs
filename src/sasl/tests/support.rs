@@ -39,6 +39,7 @@ pub(crate) struct MockFactory {
     requires_tls: bool,
     wrap_fails: bool,
     hosts: Mutex<Vec<String>>,
+    challenges: Arc<Mutex<Vec<Vec<u8>>>>,
     sessions: Arc<AtomicUsize>,
     wraps: Arc<AtomicUsize>,
     unwraps: Arc<AtomicUsize>,
@@ -62,6 +63,7 @@ impl MockFactory {
             requires_tls: false,
             wrap_fails: false,
             hosts: Mutex::new(Vec::new()),
+            challenges: Arc::new(Mutex::new(Vec::new())),
             sessions: Arc::new(AtomicUsize::new(0)),
             wraps: Arc::new(AtomicUsize::new(0)),
             unwraps: Arc::new(AtomicUsize::new(0)),
@@ -108,6 +110,10 @@ impl MockFactory {
     pub(crate) fn hosts(&self) -> Vec<String> {
         self.hosts.lock().unwrap().clone()
     }
+
+    pub(crate) fn challenges(&self) -> Vec<Vec<u8>> {
+        self.challenges.lock().unwrap().clone()
+    }
 }
 
 impl SaslMechanismFactory for MockFactory {
@@ -134,6 +140,7 @@ impl SaslMechanismFactory for MockFactory {
             qop: self.qop,
             session_limits: self.session_limits,
             wrap_fails: self.wrap_fails,
+            challenges: self.challenges.clone(),
             wraps: self.wraps.clone(),
             unwraps: self.unwraps.clone(),
         }))
@@ -148,6 +155,7 @@ struct MockSession {
     qop: Qop,
     session_limits: SaslLimits,
     wrap_fails: bool,
+    challenges: Arc<Mutex<Vec<Vec<u8>>>>,
     wraps: Arc<AtomicUsize>,
     unwraps: Arc<AtomicUsize>,
 }
@@ -160,7 +168,8 @@ impl SaslSession for MockSession {
         Ok(self.initial.clone())
     }
 
-    fn evaluate_challenge(&mut self, _challenge: &[u8]) -> Result<Vec<u8>, Error> {
+    fn evaluate_challenge(&mut self, challenge: &[u8]) -> Result<Vec<u8>, Error> {
+        self.challenges.lock().unwrap().push(challenge.to_vec());
         let response = self.responses.pop_front().ok_or_else(|| {
             Error::from(AuthError::new(
                 AuthErrorKind::Challenge,

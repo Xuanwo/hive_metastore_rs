@@ -7,7 +7,8 @@ optional native dependencies for `hive_metastore` 0.4.
 
 | Platform | Core crate | Kerberos companion |
 | --- | --- | --- |
-| Linux (x86_64, aarch64) | Tier 1: build, test, and CI | Tier 1: build, test, and CI with MIT Kerberos |
+| Linux (x86_64) | Tier 1: build, test, and CI | Tier 1: build, test, and CI with MIT Kerberos |
+| Linux (aarch64) | Tier 2: expected to work, not in CI | Tier 2: expected to work, not in CI |
 | macOS | Tier 1 for the pure-Rust core | Tier 3: builds, but GSSAPI is not implemented in 0.4 |
 | Windows | Tier 1 for the pure-Rust core | Tier 3: builds, but SSPI is not implemented in 0.4 |
 

@@ -33,8 +33,7 @@ optional `hive_metastore_kerberos` companion crate.
   modelled fields; retained unknown wire bytes stay outside it.
 - Hive 2.3.7, 3.1.3, and 4.0.0 behavior suites over buffered and framed
   transports, a non-`hive` default catalog row, and a Kerberos L4 suite.
-- Wire fuzzing, property tests, divan benchmarks, and an in-repository
-  evidence-driven CI matrix.
+- Wire fuzzing, property tests, and divan benchmarks.
 - Long-form [DESIGN.md](./DESIGN.md), [PLATFORM.md](./PLATFORM.md), and
   [SECURITY.md](./SECURITY.md) documentation, runnable examples, and
   docs.rs feature badges.
@@ -100,8 +99,8 @@ The `0.3` line is frozen on `release/0.3` for critical fixes only.
 
 ## [0.2.0] - 2025-04-15
 
-The previous generated-API release line. See the `v0.2.0` tag and the
-`release/0.2` history for the full generated API.
+The previous generated-API release line. See the `v0.2.0` tag for the full
+generated API.
 
 ## [0.1.0] - 2024-06-12
 

@@ -33,8 +33,10 @@ fn btree_allocation(element_size: usize, len: usize) -> usize {
     if len == 0 {
         return 0;
     }
-    len.max(BTREE_MIN_SLOT_CHARGE)
-        .saturating_mul(element_size.saturating_add(BTREE_ENTRY_OVERHEAD))
+    let per_entry = element_size
+        .saturating_mul(3)
+        .saturating_add(BTREE_ENTRY_OVERHEAD);
+    len.max(BTREE_MIN_SLOT_CHARGE).saturating_mul(per_entry)
 }
 
 /// Allocation budget charged for decoding a map with at most `len` entries.

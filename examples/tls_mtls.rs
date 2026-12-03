@@ -13,7 +13,9 @@
 //! `HIVE_TLS_CERT` and `HIVE_TLS_KEY` are optional. When both are set, the
 //! example configures mTLS. All inputs are DER-encoded; the key must be
 //! PKCS#8. The example uses the `ring` provider, which is a dev-dependency of
-//! this repository. Applications should choose the provider they already ship.
+//! this repository. rustls deprecated that provider in 0.23.48 because *ring*
+//! has no post-quantum key exchange; the example accepts that classical-only
+//! limit. Applications should choose the provider they already ship.
 
 use std::env;
 use std::sync::Arc;
@@ -33,9 +35,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let uri =
         env::var("HIVE_METASTORE_URI").unwrap_or_else(|_| "thrift://127.0.0.1:9083".to_owned());
 
+    // rustls deprecated the `ring` provider in 0.23.48 because *ring* has no
+    // post-quantum key exchange. The example keeps `ring` as its explicit,
+    // classical-only application choice.
+    #[allow(deprecated)]
+    let provider = Arc::new(ring::default_provider());
     let mut tls = TlsConfig::new()
         .with_root_certificate(read_der("HIVE_TLS_CA")?)
-        .with_crypto_provider(Arc::new(ring::default_provider()));
+        .with_crypto_provider(provider);
 
     if env::var_os("HIVE_TLS_CERT").is_some() || env::var_os("HIVE_TLS_KEY").is_some() {
         let chain = read_der("HIVE_TLS_CERT")?;

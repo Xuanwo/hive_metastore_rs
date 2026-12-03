@@ -71,9 +71,12 @@ lower bound.
 | `hive_metastore_kerberos` | `libkrb5-dev` (or the distribution equivalent) and the system GSSAPI library |
 
 The `tls` feature intentionally does not select a crypto provider. The
-application chooses one, for example a pure-Rust provider or rustls's `ring`
-feature. Selecting `ring` adds a C compiler and assembly build requirement to
-the application's dependency graph, not to the core crate's default graph.
+application chooses one, for example a pure-Rust provider or rustls's default
+`aws-lc-rs` provider. rustls deprecated its `ring` provider in 0.23.48 because
+*ring* does not support post-quantum key exchange; an application that accepts
+that limit can still select it. Selecting a native provider adds its C compiler
+and assembly build requirement to the application's dependency graph, not to
+the core crate's default graph.
 
 ## Feature and target policy
 

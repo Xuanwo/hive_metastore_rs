@@ -433,6 +433,17 @@ setters take a `Duration`; the pool eviction setters `idle_timeout` and
 and `TransportConfigBuilder::tls` takes a `TlsConfig` — there is no
 `clear_tls()`, and calling `build` without it yields a plaintext transport.
 
+`ClientBuilder` also accepts the transport fields directly: `.framing(...)`,
+`.max_frame_size(...)`, and, with the `tls` feature, `.tls(...)`. They exist so
+a client does not have to build and validate a separate `TransportConfig` just
+to select `Framed` or enable TLS, as `apache/iceberg-rust` needed to. The
+settings apply in call order: `.transport(config)` replaces the framing,
+frame-size, and TLS of earlier calls without touching the independent `.sasl`
+setting, and a later `.framing(...)`, `.max_frame_size(...)`, or `.tls(...)`
+overrides only its own field. All combined validation stays in
+`ClientBuilder::build`; `TransportConfigBuilder::auth` remains for direct
+`Transport` and `SaslTransport` callers.
+
 ## RPC coverage
 
 `0.4` implements the following domains:

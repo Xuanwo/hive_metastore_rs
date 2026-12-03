@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hive_metastore::model::Database;
-use hive_metastore::transport::{Framing, TransportConfig};
+use hive_metastore::transport::Framing;
 use hive_metastore::{Client, DropDatabaseOptions, Error};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -161,13 +161,9 @@ impl Config {
 
     /// Builds a client matched to the declared server configuration.
     pub fn client(&self) -> Client {
-        let transport = TransportConfig::builder()
-            .framing(self.transport)
-            .build()
-            .expect("behavior transport configuration");
         Client::builder()
             .uri(&self.uri)
-            .transport(transport)
+            .framing(self.transport)
             .connect_timeout(Duration::from_secs(10))
             .attempt_timeout(Duration::from_secs(60))
             .request_timeout(Duration::from_secs(120))

@@ -87,7 +87,9 @@ use crate::error::{
 };
 use crate::observe::trace_event;
 use crate::sasl::SaslConfig;
-use crate::transport::{AuthMode, TransportConfig};
+#[cfg(feature = "tls")]
+use crate::transport::TlsConfig;
+use crate::transport::{AuthMode, Framing, TransportConfig};
 use crate::wire::{MessageType, Reply, ThriftResult, ThriftValue, WireConfig, encode_message};
 
 use connection::{Connection, map_encode_error};
@@ -370,15 +372,79 @@ impl ClientBuilder {
         self
     }
 
-    /// Sets the transport framing and optional TLS configuration.
+    /// Replaces the transport configuration.
+    ///
+    /// This replaces the whole transport configuration, including any framing,
+    /// maximum frame size, or TLS set by [`ClientBuilder::framing`],
+    /// [`ClientBuilder::max_frame_size`], or `ClientBuilder::tls` before this
+    /// call. Settings applied after this call override only the corresponding
+    /// field. The SASL configuration is independent and is not affected.
     ///
     /// This does not select the authentication mode: [`ClientBuilder::sasl`]
     /// is the single source of SASL mode for a client. A transport that still
     /// selects [`AuthMode::Sasl`] is accepted together with a SASL
     /// configuration, and `build` rejects it when the configuration is
     /// missing.
+    ///
+    /// All transport settings are validated together in
+    /// [`ClientBuilder::build`].
     pub fn transport(mut self, transport: TransportConfig) -> Self {
         self.transport = transport;
+        self
+    }
+
+    /// Selects the transport framing without building a `TransportConfig`.
+    ///
+    /// This overrides only the framing of the transport currently held by the
+    /// builder. A later [`ClientBuilder::transport`] call replaces the whole
+    /// transport, while a later call to this method overrides just the
+    /// framing. Framing is validated together with authentication in
+    /// [`ClientBuilder::build`], where SASL with the framed transport is
+    /// rejected.
+    ///
+    /// ```
+    /// use hive_metastore::Client;
+    /// use hive_metastore::transport::Framing;
+    ///
+    /// # fn example() -> Result<(), hive_metastore::Error> {
+    /// let client = Client::builder()
+    ///     .uri("thrift://127.0.0.1:9083")
+    ///     .framing(Framing::Framed)
+    ///     .build()?;
+    /// # let _ = client;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn framing(mut self, framing: Framing) -> Self {
+        self.transport = self.transport.with_framing(framing);
+        self
+    }
+
+    /// Sets the maximum accepted frame size for the framed transport without
+    /// building a `TransportConfig`.
+    ///
+    /// The default is the largest frame the signed four-byte prefix can
+    /// describe. Values above `i32::MAX` are clamped to the wire limit, while
+    /// smaller values stay effective. This overrides only the frame-size limit
+    /// of the transport currently held by the builder, and a later
+    /// [`ClientBuilder::transport`] call replaces the whole transport. Zero is
+    /// rejected by [`ClientBuilder::build`].
+    pub fn max_frame_size(mut self, max_frame_size: usize) -> Self {
+        self.transport = self.transport.with_max_frame_size(max_frame_size);
+        self
+    }
+
+    /// Enables TLS without building a `TransportConfig`.
+    ///
+    /// This overrides only the TLS configuration of the transport currently
+    /// held by the builder, and a later [`ClientBuilder::transport`] call
+    /// replaces the whole transport. [`ClientBuilder::build`] validates the
+    /// roots and, when a crypto provider is already determined, the client
+    /// certificate and key before dialing.
+    #[cfg(feature = "tls")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
+    pub fn tls(mut self, tls: TlsConfig) -> Self {
+        self.transport = self.transport.with_tls(tls);
         self
     }
 

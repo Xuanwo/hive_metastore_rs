@@ -54,7 +54,7 @@ async fn cancelled_framed_read_does_not_leak_the_next_frame() {
     let server = FakeHms::start(Framing::Framed).await;
     server.set_echo_delay(Duration::from_secs(30));
     let client = builder(&[&server.uri()])
-        .transport(super::framed_transport())
+        .framing(Framing::Framed)
         .attempt_timeout(Duration::from_millis(400))
         .build()
         .expect("client");

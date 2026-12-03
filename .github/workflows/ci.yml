@@ -37,6 +37,9 @@ jobs:
       - name: Release preflight tests
         run: .github/scripts/test-release.sh
 
+      - name: Semver baseline fixture tests
+        run: .github/scripts/test-semver-baseline.sh
+
       - name: Check TLS feature dependency graph
         run: |
           set -euo pipefail
@@ -271,29 +274,39 @@ jobs:
           command: check
 
   semver:
-    if: github.ref_type == 'branch'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
 
-      - name: Select the semver baseline
-        id: baseline
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-semver-checks@0.52.0
+
+      - name: Check each crate against its published stable baseline
         run: |
           set -euo pipefail
-          base="${BASE_SHA:-}"
-          if [ -z "$base" ] || [[ "$base" =~ ^0+$ ]]; then
-            base="$(git rev-parse HEAD^)"
-          fi
-          echo "rev=$(git merge-base HEAD "$base")" >> "$GITHUB_OUTPUT"
-
-      - name: Check the public API against the branch baseline
-        uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
-        with:
-          baseline-rev: ${{ steps.baseline.outputs.rev }}
+          for crate in hive_metastore hive_metastore_kerberos; do
+            baseline="$(.github/scripts/semver-baseline.sh "$crate")"
+            current="$(cargo metadata --no-deps --format-version 1 \
+              | jq -r --arg crate "$crate" \
+                '.packages[] | select(.name == $crate) | .version')"
+            if [ -z "$baseline" ]; then
+              echo "::notice title=Unpublished crate::${crate} has no published stable release; skipping semver comparison."
+              echo "- ${crate} ${current}: no published stable baseline; skipped" \
+                >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            echo "- ${crate}: ${baseline} -> ${current}" >> "$GITHUB_STEP_SUMMARY"
+            # A released version must stay patch-compatible. For a version bump,
+            # cargo-semver-checks derives the actual transition; the planned
+            # 0.3 -> 0.4 break is accepted as the 0.x minor bump.
+            args=(check-release --package "$crate" --baseline-version "$baseline")
+            if [ "$current" = "$baseline" ]; then
+              args+=(--release-type patch)
+            fi
+            cargo semver-checks "${args[@]}"
+          done
 
   behavior:
     runs-on: ubuntu-latest

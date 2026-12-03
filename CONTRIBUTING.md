@@ -28,9 +28,14 @@ checkout. Run the parts that cover your change before opening a pull request.
 
 ## Semantic version checks
 
-The published `0.3` API is intentionally incompatible with `0.4`. The semver
-job therefore compares each branch or pull request with its merge base (or the
-previous `main` commit on a push), not with the crates.io `0.3.0` release.
-Changes within the current `0.4` line must remain patch-compatible. A
-deliberate `0.x` breaking release must bump the minor version, which the same
-check accepts as the next breaking release.
+CI reads the latest non-yanked stable version of each crate from the crates.io
+sparse index and checks the current API against that published baseline. The
+companion is currently unpublished: the job reports that explicitly and starts
+checking it automatically after its first stable release. A registry error fails
+the job instead of being treated as an absent crate.
+
+When the current version equals the published baseline, the job applies the
+promised patch policy with `--release-type patch`. When the versions differ,
+`cargo-semver-checks` applies the actual version transition. The planned
+`0.3.0 -> 0.4.0` change is the allowed `0.x` breaking bump, so the unpublished
+`0.4` API is checked against the released `0.3` API as that transition.

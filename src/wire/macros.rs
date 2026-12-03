@@ -776,7 +776,7 @@ macro_rules! __thrift_void_outcome {
 
 pub(crate) use {
     __thrift_decode_field, __thrift_encode_field, __thrift_field_type, __thrift_finish_field,
-    __thrift_struct_decode_field, __thrift_struct_value_type,
-    __thrift_struct_wire_type, __thrift_success_type, __thrift_void_outcome, thrift_enum,
-    thrift_result, thrift_struct, thrift_union,
+    __thrift_struct_decode_field, __thrift_struct_value_type, __thrift_struct_wire_type,
+    __thrift_success_type, __thrift_void_outcome, thrift_enum, thrift_result, thrift_struct,
+    thrift_union,
 };

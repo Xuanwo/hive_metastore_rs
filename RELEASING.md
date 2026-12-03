@@ -111,6 +111,7 @@ cargo doc -p hive_metastore --all-features --no-deps
 cargo package --workspace
 .github/scripts/test-package.sh
 .github/scripts/test-release.sh
+.github/scripts/test-semver-baseline.sh
 cargo deny --all-features check
 cargo +nightly miri test -p hive_metastore --lib "wire::"
 cargo +nightly update -Z minimal-versions
@@ -131,11 +132,13 @@ cargo tree -p hive_metastore -e normal,build --all-features --prefix none \
 The tag workflow runs the same package assembly and release-helper tests. It
 then checks the real crates.io sparse index, not a workspace `cargo info` path.
 
-CI checks the public API of both crates against the pull request merge base, or
-the previous `main` commit on a push. This baseline is intentional: the `0.4`
-API breaks from the published `0.3` API, so a crates.io `0.3.0` baseline would
-report the planned migration as a violation. Within `0.4`, breaking changes
-fail until the version is bumped to the next `0.x` minor release.
+CI checks each crate against the latest non-yanked stable version in the
+crates.io sparse index. A crate with no published stable release is reported
+and skipped; it is checked automatically once such a release exists. Registry
+errors fail the job. When the current version equals the baseline, the promised
+patch policy is enforced; otherwise `cargo-semver-checks` derives the actual
+version transition. The planned `0.3.0 -> 0.4.0` change is accepted as the
+`0.x` breaking bump.
 
 ## After the tag
 

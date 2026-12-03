@@ -217,6 +217,8 @@ impl Pool {
             let Some(reason) = self.expiry_reason(entry, now) else {
                 return true;
             };
+            #[cfg(not(feature = "tracing"))]
+            let _ = reason;
             trace_event!(
                 debug,
                 endpoint = %entry.connection.key().endpoint(),

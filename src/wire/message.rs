@@ -36,9 +36,10 @@ pub(crate) trait ThriftResult: ThriftValue {
     ///
     /// `None` means the result struct was present but had no success value and
     /// no declared exception. The response reader turns that into
-    /// `MISSING_RESULT` for non-void methods, unless the result retained only
-    /// unknown fields; that separate case is a protocol error because the
-    /// outcome is unknown rather than proven missing.
+    /// `MISSING_RESULT` for non-void methods, and into `UnrecognizedResult`
+    /// when the result retained only unknown fields; that case is a protocol
+    /// error because the outcome is unknown rather than proven missing. A void
+    /// result with no fields at all is success.
     fn into_outcome(self) -> Option<Result<Self::Success, Self::Declared>>;
 
     /// Returns `true` when decoding retained fields the client does not know.

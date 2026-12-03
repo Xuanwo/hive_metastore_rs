@@ -653,9 +653,12 @@ impl AbortTxnRequestBuilder {
 thrift_struct! {
     /// `struct ShowLocksRequest` from the Hive 4.0.0 IDL.
     ///
-    /// Every field is an optional filter. An unset field does not restrict the
-    /// result. `transaction_id` is a Hive 4 addition; Hive 3.1.3 ignores that
-    /// unknown field and returns locks matching the other filters.
+    /// `db_name`, `table_name`, and `partition_name` are exact filters; an
+    /// unset filter does not restrict the result. `transaction_id` is a Hive 4
+    /// filter; Hive 2.3.7 and 3.1.3 do not define that field, ignore it on the
+    /// wire, and return the locks matching the other filters. `is_extended` is
+    /// a request flag rather than a filter: Hive 2.3.7, 3.1.3, and 4.0.0 ignore
+    /// it and already populate the extended response fields.
     ///
     /// The request is not catalog-scoped: Hive stores and filters the raw
     /// `dbname` value, and the IDL has no catalog field. Pass the database name
@@ -723,7 +726,11 @@ impl ShowLocksRequestBuilder {
         self
     }
 
-    /// Requests the extended lock fields.
+    /// Sets the IDL's `isExtended` request flag.
+    ///
+    /// Hive 2.3.7, 3.1.3, and 4.0.0 ignore this flag and always return the
+    /// extended response fields. The field is exposed for wire fidelity; do not
+    /// use it to change or filter the response.
     pub fn is_extended(mut self, is_extended: bool) -> Self {
         self.request.is_extended = Some(is_extended);
         self
@@ -756,10 +763,10 @@ impl ShowLocksRequestBuilder {
 thrift_struct! {
     /// `struct ShowLocksResponseElement` from the Hive 4.0.0 IDL.
     ///
-    /// `lock_id_internal` exists in Hive 3.1.3 and 4.0.0 but not in Hive 2.3;
-    /// it is optional so the same model decodes both. The wire field named
-    /// `type` is exposed as `lock_type`, matching [`LockType`] elsewhere in
-    /// this crate.
+    /// Hive 2.3.7, 3.1.3, and 4.0.0 populate the extended field
+    /// `lock_id_internal` regardless of `ShowLocksRequest::is_extended`. The
+    /// wire field named `type` is exposed as `lock_type`, matching
+    /// [`LockType`] elsewhere in this crate.
     #[derive(Default)]
     #[non_exhaustive]
     pub struct ShowLocksResponseElement {

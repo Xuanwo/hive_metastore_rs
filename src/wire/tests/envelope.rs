@@ -127,6 +127,28 @@ async fn void_reply_without_result_is_success() {
 }
 
 #[tokio::test]
+async fn void_reply_with_only_unknown_fields_is_unrecognized() {
+    let mut result = DropOuterResult::empty();
+    result
+        .unknown_fields
+        .insert(99, WireType::String, encode(&"future".to_owned()))
+        .expect("retain unknown result field");
+
+    let mut output = Vec::new();
+    write_response(&mut output, config(), "drop_outer", 8, &result)
+        .await
+        .unwrap();
+    let mut input = output.as_slice();
+    let error = read_response::<_, DropOuterResult>(&mut input, config(), "drop_outer", 8)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        WireError::UnrecognizedResult { method } if method == "drop_outer"
+    ));
+}
+
+#[tokio::test]
 async fn application_exception_is_distinct_from_declared_exception() {
     let bytes = fixture!("exception_unknown_method.bin");
     let mut input = &bytes[..];

@@ -101,7 +101,11 @@ mod lock;
   renewal/expiry with the waiter acquiring after the holder expires.
 - Transaction lifecycle on Hive 2.3.7, 3.1.3, and 4.0.0: `open_txns` ->
   transactional `lock` -> `heartbeat` -> `show_locks` -> `commit_txn`, and
-  `open_txns` -> transactional `lock` -> `abort_txn`, including idempotent
-  repeated commit/abort, released locks, and typed
-  `NoSuchTxnException`/`TxnAbortedException` failures.
+  `open_txns` -> transactional `lock` -> `abort_txn`, including released locks,
+  typed `NoSuchTxnException`/`TxnAbortedException` failures, and the
+  version-specific replay result of an empty commit.
+- `show_locks` filters two transactions holding different database locks:
+  database filtering selects the right lock on every version, Hive 4 filters by
+  transaction, older versions ignore the unknown transaction field, and
+  `is_extended` does not change the extended response rows.
 - Buffered and framed transports, each against a matching server.

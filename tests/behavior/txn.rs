@@ -13,7 +13,7 @@ use hive_metastore::lock::{
 };
 use hive_metastore::txn::{AbortTxnRequest, CommitTxnRequest, OpenTxnRequest, ShowLocksRequest};
 
-use crate::harness::{Config, TestDatabase};
+use crate::harness::{Config, TestDatabase, unique_name};
 
 static TXN_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -148,11 +148,21 @@ async fn transaction_commit_flow_against_real_hms() {
         "commit must release the transaction's locks"
     );
 
-    // Hive treats a repeated commit as an idempotent no-op.
+    // Hive 4 keeps the transaction row and makes an empty-commit replay a
+    // no-op. Hive 2.3/3.1.3 delete the row, so the same replay reports
+    // NoSuchTxnException even though the original commit succeeded.
+    let empty_txn = open_one_transaction(&config).await;
     client
-        .commit_txn(&CommitTxnRequest::new(txn_id))
+        .commit_txn(&CommitTxnRequest::new(empty_txn))
         .await
-        .expect("repeated commit");
+        .expect("commit empty transaction");
+    let replay = client.commit_txn(&CommitTxnRequest::new(empty_txn)).await;
+    if config.hive_major >= 4 {
+        replay.expect("Hive 4 repeated commit is a no-op");
+    } else {
+        let error = replay.expect_err("older HMS deletes the committed transaction row");
+        assert_no_such_txn(&error);
+    }
 
     let missing = i64::MAX - 1;
     let error = client
@@ -162,6 +172,85 @@ async fn transaction_commit_flow_against_real_hms() {
     assert_no_such_txn(&error);
 
     database.cleanup().await.expect("drop transaction database");
+}
+
+#[tokio::test]
+async fn show_locks_filters_two_transactions_across_versions() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if !config.require_capability("transaction_lifecycle") {
+        return;
+    }
+    let _serial = TXN_TEST_SERIAL.lock().await;
+
+    let client = config.client();
+    let scopes = [unique_name("txn_filter_a"), unique_name("txn_filter_b")];
+    let txns = client
+        .open_txns(&OpenTxnRequest::builder(2, USER, HOST).build())
+        .await
+        .expect("open transactions")
+        .txn_ids;
+    for (scope, txn_id) in scopes.iter().zip(txns.iter().copied()) {
+        let lock = client
+            .lock(&transactional_lock(scope, txn_id))
+            .await
+            .expect("transactional lock");
+        assert_eq!(lock.state, LockState::ACQUIRED);
+    }
+
+    let normal = client
+        .show_locks(&ShowLocksRequest::builder().build())
+        .await
+        .expect("show all locks");
+    let extended = client
+        .show_locks(&ShowLocksRequest::builder().is_extended(true).build())
+        .await
+        .expect("show locks with is_extended");
+    assert_eq!(
+        normal, extended,
+        "Hive 2.3.7/3.1.3/4.0.0 ignore is_extended and return the same extended rows"
+    );
+
+    for (scope, txn_id) in scopes.iter().zip(txns.iter().copied()) {
+        let filtered = client
+            .show_locks(&ShowLocksRequest::builder().db_name(scope).build())
+            .await
+            .expect("show locks by database");
+        assert_eq!(
+            filtered.locks.len(),
+            1,
+            "database filter must select one lock"
+        );
+        assert_eq!(filtered.locks[0].db_name, *scope);
+        assert_eq!(filtered.locks[0].transaction_id, Some(txn_id));
+        assert!(
+            filtered.locks[0].lock_id_internal.is_some(),
+            "the server must populate the extended lock id"
+        );
+    }
+
+    let by_transaction = client
+        .show_locks(&ShowLocksRequest::builder().transaction_id(txns[0]).build())
+        .await
+        .expect("show locks by transaction");
+    if config.hive_major >= 4 {
+        assert_eq!(by_transaction.locks.len(), 1);
+        assert_eq!(by_transaction.locks[0].transaction_id, Some(txns[0]));
+        assert_eq!(by_transaction.locks[0].db_name, scopes[0]);
+    } else {
+        assert_eq!(
+            by_transaction, normal,
+            "Hive 2.3.7/3.1.3 ignore the unknown transaction filter field"
+        );
+    }
+
+    for txn_id in txns {
+        client
+            .commit_txn(&CommitTxnRequest::new(txn_id))
+            .await
+            .expect("release transaction lock");
+    }
 }
 
 #[tokio::test]

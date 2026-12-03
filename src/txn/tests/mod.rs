@@ -375,6 +375,7 @@ enum TxnState {
 enum Failure {
     Drop,
     Hang,
+    UnknownVoidResult,
 }
 
 struct TxnServer {
@@ -610,8 +611,10 @@ async fn handle_open_txns(
         }
     };
 
-    if apply_failure(state, "open_txns").await {
-        return None;
+    match apply_failure(state, "open_txns").await {
+        None => {}
+        Some(Failure::Drop | Failure::UnknownVoidResult) => return None,
+        Some(Failure::Hang) => std::future::pending::<()>().await,
     }
     send_result(
         stream,
@@ -654,8 +657,16 @@ async fn handle_commit_txn(
         }
     };
 
-    if apply_failure(state, "commit_txn").await {
-        return None;
+    match apply_failure(state, "commit_txn").await {
+        None => {}
+        Some(Failure::Drop) => return None,
+        Some(Failure::Hang) => std::future::pending::<()>().await,
+        Some(Failure::UnknownVoidResult) => {
+            send_unknown_void_result(stream, &header.method, header.seqid)
+                .await
+                .ok()?;
+            return Some(());
+        }
     }
     match outcome {
         Ok(()) => {
@@ -708,8 +719,10 @@ async fn handle_abort_txn(
         }
     };
 
-    if apply_failure(state, "abort_txn").await {
-        return None;
+    match apply_failure(state, "abort_txn").await {
+        None => {}
+        Some(Failure::Drop | Failure::UnknownVoidResult) => return None,
+        Some(Failure::Hang) => std::future::pending::<()>().await,
     }
     match outcome {
         Ok(()) => {
@@ -778,8 +791,10 @@ async fn handle_show_locks(
         }
     };
 
-    if apply_failure(state, "show_locks").await {
-        return None;
+    match apply_failure(state, "show_locks").await {
+        None => {}
+        Some(Failure::Drop | Failure::UnknownVoidResult) => return None,
+        Some(Failure::Hang) => std::future::pending::<()>().await,
     }
     send_result(
         stream,
@@ -792,25 +807,35 @@ async fn handle_show_locks(
     Some(())
 }
 
-/// Consumes a configured one-shot failure and waits forever for a hang.
-async fn apply_failure(state: &Arc<Mutex<ServerState>>, method: &str) -> bool {
-    let failure = {
-        let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
-        match state.fail_next.as_ref() {
-            Some((failed_method, _)) if failed_method == method => {
-                state.fail_next.take().map(|(_, failure)| failure)
-            }
-            _ => None,
+/// Consumes a configured one-shot failure.
+async fn apply_failure(state: &Arc<Mutex<ServerState>>, method: &str) -> Option<Failure> {
+    let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
+    match state.fail_next.as_ref() {
+        Some((failed_method, _)) if failed_method == method => {
+            state.fail_next.take().map(|(_, failure)| failure)
         }
-    };
-    match failure {
-        Some(Failure::Drop) => true,
-        Some(Failure::Hang) => {
-            std::future::pending::<()>().await;
-            true
-        }
-        None => false,
+        _ => None,
     }
+}
+
+/// Sends a void REPLY whose only field is an unknown exception-shaped field.
+async fn send_unknown_void_result(
+    stream: &mut TcpStream,
+    method: &str,
+    seqid: i32,
+) -> io::Result<()> {
+    let mut payload = Vec::new();
+    push_i32(&mut payload, (0x8001_0000_u32 | 2) as i32); // VERSION_1 | REPLY
+    push_string(&mut payload, method);
+    push_i32(&mut payload, seqid);
+    payload.push(12); // unknown result field type: STRUCT
+    payload.extend_from_slice(&3_i16.to_be_bytes()); // undeclared exception field id
+    payload.push(0); // unknown exception struct STOP
+    payload.push(0); // result struct STOP
+    let len = i32::try_from(payload.len()).map_err(|_| io::Error::other("reply too large"))?;
+    stream.write_all(&len.to_be_bytes()).await?;
+    stream.write_all(&payload).await?;
+    stream.flush().await
 }
 
 async fn send_result<R>(
@@ -1092,6 +1117,29 @@ async fn commit_txn_after_send_is_uncertain_and_not_retried() {
         first.txn_state(31),
         Some(TxnState::Committed),
         "the server did commit the transaction before the reply was lost"
+    );
+}
+
+#[tokio::test]
+async fn commit_txn_with_unknown_only_void_reply_is_uncertain() {
+    let server = TxnServer::start().await;
+    server.set_txn_state(51, TxnState::Open);
+    server.fail_next("commit_txn", Failure::UnknownVoidResult);
+    let client = server.client();
+
+    let error = client
+        .commit_txn(&CommitTxnRequest::new(51))
+        .await
+        .expect_err("an unknown-only void result is not a success");
+
+    assert!(
+        error.is_uncertain(),
+        "expected UncertainOutcome, got {error}"
+    );
+    assert_eq!(
+        server.txn_state(51),
+        Some(TxnState::Committed),
+        "the server did commit the transaction before the malformed reply"
     );
 }
 

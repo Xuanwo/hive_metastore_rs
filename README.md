@@ -213,7 +213,7 @@ Kerberos/GSSAPI lives in the separate [`hive_metastore_kerberos`](https://crates
 
 ### Optional `serde` and `tracing` features
 
-The default build does not depend on `serde` or `tracing`. The `serde` feature implements `Serialize` and `Deserialize` for the public `model::*`, `lock::*`, and `txn::*` types, `Endpoint`, and `Ugi`. The representation uses Rust field and enum names, not the Thrift wire form, and covers modelled fields only: fields retained as unknown wire bytes are skipped, so a serde round trip cannot carry them. Use the typed client when an object must preserve fields this release does not model. For the Thrift-derived models, deserialization fills every absent field from the model defaults, including fields the IDL marks required; the Thrift decoder instead rejects a missing required field. Fill required fields before encoding a partially deserialized model. `Endpoint` requires both `host` and `port`, and `Ugi` requires `user` while an absent `groups` list defaults to empty; both deserialize through their validating constructors.
+The default build does not depend on `serde` or `tracing`. The `serde` feature implements `Serialize` and `Deserialize` for the public `model::*`, `lock::*`, and `txn::*` types, `Endpoint`, and `Ugi`. The representation uses Rust field and enum names, not the Thrift wire form, and covers modelled fields only: fields retained as unknown struct wire bytes are skipped, so a serde round trip cannot carry them. `ColumnStatisticsData` is the exception: a retained unknown statistics union branch is represented explicitly under the `unknown` key. Use the typed client when an object must preserve struct fields this release does not model. For the Thrift-derived models, deserialization fills every absent field from the model defaults, including fields the IDL marks required; the Thrift decoder instead rejects a missing required field. `ColumnStatisticsObj` is the exception and requires `stats_data` because no default union value exists. Fill required fields before encoding a partially deserialized model. `Endpoint` requires both `host` and `port`, and `Ugi` requires `user` while an absent `groups` list defaults to empty; both deserialize through their validating constructors.
 
 ```toml
 hive_metastore = { version = "0.4.0", features = ["serde"] }
@@ -260,7 +260,7 @@ The idle pool is bounded and validated before reuse. `idle_timeout` and `max_lif
 ## Workspace
 
 - `hive_metastore` — the core client. It stays pure Rust with no C or system Kerberos dependencies.
-- `hive_metastore_kerberos` — companion crate for Kerberos/GSSAPI authentication. 0.4 supports Linux with the system MIT GSSAPI library; see the [crate README](./hive_metastore_kerberos/README.md) for the credential and service-principal matrix.
+- `hive_metastore_kerberos` — companion crate for Kerberos/GSSAPI authentication. 0.4 supports Linux with the system MIT GSSAPI library; see the [companion crate documentation](https://docs.rs/hive_metastore_kerberos) for the credential and service-principal matrix.
 
 The MSRV is Rust 1.85. See [PLATFORM.md](./PLATFORM.md) for the OS, Hive
 version, and dependency support tiers.

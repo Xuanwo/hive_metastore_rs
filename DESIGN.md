@@ -87,8 +87,11 @@ not model a field:
 This makes a read/modify/write cycle safe for fields added by a newer Hive.
 The public `serde` representation is deliberately different: it covers the
 modelled fields only, uses Rust names, and cannot carry retained unknown
-bytes. Deserializing a model fills absent fields from the model defaults,
-including fields that the Thrift decoder requires; encode a partially
+struct bytes. `ColumnStatisticsData` is the exception: its retained unknown
+union branch is represented explicitly under the `unknown` key. Deserializing
+a Thrift-derived model fills absent fields from the model defaults, including
+fields that the Thrift decoder requires, except `ColumnStatisticsObj::stats_data`,
+which is required because the union has no default value. Encode a partially
 deserialized model only after filling those required fields.
 
 Every message is decoded under `WireLimits`: total message bytes, one field,

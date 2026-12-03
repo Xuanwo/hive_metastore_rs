@@ -33,7 +33,7 @@ creation fails with `AuthErrorKind::UnsupportedMechanism`.
 | Service principal | `hive/_HOST@REALM`, `hive/_HOST` (completed with the Kerberos default realm), or a fixed `service/host@REALM` |
 | Per-endpoint `_HOST` | every `_HOST` is replaced with that connection's endpoint host |
 | Negotiated QOP | `auth`, `auth-int`, or `auth-conf`; the strongest layer both sides support is selected |
-| Minimum QOP | `SaslConfig::with_qop_policy(QopPolicy::AtLeast(..))` fails the handshake before any business message |
+| Minimum QOP | `SaslConfig::with_qop_policy(QopPolicy::AtLeast(..))` fails the handshake when the peer cannot meet the minimum QOP, before any business message |
 
 A keytab credential uses a private in-memory credential cache for each
 connection, so a stale ambient cache for the same principal is not reused and

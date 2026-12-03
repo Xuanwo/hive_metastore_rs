@@ -370,34 +370,51 @@ Methods that create or alter objects take a reference to the typed model:
 
 0.4 replaces the two adjacent positional booleans of `drop_database` with
 `DropDatabaseOptions`. Both flags default to `false`, and each setter changes
-only its own flag:
+only its own flag. Choose one of the following calls; each starts from a
+database that still exists.
+
+Drop an empty database and keep its data files:
 
 ```rust
 use hive_metastore::DropDatabaseOptions;
 
-// Drop an empty database and keep its data files.
 client
     .drop_database("analytics", DropDatabaseOptions::new())
     .await?;
+```
 
-// Delete the database data files without dropping tables.
+Request deletion of the database data files. `delete_data(true)` alone still
+requires an empty database; it does not remove tables:
+
+```rust
+use hive_metastore::DropDatabaseOptions;
+
 client
     .drop_database(
         "analytics",
         DropDatabaseOptions::new().delete_data(true),
     )
     .await?;
+```
 
-// Drop the remaining tables and keep the data files.
+Drop the tables that remain in the database and keep their data files:
+
+```rust
+use hive_metastore::DropDatabaseOptions;
+
 client
     .drop_database("analytics", DropDatabaseOptions::new().cascade(true))
     .await?;
 ```
 
-`delete_data` and `cascade` are independent. `Client::drop_database` and
-`CatalogClient::drop_database` take the same options; catalog routing is
-unchanged. `drop_table` keeps its single `delete_data` boolean because it has
-no second flag to confuse it with.
+`delete_data` and `cascade` are independent. `delete_data(true)` requests
+deletion under Hive's data-deletion rules; it does not remove tables.
+`cascade(true)` lets HMS remove the objects that remain. Without `cascade`, the
+database must already be empty: Hive rejects a non-cascading drop when tables
+or functions remain, and Hive 4 also checks procedures and packages.
+`Client::drop_database` and `CatalogClient::drop_database` take the same
+options; catalog routing is unchanged. `drop_table` keeps its single
+`delete_data` boolean because it has no second flag to confuse it with.
 
 ## Catalog routing
 
@@ -519,12 +536,16 @@ let sasl = SaslConfig::new(
 ```
 
 `KerberosMechanism::with_qop_policy` and `KerberosMechanism::qop_policy` are not
-part of 0.4. Custom `SaslMechanismFactory` implementations now implement
+part of 0.4. Custom `SaslMechanismFactory` implementations must update existing
+`validate_config` and `create_session` overrides to the new signatures:
 `validate_config(&self, QopPolicy)` and
-`create_session(&self, &SaslSessionContext<'_>)`; the context carries the
-endpoint host and the same configured policy. PLAIN rejects a policy stronger
-than `auth` before dialing, and the Kerberos companion rejects malformed local
-service-principal and credential configuration when the client is built.
+`create_session(&self, &SaslSessionContext<'_>)`. `validate_config` has a
+default that accepts every configuration, so override it when the mechanism
+has statically checkable inputs and keep those checks before dialing. The
+context carries the endpoint host and the same configured policy. PLAIN rejects
+a policy stronger than `auth` before dialing, and the Kerberos companion
+rejects malformed local service-principal and credential configuration when
+the client is built.
 
 `set_ugi` is a client-level identity, not a per-call argument:
 

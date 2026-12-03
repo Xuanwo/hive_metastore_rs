@@ -8,8 +8,14 @@
 /// Both destructive flags default to `false`, so an unconfigured call drops
 /// only an empty database and keeps its data files. The flags are independent:
 /// `delete_data` controls whether HMS deletes the database data files, while
-/// `cascade` controls whether HMS drops the tables that remain in the
+/// `cascade` controls whether HMS drops the objects that remain in the
 /// database.
+///
+/// `delete_data(true)` alone still requires an empty database: without
+/// `cascade`, HMS rejects the drop when tables, functions, or (in Hive 4)
+/// procedures or packages remain. `cascade(true)` allows HMS to remove those
+/// remaining objects; `delete_data` independently controls deletion of the
+/// database data files.
 ///
 /// ```
 /// use hive_metastore::DropDatabaseOptions;
@@ -41,17 +47,18 @@ impl DropDatabaseOptions {
 
     /// Sets whether HMS deletes the dropped database's data files.
     ///
-    /// This has no effect on which tables are dropped; use
-    /// [`Self::cascade`] for that.
+    /// This does not make a non-empty drop valid; the database must already be
+    /// empty unless [`Self::cascade`] is enabled. This has no effect on which
+    /// objects are dropped.
     pub fn delete_data(mut self, delete_data: bool) -> Self {
         self.delete_data = delete_data;
         self
     }
 
-    /// Sets whether HMS drops the tables that remain in the database.
+    /// Sets whether HMS drops the objects that remain in the database.
     ///
-    /// This has no effect on the database data files; use
-    /// [`Self::delete_data`] for that.
+    /// Without this, the database must already be empty. This has no effect on
+    /// the database data files; use [`Self::delete_data`] for that.
     pub fn cascade(mut self, cascade: bool) -> Self {
         self.cascade = cascade;
         self
@@ -62,7 +69,7 @@ impl DropDatabaseOptions {
         self.delete_data
     }
 
-    /// Returns whether HMS will drop the tables that remain in the database.
+    /// Returns whether HMS will drop the objects that remain in the database.
     pub fn is_cascade(&self) -> bool {
         self.cascade
     }

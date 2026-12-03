@@ -7,66 +7,6 @@ semantic versioning with the pre-1.0 compatibility rules described in
 
 ## [Unreleased]
 
-### Added
-
-- `ClientBuilder::framing`, `ClientBuilder::max_frame_size`, and (with the
-  `tls` feature) `ClientBuilder::tls` set the transport fields directly, so a
-  client no longer needs a separate fallible `TransportConfig` build just to
-  select framed transport or enable TLS. `.transport(config)` still replaces
-  the whole transport, and later shortcut calls override only their own field;
-  all combined validation stays in `ClientBuilder::build`.
-- `UncertainOutcome::error()` returns the typed `Error` cause of an uncertain
-  write outcome.
-
-### Changed
-
-- `UncertainOutcome` stores its cause as the typed `Error` instead of a
-  type-erased `Box<dyn StdError>`; `UncertainOutcome::new` now accepts
-  anything convertible into `Error`. The standard error chain still reaches
-  the underlying failure, and the top-level predicates stay mutually
-  exclusive with `is_uncertain()`.
-- Model builders and statistics constructors accept iterators for collection
-  fields. `parameters` takes `(K, V)` pairs from any `IntoIterator`, string
-  lists take `IntoIterator<Item = impl Into<String>>`, and model lists take
-  `IntoIterator<Item = T>`. Callers can pass a `HashMap`, `BTreeMap`, literal
-  array, or iterator chain without converting to `BTreeMap` or `Vec` first.
-  Duplicate parameter keys keep the last value in iteration order, and an
-  empty `processor_capabilities` iterator stores an empty list while only the
-  clear method omits the field. `Partition::name` also accepts an iterator of
-  `AsRef<str>` keys.
-- Scalar and concrete model setters take `bool`, `i32`, `i64`, models, and
-  enums directly instead of redundant `impl Into<T>` bounds.
-- SASL quality of protection is configured only on `SaslConfig`.
-  `KerberosMechanism::with_qop_policy` and `KerberosMechanism::qop_policy` were
-  removed; call `SaslConfig::with_qop_policy` after constructing the
-  mechanism. Custom `SaslMechanismFactory` implementations receive the
-  configured `QopPolicy` in `validate_config` and a `SaslSessionContext` with
-  the endpoint host and the same policy in `create_session`.
-- `SaslConfig::with_max_blocking_tasks` clamps its value to
-  `1..=tokio::sync::Semaphore::MAX_PERMITS`.
-- `StorageDescriptor.location` is `Option<String>`. `None` omits the field, so
-  physical table and partition creation can use the IDL default location and a
-  virtual view can keep it absent, while `Some(uri)` preserves an explicit
-  value, including an explicitly empty string. The builder keeps `.location(..)`
-  and adds `.clear_location()`.
-- `SerDeInfo.name` is `Option<String>`. `None` omits the field, and HMS may
-  leave the name absent; `SerDeInfo::new(..)` sets an explicit name, and
-  `SerDeInfo::with_serialization_lib(..)` omits it.
-
-### Fixed
-
-- PLAIN rejects a quality-of-protection policy stronger than `auth` during
-  client build or before dialing, instead of sending credentials and failing
-  after the handshake.
-- Kerberos validates its service-principal template (including rejecting a
-  realm with an unescaped separator or a trailing escape), receive buffer,
-  credential paths, and keytab initiator principal locally during client build.
-  Static validation, endpoint expansion, and default-realm selection now use
-  one escape-aware parsed representation, so an escaped `@` in a component does
-  not suppress default-realm lookup. Raw default-realm data is encoded as
-  principal text before target construction, so literal separators survive
-  import unchanged.
-
 ## [0.4.0] - 2026-12-03
 
 `0.4.0` is the native-client release. It replaces the generated `volo`,
@@ -96,7 +36,10 @@ optional `hive_metastore_kerberos` companion crate.
 - The `hive_metastore_kerberos` companion crate implementing SASL `GSSAPI`
   on Linux with the system MIT Kerberos library.
 - `serde` and `tracing` opt-in features. The `serde` representation covers
-  modelled fields; retained unknown wire bytes stay outside it.
+  modelled fields; retained unknown struct wire bytes stay outside it.
+  `ColumnStatisticsData` is the exception: a retained unknown union branch is
+  represented under the `unknown` key. `ColumnStatisticsObj` requires
+  `stats_data` on deserialization because the union has no default.
 - Hive 2.3.7, 3.1.3, and 4.0.0 behavior suites over buffered and framed
   transports, a non-`hive` default catalog row, and a Kerberos L4 suite.
 - Wire fuzzing, property tests, and divan benchmarks.
@@ -105,6 +48,14 @@ optional `hive_metastore_kerberos` companion crate.
   docs.rs feature badges.
 - Compiler-enforced `forbid(unsafe_code)` and `deny(missing_docs)` in the core
   crate.
+- `ClientBuilder::framing`, `ClientBuilder::max_frame_size`, and (with the
+  `tls` feature) `ClientBuilder::tls` set the transport fields directly, so a
+  client no longer needs a separate fallible `TransportConfig` build just to
+  select framed transport or enable TLS. `.transport(config)` still replaces
+  the whole transport, and later shortcut calls override only their own field;
+  all combined validation stays in `ClientBuilder::build`.
+- `UncertainOutcome::error()` returns the typed `Error` cause of an uncertain
+  write outcome.
 
 ### Changed
 
@@ -148,6 +99,38 @@ optional `hive_metastore_kerberos` companion crate.
 - The `hive_metastore` archive omits repository tests, fixtures, IDL, fuzz
   targets, and benchmarks; it carries the crate sources, examples, and
   documentation.
+- `UncertainOutcome` stores its cause as the typed `Error` instead of a
+  type-erased `Box<dyn StdError>`; `UncertainOutcome::new` now accepts
+  anything convertible into `Error`. The standard error chain still reaches
+  the underlying failure, and the top-level predicates stay mutually
+  exclusive with `is_uncertain()`.
+- Model builders and statistics constructors accept iterators for collection
+  fields. `parameters` takes `(K, V)` pairs from any `IntoIterator`, string
+  lists take `IntoIterator<Item = impl Into<String>>`, and model lists take
+  `IntoIterator<Item = T>`. Callers can pass a `HashMap`, `BTreeMap`, literal
+  array, or iterator chain without converting to `BTreeMap` or `Vec` first.
+  Duplicate parameter keys keep the last value in iteration order, and an
+  empty `processor_capabilities` iterator stores an empty list while only the
+  clear method omits the field. `Partition::name` also accepts an iterator of
+  `AsRef<str>` keys.
+- Scalar and concrete model setters take `bool`, `i32`, `i64`, models, and
+  enums directly instead of redundant `impl Into<T>` bounds.
+- SASL quality of protection is configured only on `SaslConfig`.
+  `KerberosMechanism::with_qop_policy` and `KerberosMechanism::qop_policy` were
+  removed; call `SaslConfig::with_qop_policy` after constructing the
+  mechanism. Custom `SaslMechanismFactory` implementations receive the
+  configured `QopPolicy` in `validate_config` and a `SaslSessionContext` with
+  the endpoint host and the same policy in `create_session`.
+- `SaslConfig::with_max_blocking_tasks` clamps its value to
+  `1..=tokio::sync::Semaphore::MAX_PERMITS`.
+- `StorageDescriptor.location` is `Option<String>`. `None` omits the field, so
+  physical table and partition creation can use the IDL default location and a
+  virtual view can keep it absent, while `Some(uri)` preserves an explicit
+  value, including an explicitly empty string. The builder keeps `.location(..)`
+  and adds `.clear_location()`.
+- `SerDeInfo.name` is `Option<String>`. `None` omits the field, and HMS may
+  leave the name absent; `SerDeInfo::new(..)` sets an explicit name, and
+  `SerDeInfo::with_serialization_lib(..)` omits it.
 
 ### Removed
 
@@ -174,6 +157,17 @@ optional `hive_metastore_kerberos` companion crate.
   unknown fields is reported as `UnrecognizedResult`, and a mutating RPC that
   receives it after sending reports `UncertainOutcome` instead of silently
   succeeding.
+- PLAIN rejects a quality-of-protection policy stronger than `auth` during
+  client build or before dialing, instead of sending credentials and failing
+  after the handshake.
+- Kerberos validates its service-principal template (including rejecting a
+  realm with an unescaped separator or a trailing escape), receive buffer,
+  credential paths, and keytab initiator principal locally during client build.
+  Static validation, endpoint expansion, and default-realm selection now use
+  one escape-aware parsed representation, so an escaped `@` in a component does
+  not suppress default-realm lookup. Raw default-realm data is encoded as
+  principal text before target construction, so literal separators survive
+  import unchanged.
 
 ### Security
 

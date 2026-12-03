@@ -90,7 +90,8 @@ impl KerberosCredential {
 ///   a DNS realm lookup for a short or loopback endpoint host.
 ///
 /// A template without `_HOST` is also allowed, for example
-/// `hive/hms.example.com@EXAMPLE.COM`.
+/// `hive/hms.example.com@EXAMPLE.COM`. A realm must not contain an unescaped
+/// `/`; `\/` keeps the slash inside the realm.
 ///
 /// # Negotiated quality of protection
 ///
@@ -333,7 +334,7 @@ fn parse_service_principal(principal: &str) -> Result<ServicePrincipalParts<'_>,
 
     let (name, realm) = match principal.split_once('@') {
         Some((name, realm)) => {
-            if realm.is_empty() || realm.contains('@') {
+            if realm.is_empty() || realm.contains('@') || contains_unescaped(realm, '/') {
                 return Err(identity_error(format!(
                     "the GSSAPI service principal `{principal}` has an invalid realm"
                 )));
@@ -372,6 +373,21 @@ fn validate_service_principal_template(template: &str) -> Result<(), Error> {
     // same grammar that `resolve_service` applies after expansion.
     const HOST_PLACEHOLDER: &str = "host";
     parse_service_principal(&template.replace("_HOST", HOST_PLACEHOLDER)).map(|_| ())
+}
+
+/// Returns whether `value` contains `needle` outside a backslash escape.
+fn contains_unescaped(value: &str, needle: char) -> bool {
+    let mut escaped = false;
+    for ch in value.chars() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == needle {
+            return true;
+        }
+    }
+    false
 }
 
 fn validate_credential_path(kind: &str, path: &Path) -> Result<(), Error> {
@@ -578,6 +594,8 @@ mod tests {
             "hive/_HOST/_HOST@EXAMPLE.COM",
             "hive/a/b",
             "hive/a/b@EXAMPLE.COM",
+            "hive/_HOST@EXAMPLE/COM",
+            "hive/_HOST@EXAMPLE.COM/EXTRA",
         ] {
             let error = resolve_service(template, "hms1", None).unwrap_err();
             assert!(
@@ -588,6 +606,20 @@ mod tests {
                 "{template:?} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn an_escaped_slash_in_the_realm_is_not_a_separator() {
+        assert_eq!(
+            resolve_service("hive/_HOST@EXAMPLE\\/COM", "hms1", None)
+                .unwrap()
+                .as_str(),
+            "hive/hms1@EXAMPLE\\/COM"
+        );
+        KerberosMechanism::new()
+            .with_service_principal("hive/_HOST@EXAMPLE\\/COM")
+            .validate_config(QopPolicy::AllowNegotiated)
+            .expect("an escaped slash is part of the realm, not a separator");
     }
 
     #[test]
@@ -604,6 +636,8 @@ mod tests {
             "hive/_HOST/_HOST@EXAMPLE.COM",
             "hive/a/b",
             "hive/a/b@EXAMPLE.COM",
+            "hive/_HOST@EXAMPLE/COM",
+            "hive/_HOST@EXAMPLE.COM/EXTRA",
             "hive/\0host@EXAMPLE.COM",
         ] {
             let mechanism = KerberosMechanism::new().with_service_principal(template);
@@ -658,16 +692,21 @@ mod tests {
         use hive_metastore::Client;
         use hive_metastore::sasl::SaslConfig;
 
-        let mechanism = KerberosMechanism::new().with_service_principal("hive/a/b@EXAMPLE.COM");
-        let error = Client::builder()
-            .uri("thrift://127.0.0.1:1")
-            .sasl(SaslConfig::new(mechanism))
-            .build()
-            .expect_err("the malformed service principal must fail client build");
-        assert!(matches!(
-            error.auth_error(),
-            Some(auth) if auth.kind() == AuthErrorKind::Identity
-        ));
+        for template in ["hive/a/b@EXAMPLE.COM", "hive/_HOST@EXAMPLE/COM"] {
+            let mechanism = KerberosMechanism::new().with_service_principal(template);
+            let error = Client::builder()
+                .uri("thrift://127.0.0.1:1")
+                .sasl(SaslConfig::new(mechanism))
+                .build()
+                .expect_err("the malformed service principal must fail client build");
+            assert!(
+                matches!(
+                    error.auth_error(),
+                    Some(auth) if auth.kind() == AuthErrorKind::Identity
+                ),
+                "{template:?} must fail with an identity error before dialing"
+            );
+        }
     }
 
     #[test]

@@ -12,7 +12,8 @@
 //! database and table that this execution successfully created. If a create
 //! returns `AlreadyExistsException`, the example leaves the object alone. If a
 //! create returns `UncertainOutcome`, the example does not guess whether the
-//! object exists; it leaves it for inspection and does not retry the cleanup.
+//! object exists; the unconfirmed object is left for inspection. A database
+//! confirmed earlier can still be removed without cascade.
 
 use std::env;
 use std::time::{SystemTime, UNIX_EPOCH};

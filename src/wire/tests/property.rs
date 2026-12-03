@@ -141,10 +141,13 @@ impl Arbitrary for GeneratedOuter {
             tags,
             by_name,
             kind: bool::arbitrary(g).then(|| {
-                let value = *g
-                    .choose(&[1i32, 2, 0, 3, 99, i32::MAX])
-                    .expect("choose a known or unknown enum value");
-                Kind::from_i32(value)
+                match g.choose(&[0u8, 1, 2, 3, 4]).expect("choose a kind") {
+                    0 => Kind::ALPHA,
+                    1 => Kind::BETA,
+                    2 => Kind::Unknown(-1),
+                    3 => Kind::Unknown(0),
+                    _ => Kind::Unknown(99),
+                }
             }),
             numbers,
             payload: bool::arbitrary(g).then(|| bytes(g, 32)),

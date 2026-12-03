@@ -73,12 +73,30 @@ pub(crate) fn error_category(error: &crate::error::Error) -> &'static str {
 /// A test-only subscriber that captures event names and fields.
 #[cfg(all(test, feature = "tracing"))]
 pub(crate) mod test_support {
+    use std::cell::RefCell;
     use std::fmt;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, Once};
 
     use tracing::field::{Field, Visit};
     use tracing::span;
+    use tracing::subscriber::Interest;
     use tracing::{Event, Metadata, Subscriber};
+
+    /// `tracing` caches callsite interest process-wide. A scoped dispatcher
+    /// (`set_default`) is installed only on the capturing test thread, so when
+    /// a callsite is first reached by another test thread while exactly one
+    /// scoped dispatcher exists, `tracing-core` asks that other thread's
+    /// dispatcher and caches `never`. Every later event at that callsite is
+    /// then skipped, including events on the capturing thread.
+    ///
+    /// Installing one process-wide subscriber avoids that global cache being
+    /// decided by an unrelated thread. Events are still stored per thread, so
+    /// only the capturing test observes them.
+    static INSTALL: Once = Once::new();
+
+    thread_local! {
+        static CAPTURED: RefCell<Option<CapturedEvents>> = const { RefCell::new(None) };
+    }
 
     #[derive(Clone, Default)]
     pub(crate) struct CapturedEvents(Arc<Mutex<String>>);
@@ -89,13 +107,21 @@ pub(crate) mod test_support {
         }
     }
 
-    struct CaptureSubscriber {
-        events: CapturedEvents,
-    }
+    struct CaptureSubscriber;
 
     impl Subscriber for CaptureSubscriber {
         fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
-            true
+            CAPTURED
+                .try_with(|slot| slot.borrow().is_some())
+                .unwrap_or(false)
+        }
+
+        // Callsites are shared by every test thread, so their interest must
+        // not depend on whether the thread that first reaches them is
+        // currently capturing. `sometimes` defers that decision to
+        // `enabled` on the thread that emits the event.
+        fn register_callsite(&self, _metadata: &Metadata<'_>) -> Interest {
+            Interest::sometimes()
         }
 
         fn new_span(&self, _span: &span::Attributes<'_>) -> span::Id {
@@ -107,9 +133,16 @@ pub(crate) mod test_support {
         fn record_follows_from(&self, _span: &span::Id, _follows: &span::Id) {}
 
         fn event(&self, event: &Event<'_>) {
+            let captured = CAPTURED
+                .try_with(|slot| slot.borrow().clone())
+                .ok()
+                .flatten();
+            let Some(events) = captured else {
+                return;
+            };
             let mut fields = CapturedFields::default();
             event.record(&mut fields);
-            let mut text = self.events.0.lock().unwrap_or_else(|err| err.into_inner());
+            let mut text = events.0.lock().unwrap_or_else(|err| err.into_inner());
             text.push_str(event.metadata().name());
             text.push(' ');
             text.push_str(&fields.0);
@@ -138,13 +171,32 @@ pub(crate) mod test_support {
         }
     }
 
-    /// Installs a capturing subscriber on the current thread.
-    pub(crate) fn capture() -> (CapturedEvents, tracing::subscriber::DefaultGuard) {
+    /// Starts capturing events emitted on the current thread.
+    ///
+    /// The guard restores the previous thread-local capture when dropped, so
+    /// callers stop observing events before reading [`CapturedEvents`].
+    pub(crate) fn capture() -> (CapturedEvents, CaptureGuard) {
+        INSTALL.call_once(|| {
+            tracing::subscriber::set_global_default(CaptureSubscriber)
+                .expect("tests must not install another global tracing subscriber");
+            // Callsites reached before this point cached `never` under the
+            // empty dispatcher. Re-evaluate them against the test subscriber.
+            tracing::callsite::rebuild_interest_cache();
+        });
+
         let events = CapturedEvents::default();
-        let subscriber = CaptureSubscriber {
-            events: events.clone(),
-        };
-        let guard = tracing::subscriber::set_default(subscriber);
-        (events, guard)
+        let previous = CAPTURED.with(|slot| slot.replace(Some(events.clone())));
+        (events, CaptureGuard { previous })
+    }
+
+    pub(crate) struct CaptureGuard {
+        previous: Option<CapturedEvents>,
+    }
+
+    impl Drop for CaptureGuard {
+        fn drop(&mut self) {
+            let previous = self.previous.take();
+            let _ = CAPTURED.try_with(|slot| slot.replace(previous));
+        }
     }
 }

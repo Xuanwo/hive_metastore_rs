@@ -43,8 +43,9 @@
 //!
 //! The typed RPCs live on [`Client`] and on [`CatalogClient`]. `Client`
 //! addresses the server's configured default catalog, or the catalog embedded
-//! in the object it is given. `Client::catalog("spark")` returns a handle whose
-//! RPCs always name that catalog and reject a request that disagrees with it.
+//! in the object it is given. `Client::catalog("spark")?` returns an owned
+//! handle whose RPCs always name that catalog and reject a request that
+//! disagrees with it; an unusable catalog name fails when the handle is built.
 //!
 //! # Deadlines
 //!

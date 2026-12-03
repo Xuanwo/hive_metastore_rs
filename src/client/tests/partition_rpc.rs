@@ -216,7 +216,7 @@ async fn scoped_add_partition_sets_the_catalog_on_the_partition() {
     let client = builder(&[&uri]).build().expect("client");
     let partition = partition("analytics", "events", "2026-12-02");
 
-    let catalog = client.catalog("catalog");
+    let catalog = client.catalog("catalog").expect("catalog handle");
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<AddPartitionArgs, _>(
             listener,
@@ -239,7 +239,7 @@ async fn scoped_get_partition_qualifies_the_database() {
     let partition = partition("analytics", "events", "2026-12-02");
     let values = vec!["2026-12-02".to_owned()];
 
-    let catalog = client.catalog("catalog");
+    let catalog = client.catalog("catalog").expect("catalog handle");
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<GetPartitionArgs, _>(
             listener,
@@ -258,7 +258,7 @@ async fn scoped_get_partitions_by_filter_qualifies_the_database() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
 
-    let catalog = client.catalog("catalog");
+    let catalog = client.catalog("catalog").expect("catalog handle");
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<GetPartitionsByFilterArgs, _>(
             listener,
@@ -280,7 +280,7 @@ async fn scoped_alter_partitions_qualifies_the_database_and_sets_the_catalog() {
     let client = builder(&[&uri]).build().expect("client");
     let partitions = vec![partition("analytics", "events", "2026-12-02")];
 
-    let catalog = client.catalog("catalog");
+    let catalog = client.catalog("catalog").expect("catalog handle");
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<AlterPartitionsArgs, _>(
             listener,
@@ -301,7 +301,7 @@ async fn scoped_drop_partition_qualifies_the_database() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
     let values = vec!["2026-12-02".to_owned()];
-    let catalog = client.catalog("catalog");
+    let catalog = client.catalog("catalog").expect("catalog handle");
 
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<DropPartitionArgs, _>(
@@ -323,7 +323,7 @@ async fn scoped_partition_values_accept_string_literals() {
     let client = builder(&[&uri]).build().expect("client");
     let partition = partition("analytics", "events", "2026-12-02");
 
-    let catalog = client.catalog("catalog");
+    let catalog = client.catalog("catalog").expect("catalog handle");
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<GetPartitionArgs, _>(
             listener,
@@ -345,7 +345,7 @@ async fn scoped_add_partitions_fills_an_omitted_batch_catalog() {
         partition("analytics", "events", "2026-12-03"),
     ];
 
-    let catalog = client.catalog("catalog");
+    let catalog = client.catalog("catalog").expect("catalog handle");
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<AddPartitionsArgs, _>(
             listener,
@@ -370,7 +370,7 @@ async fn scoped_batch_keeps_an_embedded_catalog_it_already_has() {
     // this partition and the caller's own spelling is what goes on the wire.
     embedded.cat_name = Some("CATALOG".to_owned());
 
-    let catalog = client.catalog("catalog");
+    let catalog = client.catalog("catalog").expect("catalog handle");
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<AddPartitionArgs, _>(
             listener,
@@ -393,6 +393,7 @@ async fn scoped_route_rejects_a_mismatched_partition_before_connecting() {
 
     let error = client
         .catalog("catalog")
+        .expect("catalog handle")
         .add_partition(&partition)
         .await
         .expect_err("a partition that names another catalog must be rejected");
@@ -429,7 +430,7 @@ async fn non_default_partition_calls_probe_catalogs_first() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
     let values = vec!["2026-12-02".to_owned()];
-    let catalog = client.catalog("catalog");
+    let catalog = client.catalog("catalog").expect("catalog handle");
 
     let (_args, error) = tokio::join!(
         serve_unknown_method::<GetCatalogsArgs>(listener, "get_catalogs"),
@@ -448,7 +449,7 @@ async fn explicit_hive_catalog_is_qualified_on_a_modern_hms() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
 
-    let hive = client.catalog("hive");
+    let hive = client.catalog("hive").expect("catalog handle");
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<GetPartitionNamesArgs, _>(
             listener,
@@ -469,7 +470,7 @@ async fn explicit_hive_add_sets_the_catalog_on_the_partition() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
     let partition = partition("analytics", "events", "2026-12-02");
-    let hive = client.catalog("hive");
+    let hive = client.catalog("hive").expect("catalog handle");
 
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<AddPartitionArgs, _>(
@@ -653,6 +654,7 @@ async fn partition_names_reuses_declared_probe_error_evidence() {
         async {
             let explicit = client
                 .catalog("archive")
+                .expect("catalog handle")
                 .get_partition_names("analytics", "events", -1)
                 .await;
             assert!(
@@ -877,7 +879,7 @@ async fn hive4_partition_fields_survive_get_mutate_alter() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
     let values = vec!["a".to_owned()];
-    let archive = client.catalog("archive");
+    let archive = client.catalog("archive").expect("catalog handle");
     let (_, result) = tokio::join!(
         serve_after_catalog_probe::<GetPartitionArgs, _>(
             listener,
@@ -937,7 +939,7 @@ async fn partition_names_modern_field_one_preserves_missing_table() {
         },
     ));
 
-    let archive = client.catalog("archive");
+    let archive = client.catalog("archive").expect("catalog handle");
     let (args, actual) = tokio::join!(
         serve_after_catalog_probe::<GetPartitionNamesArgs, _>(
             listener,
@@ -965,7 +967,7 @@ async fn partition_names_modern_field_two_preserves_meta_exception() {
             unknown_fields: Default::default(),
         }));
 
-    let archive = client.catalog("archive");
+    let archive = client.catalog("archive").expect("catalog handle");
     let (_, actual) = tokio::join!(
         serve_after_catalog_probe::<GetPartitionNamesArgs, _>(
             listener,

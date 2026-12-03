@@ -282,7 +282,7 @@ impl Client {
     }
 }
 
-impl CatalogClient<'_> {
+impl CatalogClient {
     /// Lists every database name in this handle's catalog.
     pub async fn get_all_databases(&self) -> Result<Vec<String>> {
         self.client().get_all_databases_routed(self.route()).await

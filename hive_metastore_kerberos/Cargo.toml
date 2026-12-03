@@ -13,6 +13,7 @@ keywords = ["hive", "metastore", "kerberos", "gssapi"]
 readme = "README.md"
 include = [
     "/src",
+    "/examples",
     "/README.md",
     "/LICENSE",
     "/Cargo.toml",

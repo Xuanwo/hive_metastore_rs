@@ -157,6 +157,17 @@ pub struct Ugi {
 
 impl Ugi {
     /// Creates a user/group identity.
+    ///
+    /// Groups are sorted and deduplicated, so the result does not depend on
+    /// the order in which they were supplied.
+    ///
+    /// ```
+    /// use hive_metastore::Ugi;
+    ///
+    /// let ugi = Ugi::new("alice", ["staff", "analytics", "staff"]);
+    /// assert_eq!(ugi.user(), "alice");
+    /// assert_eq!(ugi.groups(), ["analytics", "staff"]);
+    /// ```
     pub fn new(
         user: impl Into<String>,
         groups: impl IntoIterator<Item = impl Into<String>>,
@@ -510,6 +521,19 @@ impl ClientBuilder {
     /// rejected here instead of failing on the first RPC. Direct users of
     /// [`crate::transport::Transport`] and [`crate::sasl::SaslTransport`] keep
     /// the same guards in those constructors.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use hive_metastore::Client;
+    ///
+    /// let error = Client::builder()
+    ///     .uri("thrift://127.0.0.1:9083")
+    ///     .connect_timeout(Duration::ZERO)
+    ///     .build()
+    ///     .unwrap_err();
+    /// assert!(error.is_config());
+    /// ```
     pub fn build(self) -> Result<Client, Error> {
         let Self {
             endpoints: endpoint_inputs,

@@ -37,6 +37,19 @@
 //! deadlines, and the RPC retry policy described in [`client`]. A [`Client`]
 //! is cheap to clone; clones share the same pool.
 //!
+//! # Repository documentation
+//!
+//! The repository carries the long-form contracts that do not belong to one
+//! API item: [DESIGN.md](https://github.com/Xuanwo/hive_metastore_rs/blob/main/DESIGN.md)
+//! covers the wire codec, unknown-field fidelity, retry safety, and the
+//! companion-crate boundary;
+//! [PLATFORM.md](https://github.com/Xuanwo/hive_metastore_rs/blob/main/PLATFORM.md)
+//! covers operating-system tiers, the Hive version matrix, and the MSRV policy;
+//! and
+//! [SECURITY.md](https://github.com/Xuanwo/hive_metastore_rs/blob/main/SECURITY.md)
+//! covers vulnerability reporting and the security boundaries. The same
+//! content is available in the hidden `_documentation` module.
+//!
 //! # Domains
 //!
 //! - [`client`] provides Database, Table, Catalog, Partition, column-statistics,
@@ -84,6 +97,14 @@
 //!   diagnostic categories, not free-form or server-supplied text. It never
 //!   records request payloads, identities or credentials.
 //!
+//! # Feature-gated API
+//!
+//! `tls` adds [`transport::TlsConfig`] and
+//! [`transport::ClientIdentity`], which docs.rs marks with a `tls` feature
+//! badge. `serde` adds trait implementations for the public models and
+//! [`Endpoint`]/[`Ugi`], and `tracing` adds observability; neither adds a
+//! feature-gated item that needs its own badge.
+//!
 //! # Kerberos
 //!
 //! The core crate never links a Kerberos library. The companion
@@ -98,6 +119,10 @@
 //! for the dependency, client, model, and error changes. The published `0.3`
 //! release remains available on the `release/0.3` branch.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![deny(missing_docs)]
+#![forbid(unsafe_code)]
+
 pub mod client;
 pub mod error;
 pub mod lock;
@@ -109,6 +134,19 @@ pub mod txn;
 pub use client::{CatalogClient, Client, ClientBuilder, Endpoint, Ugi, WireLimits};
 pub use error::Error;
 pub use model::DEFAULT_CATALOG_NAME;
+
+pub mod _documentation {
+    #![doc(hidden)]
+    #![doc = "Long-form design, platform, and security documentation.\n"]
+    #![doc = "\nThis hidden module keeps the repository policies available from rustdoc\n"]
+    #![doc = "without presenting them as part of the API. The same files are linked from\n"]
+    #![doc = "the README.\n"]
+    #![doc = include_str!("../DESIGN.md")]
+    #![doc = "\n"]
+    #![doc = include_str!("../PLATFORM.md")]
+    #![doc = "\n"]
+    #![doc = include_str!("../SECURITY.md")]
+}
 
 pub(crate) mod observe;
 

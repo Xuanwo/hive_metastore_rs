@@ -51,6 +51,23 @@ thrift_struct! {
 impl Table {
     /// Creates a table builder with `db_name`, `table_name`, and empty required
     /// fields.
+    ///
+    /// ```
+    /// use hive_metastore::model::{FieldSchema, StorageDescriptor, Table};
+    ///
+    /// let table = Table::builder("analytics", "events")
+    ///     .sd(
+    ///         StorageDescriptor::builder()
+    ///             .columns([FieldSchema::new("id", "bigint")])
+    ///             .location("file:/tmp/analytics/events")
+    ///             .build(),
+    ///     )
+    ///     .table_type("MANAGED_TABLE")
+    ///     .build();
+    /// assert_eq!(table.db_name, "analytics");
+    /// assert_eq!(table.sd.columns.len(), 1);
+    /// assert!(table.cat_name.is_none());
+    /// ```
     pub fn builder(db_name: impl Into<String>, table_name: impl Into<String>) -> TableBuilder {
         let value = Self {
             db_name: db_name.into(),

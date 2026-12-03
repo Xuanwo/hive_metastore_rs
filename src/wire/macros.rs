@@ -28,6 +28,13 @@ macro_rules! thrift_enum {
         $vis enum $name {
             $(
                 $(#[$variant_meta])*
+                #[doc = concat!(
+                    "Thrift variant `",
+                    stringify!($variant),
+                    "` with wire value ",
+                    stringify!($value),
+                    "."
+                )]
                 $variant,
             )*
             /// A numeric value this model does not know.
@@ -168,6 +175,13 @@ macro_rules! thrift_struct {
         $vis struct $name $(< $($lifetime),+ >)? {
             $(
                 $(#[$field_meta])*
+                #[doc = concat!(
+                    "Thrift field ",
+                    stringify!($id),
+                    " (`",
+                    stringify!($field),
+                    "`)."
+                )]
                 $vis $field: $crate::wire::__thrift_field_type!($presence $ty),
             )*
             /// Exact wire bytes for fields this model does not know.
@@ -355,6 +369,13 @@ macro_rules! thrift_union {
         $vis struct $name {
             $(
                 $(#[$field_meta])*
+                #[doc = concat!(
+                    "Thrift union branch ",
+                    stringify!($id),
+                    " (`",
+                    stringify!($field),
+                    "`)."
+                )]
                 $vis $field: Option<$ty>,
             )*
             /// Exact wire bytes for the unknown union branch.

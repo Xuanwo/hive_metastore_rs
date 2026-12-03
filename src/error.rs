@@ -82,6 +82,21 @@ impl Error {
     ///
     /// A zero timeout or an unparsable endpoint is a configuration error, not
     /// a timeout or transport failure.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use hive_metastore::Client;
+    ///
+    /// let error = Client::builder()
+    ///     .uri("thrift://127.0.0.1:9083")
+    ///     .request_timeout(Duration::ZERO)
+    ///     .build()
+    ///     .unwrap_err();
+    /// assert!(error.is_config());
+    /// assert!(error.config_error().is_some());
+    /// assert!(!error.is_transport());
+    /// ```
     pub fn is_config(&self) -> bool {
         matches!(self.inner.as_ref(), ErrorInner::Config(_))
     }
@@ -365,7 +380,10 @@ pub enum ConfigError {
     /// The limit is represented by a `tokio::sync::Semaphore`, which cannot
     /// hold more than [`Semaphore::MAX_PERMITS`](tokio::sync::Semaphore::MAX_PERMITS)
     /// permits.
-    MaxConnectionsPerEndpointTooLarge { max: usize },
+    MaxConnectionsPerEndpointTooLarge {
+        /// The maximum permit count supported by the platform semaphore.
+        max: usize,
+    },
     /// TLS was enabled without a trusted root certificate.
     MissingTlsRoots,
     /// A client identity was configured without a certificate chain.
@@ -397,20 +415,37 @@ pub enum ConfigError {
     /// such as the built-in PLAIN initial response. Dynamic mechanism steps
     /// are not invoked during this check.
     SaslHandshakeLimitTooSmall {
+        /// The mechanism whose static handshake payload is too large.
         mechanism: String,
+        /// The smallest handshake payload limit that fits the mechanism.
         required: usize,
+        /// The configured handshake payload limit.
         limit: usize,
     },
     /// No HMS endpoint was configured.
     NoEndpoints,
     /// An HMS URI could not be parsed.
-    InvalidEndpoint { uri: String, reason: String },
+    InvalidEndpoint {
+        /// The endpoint or URI text that failed validation.
+        uri: String,
+        /// Why the endpoint is invalid.
+        reason: String,
+    },
     /// A configured deadline was zero.
-    ZeroTimeout { field: &'static str },
+    ZeroTimeout {
+        /// The configuration field whose deadline was zero.
+        field: &'static str,
+    },
     /// A configured deadline cannot be represented as an `Instant`.
-    TimeoutTooLarge { field: &'static str },
+    TimeoutTooLarge {
+        /// The configuration field whose deadline overflowed `Instant`.
+        field: &'static str,
+    },
     /// The non-secure `set_ugi` identity is invalid.
-    InvalidUgi { reason: String },
+    InvalidUgi {
+        /// Why the user/group identity is invalid.
+        reason: String,
+    },
     /// A lock request is internally inconsistent and was rejected before
     /// connecting.
     ///
@@ -419,26 +454,38 @@ pub enum ConfigError {
     /// without both the table and partition names cannot be validated safely,
     /// so the client rejects it locally instead of asking the server to lock a
     /// wider or unintended scope.
-    InvalidLockRequest { reason: String },
+    InvalidLockRequest {
+        /// Why the lock request is inconsistent.
+        reason: String,
+    },
     /// An alter-table conditional update is incomplete and was rejected before
     /// connecting.
     ///
     /// Hive checks `expectedParameterKey`/`Value` only when both are present.
     /// Sending only one side would silently downgrade the update to an
     /// unconditional alter.
-    InvalidAlterTableCondition { reason: String },
+    InvalidAlterTableCondition {
+        /// Which part of the conditional alter is missing or invalid.
+        reason: String,
+    },
     /// A catalog-scoped request cannot be routed safely.
     ///
     /// This covers an empty or delimiter-containing catalog name and an empty
     /// database name, which Hive's `@catalog#database` wire form would parse as
     /// a different request than the caller intended.
-    InvalidCatalogRoute { reason: String },
+    InvalidCatalogRoute {
+        /// Why the catalog-scoped request cannot be routed safely.
+        reason: String,
+    },
     /// A partition batch mixes tables, databases, or catalogs.
     ///
     /// Hive's `add_partitions` and `alter_partitions` determine the target
     /// table from the first partition and ignore the rest. Sending a mixed
     /// batch would silently operate on the wrong table.
-    InvalidPartitionBatch { reason: String },
+    InvalidPartitionBatch {
+        /// How the batch mixes scopes.
+        reason: String,
+    },
     /// A column-statistics update is incomplete and was rejected before
     /// connecting.
     ///
@@ -446,7 +493,10 @@ pub enum ConfigError {
     /// object, reject `needMerge`, and treat `writeId` plus
     /// `validWriteIdList` as one atomic precondition. Sending only one side
     /// would let HMS silently run without the intended snapshot check.
-    InvalidColumnStatisticsRequest { reason: String },
+    InvalidColumnStatisticsRequest {
+        /// Why the statistics update is incomplete.
+        reason: String,
+    },
     /// `set_ugi` was combined with SASL authentication.
     UgiWithSasl,
 }
@@ -925,39 +975,92 @@ impl StdError for TlsError {
 #[non_exhaustive]
 pub enum ServerError {
     /// `MetaException`.
-    MetaException { message: String },
+    MetaException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `UnknownTableException`.
-    UnknownTableException { message: String },
+    UnknownTableException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `UnknownDBException`.
-    UnknownDbException { message: String },
+    UnknownDbException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `AlreadyExistsException`.
-    AlreadyExistsException { message: String },
+    AlreadyExistsException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `InvalidPartitionException`.
-    InvalidPartitionException { message: String },
+    InvalidPartitionException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `UnknownPartitionException`.
-    UnknownPartitionException { message: String },
+    UnknownPartitionException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `InvalidObjectException`.
-    InvalidObjectException { message: String },
+    InvalidObjectException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `NoSuchObjectException`.
-    NoSuchObjectException { message: String },
+    NoSuchObjectException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `IndexAlreadyExistsException`.
-    IndexAlreadyExistsException { message: String },
+    IndexAlreadyExistsException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `InvalidOperationException`.
-    InvalidOperationException { message: String },
+    InvalidOperationException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `ConfigValSecurityException`.
-    ConfigValSecurityException { message: String },
+    ConfigValSecurityException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `InvalidInputException`.
-    InvalidInputException { message: String },
+    InvalidInputException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `NoSuchTxnException`.
-    NoSuchTxnException { message: String },
+    NoSuchTxnException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `TxnAbortedException`.
-    TxnAbortedException { message: String },
+    TxnAbortedException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `TxnOpenException`.
-    TxnOpenException { message: String },
+    TxnOpenException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// `NoSuchLockException`.
-    NoSuchLockException { message: String },
+    NoSuchLockException {
+        /// The exception message supplied by the server.
+        message: String,
+    },
     /// A declared server exception this client does not model yet.
-    Unknown { name: String, message: String },
+    Unknown {
+        /// The exception name as it appeared on the wire.
+        name: String,
+        /// The exception message supplied by the server.
+        message: String,
+    },
 }
 
 impl ServerError {

@@ -1,42 +1,187 @@
 # Contributing
 
-## Get Started
+Contributions are welcome. This guide covers the local toolchain, the test
+levels, the Hive fixtures, documentation checks, and the rules that keep the
+core crate pure Rust.
 
-This is a Rust project, so [rustup](https://rustup.rs/) is the best place to start.
+## Get started
 
-This is a pure rust project, so only `cargo` is needed.
+Install [rustup](https://rustup.rs/) and a stable toolchain. The workspace MSRV
+is Rust 1.85; a newer local stable is fine for development, but run the 1.85
+check before opening a pull request.
 
-- `cargo check` to analyze the current package and report errors.
-- `cargo build` to compile the current package.
-- `cargo clippy` to catch common mistakes and improve code.
-- `cargo test` to run unit tests.
-- `cargo bench -p hive_metastore --no-run --features __internal` to compile the wire codec benchmarks without running them.
-- `cargo fuzz build --fuzz-dir fuzz` to compile the offline wire, framing, SASL, and parser fuzz targets.
+The core crate has no native build dependency. The Kerberos companion links
+the system GSSAPI library on Linux, so building or testing the whole workspace
+needs its headers:
 
-## Toolchains
+```bash
+# Debian/Ubuntu
+sudo apt-get install -y libkrb5-dev
+```
 
-No `rust-toolchain.toml` is committed, so a local beta, nightly, or MSRV
-toolchain is not overridden. CI installs `stable`, `beta`, and `1.85.0`
-explicitly; select the same version with `cargo +<toolchain>` when reproducing a
-CI result.
+You do not need `libkrb5-dev` to build or document `hive_metastore` alone. The
+CI documentation job intentionally runs without it to prove that the core
+stays free of native Kerberos dependencies.
 
-## Checks
+Useful commands:
 
-CI runs formatting, clippy and tests with `--no-default-features`,
-`hive_metastore/tls`, and `--all-features`, the 1.85 MSRV, Miri on the pure-Rust
-wire tests, `cargo-deny`, package assembly, and an archive build outside the
-checkout. Run the parts that cover your change before opening a pull request.
+```bash
+cargo check --workspace --all-targets --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo fmt --all -- --check
+cargo test --workspace --all-targets --all-features
+cargo test --doc --workspace --all-features
+```
 
-## Semantic version checks
+There is no committed `rust-toolchain.toml`. CI installs `stable`, `beta`, and
+`1.85.0` explicitly; select the same version with `cargo +<toolchain>` when
+reproducing a CI result.
 
-CI reads the latest non-yanked stable version of each crate from the crates.io
-sparse index and checks the current API against that published baseline. The
-companion is currently unpublished: the job reports that explicitly and starts
-checking it automatically after its first stable release. A registry error fails
-the job instead of being treated as an absent crate.
+## Test levels
 
-When the current version equals the published baseline, the job applies the
-promised patch policy with `--release-type patch`. When the versions differ,
-`cargo-semver-checks` applies the actual version transition. The planned
-`0.3.0 -> 0.4.0` change is the allowed `0.x` breaking bump, so the unpublished
-`0.4` API is checked against the released `0.3` API as that transition.
+The suite is organized in four levels. Run the levels that cover your change;
+a pull request that touches a transport, an RPC, or a platform boundary should
+usually run L1 through L3.
+
+### L1: unit tests and doctests
+
+```bash
+cargo test --workspace --lib
+cargo test --doc --workspace
+cargo test --doc --workspace --all-features
+```
+
+L1 needs no server. Model builders, endpoint parsing, validation errors,
+codec helpers, and other pure logic belong here. Public examples in rustdoc
+should be runnable where possible; use `no_run` only for code that needs a
+live HMS.
+
+### L2: protocol, property, fuzz, benchmark, and fake-server tests
+
+```bash
+cargo test --workspace --all-targets --all-features
+cargo +nightly miri test -p hive_metastore --lib "wire::"
+cargo fuzz build --fuzz-dir fuzz
+cargo bench -p hive_metastore --no-run --features __internal
+```
+
+L2 includes in-process fake servers, wire golden and property tests, the
+divan wire benchmarks, and the offline fuzz targets. `__internal` is an
+unstable hook for the repository's fuzz targets and benchmarks; do not use it
+from an application. Miri runs the pure-Rust wire tests and must not see a
+native dependency.
+
+### L3: behavior against real Hive
+
+The L3 suite runs against pinned Hive 2.3.7, 3.1.3, and 4.0.0 containers over
+the buffered and framed transports. The helper starts one container and passes
+the required environment:
+
+```bash
+HMS_TEST_HIVE_VERSION=3.1.3 HMS_TEST_TRANSPORT=buffered tests/behavior/run.sh
+HMS_TEST_HIVE_VERSION=4.0.0 HMS_TEST_TRANSPORT=framed tests/behavior/run.sh
+```
+
+To use an already-running server, set the variables documented in
+`tests/behavior/harness.rs`:
+
+```bash
+HMS_TEST_URI=thrift://127.0.0.1:9083 \
+HMS_TEST_HIVE_VERSION=3.1.3 \
+HMS_TEST_TRANSPORT=buffered \
+HMS_TEST_REQUIRE=1 \
+cargo test --workspace --test behavior --test behavior_partition \
+    --test behavior_statistics --test behavior_lock --test behavior_txn
+```
+
+Set `HMS_TEST_CAPABILITIES` to the comma-separated capabilities the server is
+expected to exercise. A declared capability that cannot actually run fails
+instead of being skipped. `HMS_TEST_REQUIRE=1` makes a missing endpoint fail
+instead of skipping. The non-`hive` default-catalog row uses
+`HMS_TEST_DEFAULT_CATALOG` and the `behavior_default_catalog` target.
+
+### L4: Kerberos end-to-end
+
+The L4 suite starts a disposable MIT KDC and a SASL-enabled Hive Metastore with
+Docker Compose, then runs the GSSAPI tests for `auth`, `auth-int`, `auth-conf`,
+minimum-QOP rejection, and invalid credentials:
+
+```bash
+tests/kerberos/run.sh
+```
+
+The companion's `kerberos_e2e` target skips when `HMS_KERBEROS_URI` is not
+set. CI sets it through the L4 runner. The companion is Linux-only for GSSAPI
+in 0.4; building it on macOS or Windows is supported, but a connection reports
+`AuthErrorKind::UnsupportedMechanism`.
+
+## Hive IDL pinning
+
+The wire models are generated by the repository's `thrift_struct!`,
+`thrift_enum!`, `thrift_union!`, and `thrift_result!` macros from the Hive
+4.0.0 IDL checked into `thrift_idl/`. Do not hand-edit a generated codec.
+
+When the pinned IDL changes:
+
+1. Put the new IDL in `thrift_idl/` and update the version reference in the
+   model documentation.
+2. Add or change the model definitions and builders. Keep fields in ascending
+   id order; the encoder rejects an out-of-order struct.
+3. Preserve the cross-version rules: Hive 4-only fields stay optional and are
+   omitted when unset, and a request that needs a Hive 4 precondition returns
+   `Unsupported` rather than silently dropping it on Hive 2.3 or 3.1.3.
+4. Add L1 codec tests for new wire types and an L3 test row when the behavior
+   differs by Hive version.
+5. Update the compatibility table in [PLATFORM.md](./PLATFORM.md) if the
+   supported capability matrix changes.
+
+Unknown fields are retained as exact wire bytes. Do not convert an unknown
+field into a modelled field just to make a round trip pass; that changes the
+read/modify/write contract.
+
+## Documentation, examples, and changelog
+
+Public items need rustdoc. The core crate denies `missing_docs` and forbids
+`unsafe_code`; the companion denies `missing_docs` and uses `unsafe` only in
+its GSSAPI FFI module.
+
+Before opening a pull request:
+
+```bash
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
+RUSTDOCFLAGS="--cfg docsrs -D warnings" \
+    cargo +nightly doc -p hive_metastore --all-features --no-deps
+cargo check --examples --workspace --all-features
+```
+
+The nightly command checks the docs.rs feature badges. The examples under
+`examples/` and `hive_metastore_kerberos/examples/` are runnable; they read
+their endpoint and credentials from environment variables and clean up the
+objects they create. `tls_mtls` is declared with `required-features = ["tls"]`.
+
+Record user-visible changes in [CHANGELOG.md](./CHANGELOG.md) under the current
+unreleased section. Entries are grouped by `Added`, `Changed`, `Removed`,
+`Fixed`, and `Security`, following the release flow in
+[RELEASING.md](./RELEASING.md). A documentation-only or CI-only change does
+not need a changelog entry.
+
+## Compatibility and review checklist
+
+- Keep the core free of C, assembly, crypto-provider, and Kerberos
+  dependencies. The dependency-graph checks in CI enforce this for the default,
+  `tls`, `serde`, and `tracing` feature sets.
+- Keep the default feature set empty. An optional feature must not change the
+  client or model API beyond its documented opt-in behavior.
+- Do not add an automatic retry for a mutating RPC after request bytes may have
+  reached the server. Use `RpcSemantics::Mutating` and return
+  `UncertainOutcome` with the original failure as its source.
+- Preserve the request lifecycle: one connection per request, dirty before the
+  first possible business write, and returned to the pool only after the
+  complete matching reply.
+- Update the README, MIGRATION.md, or the relevant long-form document when a
+  public contract changes. The design and support policies live in
+  [DESIGN.md](./DESIGN.md), [PLATFORM.md](./PLATFORM.md), and
+  [SECURITY.md](./SECURITY.md).
+
+By contributing, you agree that your contribution is licensed under the
+repository's Apache-2.0 license.

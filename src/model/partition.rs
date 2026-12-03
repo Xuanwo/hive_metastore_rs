@@ -47,6 +47,27 @@ impl Partition {
     /// The values must follow the table's partition-key order. For example a
     /// table partitioned by `dt` and `region` uses
     /// `["2026-12-02", "us-east"]`.
+    ///
+    /// ```
+    /// use hive_metastore::model::{Partition, StorageDescriptor};
+    ///
+    /// let partition = Partition::builder(
+    ///     "analytics",
+    ///     "events",
+    ///     vec!["2026-12-02".to_owned(), "us-east".to_owned()],
+    /// )
+    ///     .sd(
+    ///         StorageDescriptor::builder()
+    ///             .location("file:/tmp/analytics/events/dt=2026-12-02/region=us-east")
+    ///             .build(),
+    ///     )
+    ///     .build();
+    /// assert_eq!(partition.values, ["2026-12-02", "us-east"]);
+    /// assert_eq!(
+    ///     partition.name(&["dt".to_owned(), "region".to_owned()]),
+    ///     "dt=2026-12-02/region=us-east",
+    /// );
+    /// ```
     pub fn builder(
         db_name: impl Into<String>,
         table_name: impl Into<String>,

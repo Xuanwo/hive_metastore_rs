@@ -82,6 +82,17 @@ thrift_struct! {
 impl OpenTxnRequest {
     /// Starts a request that opens `num_txns` transactions for `user` at
     /// `hostname`.
+    ///
+    /// ```
+    /// use hive_metastore::txn::OpenTxnRequest;
+    ///
+    /// let request = OpenTxnRequest::builder(2, "alice", "worker-1")
+    ///     .agent_info("example")
+    ///     .build();
+    /// assert_eq!(request.num_txns, 2);
+    /// assert_eq!(request.user, "alice");
+    /// assert!(request.txn_type.is_none());
+    /// ```
     pub fn builder(
         num_txns: i32,
         user: impl Into<String>,
@@ -698,6 +709,17 @@ thrift_struct! {
 
 impl ShowLocksRequest {
     /// Starts a request with no filters.
+    ///
+    /// ```
+    /// use hive_metastore::txn::ShowLocksRequest;
+    ///
+    /// let request = ShowLocksRequest::builder()
+    ///     .db_name("analytics")
+    ///     .transaction_id(42)
+    ///     .build();
+    /// assert_eq!(request.db_name.as_deref(), Some("analytics"));
+    /// assert_eq!(request.transaction_id, Some(42));
+    /// ```
     pub fn builder() -> ShowLocksRequestBuilder {
         ShowLocksRequestBuilder {
             request: ShowLocksRequest::default(),

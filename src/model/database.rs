@@ -34,6 +34,19 @@ thrift_struct! {
 
 impl Database {
     /// Creates a database builder with `name` and empty required fields.
+    ///
+    /// ```
+    /// use hive_metastore::model::Database;
+    ///
+    /// let database = Database::builder("analytics")
+    ///     .description("analytics data")
+    ///     .location_uri("file:/tmp/analytics")
+    ///     .parameter("owner", "data-platform")
+    ///     .build();
+    /// assert_eq!(database.name, "analytics");
+    /// assert_eq!(database.description.as_deref(), Some("analytics data"));
+    /// assert_eq!(database.parameters["owner"], "data-platform");
+    /// ```
     pub fn builder(name: impl Into<String>) -> DatabaseBuilder {
         let value = Self {
             name: name.into(),

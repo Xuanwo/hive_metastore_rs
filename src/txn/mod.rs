@@ -54,13 +54,32 @@
 //!   `hive.txn.timeout`. For `REPL_CREATED`, use replication mapping
 //!   reconciliation: Hive 3.1.3 skips these in ordinary timeout cleanup, and
 //!   Hive 4 applies a separate replication timeout.
+//! - `open_txns` with a replication request
+//!   ([`OpenTxnRequest::repl_policy`] and
+//!   [`OpenTxnRequest::repl_src_txn_ids`]; Hive 4 also sets
+//!   [`TxnType::REPL_CREATED`]): Hive 3.1.3 and 4.x first read the persisted
+//!   `REPL_TXN_MAP`. Replaying the same source transaction IDs returns the
+//!   existing target transaction IDs instead of opening new transactions. A
+//!   non-empty mapping is returned even when its length differs from the
+//!   source list (the server logs a warning), so do not assume a complete
+//!   one-to-one replay. This mapping lookup is the reason replication
+//!   `open_txns` is safe to replay; ordinary `open_txns` is not.
 //! - `commit_txn`: Hive 4 keeps the transaction row and treats a plain replay
-//!   of an already committed transaction as a no-op. Hive 2.3 and 3.1.3 delete
-//!   the row, so a replay can return
+//!   of an already committed transaction as a no-op while that row exists.
+//!   Hive 2.3 and 3.1.3 delete the row on commit, so a replay can return
 //!   [`NoSuchTxnException`](crate::error::ServerError::NoSuchTxnException) even
-//!   after a successful empty commit. An absent lock or `NoSuchTxnException`
-//!   alone cannot distinguish commit from abort. Reconcile application data
-//!   and external effects; do not use the exception or callback as proof.
+//!   after a successful empty commit. Hive 4's background cleaner can also
+//!   remove an old committed row; after that cleanup, a replay returns
+//!   `NoSuchTxnException` on Hive 4 too. An absent lock or
+//!   `NoSuchTxnException` alone cannot distinguish commit from abort.
+//!   Reconcile application data and external effects; do not use the exception
+//!   or callback as proof.
+//! - `commit_txn` with a replication policy (`TxnType::REPL_CREATED` on Hive
+//!   4): Hive resolves the target transaction through `REPL_TXN_MAP` before
+//!   the commit or already-committed check. Hive 3.1.3 returns without
+//!   committing when the mapping is absent; Hive 4 aborts the attempt at that
+//!   lookup instead of treating the source ID as a target transaction.
+//!   Preserve or replay the mapping before retrying a replication commit.
 //! - `commit_txn` with
 //!   [`repl_last_id_info`](CommitTxnRequest::repl_last_id_info): do not replay
 //!   automatically. Hive 4 applies the marker before checking whether the
@@ -76,9 +95,15 @@
 //!   transaction. Reconcile the final state and application effects.
 //!
 //! Listener callbacks are neither transaction state nor a delivery guarantee:
-//! `ABORT_TXN` and `COMMIT_TXN` can be missing or duplicated. A commit retry
-//! can duplicate `COMMIT_TXN` on Hive 3.1.3 as well as Hive 4. Reconcile
-//! external side effects independently and tolerate duplicate callbacks.
+//! `ABORT_TXN` and `COMMIT_TXN` can be missing or duplicated. Whether a
+//! callback is emitted depends on the configured transactional listeners and
+//! the Hive version: the replication `open_txns` mapping hit returns before
+//! emitting `OPEN_TXN`, Hive 4 suppresses `OPEN_TXN` for a default-type
+//! replication open while Hive 3.1.3 emits it, an already-committed commit
+//! emits no `COMMIT_TXN`, and a commit retry can duplicate `COMMIT_TXN` on
+//! Hive 3.1.3 as well as Hive 4.
+//! Reconcile external side effects independently and tolerate missing or
+//! duplicate callbacks.
 //!
 //! A declared server exception is a complete reply, not an uncertain outcome.
 //! Hive declares `NoSuchTxnException` for `commit_txn` and `abort_txn`,
@@ -212,7 +237,11 @@ impl Client {
     /// time only narrow candidates. Abort only IDs independently linked to the
     /// exact lost request; otherwise leave ordinary transactions to
     /// `hive.txn.timeout`, and reconcile `REPL_CREATED` through replication
-    /// mapping. See the
+    /// mapping. A replication replay (`repl_policy` plus `repl_src_txn_ids`,
+    /// with `TxnType::REPL_CREATED` on Hive 4) returns the existing
+    /// `REPL_TXN_MAP` targets instead of opening new transactions on Hive
+    /// 3.1.3 and 4.x; the returned list may be shorter than the requested
+    /// source list, and `OPEN_TXN` is not emitted on that path. See the
     /// [module documentation](self#retry-and-uncertain-outcomes) for the
     /// constraints.
     pub async fn open_txns(&self, request: &OpenTxnRequest) -> Result<OpenTxnsResponse> {
@@ -240,9 +269,15 @@ impl Client {
     /// [`crate::error::ServerError::NoSuchTxnException`].
     ///
     /// Hive 4 treats a replay of an already committed plain transaction as a
-    /// successful no-op. Hive 2.3 and 3.1.3 delete the transaction row on
-    /// commit, so a replay can return `NoSuchTxnException` even after the
-    /// original commit succeeded. With
+    /// successful no-op while its transaction row still exists. Hive 2.3 and
+    /// 3.1.3 delete the row on commit, so a replay can return
+    /// `NoSuchTxnException` even after the original commit succeeded;
+    /// Hive 4's cleaner removes old committed rows too, after which a Hive 4
+    /// replay returns `NoSuchTxnException` as well. A commit with a
+    /// replication policy (and `REPL_CREATED` on Hive 4) resolves its target
+    /// through `REPL_TXN_MAP`: Hive 3.1.3 returns without committing when the
+    /// mapping is absent, and Hive 4 aborts that lookup instead of treating
+    /// the source ID as a target. With
     /// [`repl_last_id_info`](CommitTxnRequest::repl_last_id_info), Hive 4
     /// applies the replication marker before its already-committed check, so a
     /// stale replay can move `repl.last.id` backwards.
@@ -257,10 +292,12 @@ impl Client {
     /// replay and reconcile application data, locks, and external effects.
     /// An absent lock or `NoSuchTxnException` alone cannot distinguish commit
     /// from abort. Listener callbacks can be missing or duplicated, including
-    /// `COMMIT_TXN` on a Hive 3.1.3 retry; reconcile external side effects
-    /// independently. A manual replication-marker replay requires continuous
-    /// coordination of all marker writers across read, decision, replay, and
-    /// verification; if any marker exceeds the requested value, skip it.
+    /// `COMMIT_TXN` on a Hive 3.1.3 retry; emission depends on the configured
+    /// transaction listeners and the Hive version. Reconcile external side
+    /// effects independently. A manual replication-marker replay requires
+    /// continuous coordination of all marker writers across read, decision,
+    /// replay, and verification; if any marker exceeds the requested value,
+    /// skip it.
     /// Equality does not prove the transaction outcome. See the
     /// [module documentation](self#retry-and-uncertain-outcomes) for the
     /// version and request constraints.

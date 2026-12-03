@@ -32,6 +32,19 @@ thrift_struct! {
 
 impl StorageDescriptor {
     /// Creates an empty storage descriptor builder.
+    ///
+    /// ```
+    /// use hive_metastore::model::StorageDescriptor;
+    ///
+    /// let storage = StorageDescriptor::builder()
+    ///     .location("file:/tmp/analytics/events")
+    ///     .input_format("org.apache.hadoop.mapred.TextInputFormat")
+    ///     .output_format("org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat")
+    ///     .compressed(false)
+    ///     .build();
+    /// assert_eq!(storage.location, "file:/tmp/analytics/events");
+    /// assert!(!storage.compressed);
+    /// ```
     pub fn builder() -> StorageDescriptorBuilder {
         StorageDescriptorBuilder {
             value: Self::default(),

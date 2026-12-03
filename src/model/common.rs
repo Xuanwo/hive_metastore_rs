@@ -46,6 +46,15 @@ impl FieldSchema {
     ///
     /// Hive allows the comment to be absent; keeping `None` distinct from
     /// `Some("")` preserves that presence across a read/modify/write cycle.
+    ///
+    /// ```
+    /// use hive_metastore::model::FieldSchema;
+    ///
+    /// let column = FieldSchema::new("event_id", "bigint");
+    /// assert_eq!(column.name, "event_id");
+    /// assert_eq!(column.field_type, "bigint");
+    /// assert!(column.comment.is_none());
+    /// ```
     pub fn new(name: impl Into<String>, field_type: impl Into<String>) -> Self {
         Self {
             name: name.into(),

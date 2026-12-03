@@ -197,7 +197,7 @@ CATALOG_CAPABILITY="catalog_unsupported"
 if [ "$(printf '%s\n3.1.3\n' "$VERSION" | sort -V | head -n 1)" = "3.1.3" ]; then
   CATALOG_CAPABILITY="catalog_crud"
 fi
-CAPABILITIES="${HMS_TEST_CAPABILITIES:-database_crud,table_crud,get_table_req,get_table_objects_by_name,partition_crud,${CATALOG_CAPABILITY},${TRANSPORT},lock_heartbeat${JAVA_CAPABILITY}}"
+CAPABILITIES="${HMS_TEST_CAPABILITIES:-database_crud,table_crud,get_table_req,get_table_objects_by_name,partition_crud,${CATALOG_CAPABILITY},${TRANSPORT},lock_heartbeat,transaction_lifecycle${JAVA_CAPABILITY}}"
 if [ "$MAJOR" -ge 4 ] && [ -z "${HMS_TEST_CAPABILITIES:-}" ]; then
   CAPABILITIES="${CAPABILITIES},conditional_alter"
 fi

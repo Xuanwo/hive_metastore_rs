@@ -34,8 +34,10 @@
 //! waiting transactional lock with [`Client::check_lock`] also heartbeats its
 //! transaction, but do not rely on polling as the renewal mechanism.
 //!
-//! To finish transactional work, commit or abort the transaction; both release
-//! its acquired locks. Do not call [`Client::unlock`] on an acquired
+//! To finish transactional work, commit or abort the transaction with
+//! [`Client::commit_txn`](crate::Client::commit_txn) or
+//! [`Client::abort_txn`](crate::Client::abort_txn); both release its acquired
+//! locks. Do not call [`Client::unlock`] on an acquired
 //! transactional lock while the transaction is open: Hive permits unlock only
 //! to withdraw a [`LockState::WAITING`] transactional lock and returns
 //! [`crate::error::ServerError::TxnOpenException`] for an acquired one. After
@@ -44,7 +46,9 @@
 //! If a heartbeat or check reports
 //! [`crate::error::ServerError::TxnAbortedException`] or
 //! [`crate::error::ServerError::NoSuchTxnException`], the transaction is no
-//! longer usable. Abort or restart it and acquire the lock again.
+//! longer usable. Abort or restart it and acquire the lock again. The
+//! [`crate::txn`] module documents transaction opening, commit, abort, and
+//! their uncertain-outcome recovery.
 //!
 //! # Heartbeat renewal
 //!
@@ -97,6 +101,12 @@
 //!   unlock succeeds on Hive 3.1.3/4.0.0, and a `NoSuchLockException` from
 //!   another server means the release already took effect.
 //!
+//! Transactional work is opened with
+//! [`Client::open_txns`](crate::Client::open_txns) and finished with
+//! [`Client::commit_txn`](crate::Client::commit_txn) or
+//! [`Client::abort_txn`](crate::Client::abort_txn). The [`crate::txn`] module
+//! documents their `UncertainOutcome` recovery semantics.
+//!
 //! A declared server exception is a complete reply, not an uncertain outcome.
 //! For example, a `NoSuchLockException` from `unlock` is definitive.
 
@@ -145,14 +155,14 @@ thrift_struct! {
 // map an absent message to an empty typed server error.
 thrift_struct! {
     /// `NoSuchTxnException` from `hive_metastore.thrift`.
-    struct NoSuchTxnException {
+    pub(crate) struct NoSuchTxnException {
         1: optional message: String,
     }
 }
 
 thrift_struct! {
     /// `TxnAbortedException` from `hive_metastore.thrift`.
-    struct TxnAbortedException {
+    pub(crate) struct TxnAbortedException {
         1: optional message: String,
     }
 }
@@ -220,25 +230,29 @@ thrift_result! {
 // The exception `message` fields have Thrift default requiredness. A peer may
 // omit the message while still declaring the exception; preserve the typed
 // error with an empty message instead of turning it into a protocol error.
+pub(crate) fn map_no_such_txn(error: NoSuchTxnException) -> Error {
+    Error::from(ServerError::NoSuchTxnException {
+        message: error.message.unwrap_or_default(),
+    })
+}
+
+pub(crate) fn map_txn_aborted(error: TxnAbortedException) -> Error {
+    Error::from(ServerError::TxnAbortedException {
+        message: error.message.unwrap_or_default(),
+    })
+}
+
 fn map_lock_error(error: LockError) -> Error {
     match error {
-        LockError::NoSuchTxn(error) => Error::from(ServerError::NoSuchTxnException {
-            message: error.message.unwrap_or_default(),
-        }),
-        LockError::TxnAborted(error) => Error::from(ServerError::TxnAbortedException {
-            message: error.message.unwrap_or_default(),
-        }),
+        LockError::NoSuchTxn(error) => map_no_such_txn(error),
+        LockError::TxnAborted(error) => map_txn_aborted(error),
     }
 }
 
 fn map_check_lock_error(error: CheckLockError) -> Error {
     match error {
-        CheckLockError::NoSuchTxn(error) => Error::from(ServerError::NoSuchTxnException {
-            message: error.message.unwrap_or_default(),
-        }),
-        CheckLockError::TxnAborted(error) => Error::from(ServerError::TxnAbortedException {
-            message: error.message.unwrap_or_default(),
-        }),
+        CheckLockError::NoSuchTxn(error) => map_no_such_txn(error),
+        CheckLockError::TxnAborted(error) => map_txn_aborted(error),
         CheckLockError::NoSuchLock(error) => Error::from(ServerError::NoSuchLockException {
             message: error.message.unwrap_or_default(),
         }),
@@ -261,12 +275,8 @@ fn map_heartbeat_error(error: HeartbeatError) -> Error {
         HeartbeatError::NoSuchLock(error) => Error::from(ServerError::NoSuchLockException {
             message: error.message.unwrap_or_default(),
         }),
-        HeartbeatError::NoSuchTxn(error) => Error::from(ServerError::NoSuchTxnException {
-            message: error.message.unwrap_or_default(),
-        }),
-        HeartbeatError::TxnAborted(error) => Error::from(ServerError::TxnAbortedException {
-            message: error.message.unwrap_or_default(),
-        }),
+        HeartbeatError::NoSuchTxn(error) => map_no_such_txn(error),
+        HeartbeatError::TxnAborted(error) => map_txn_aborted(error),
     }
 }
 

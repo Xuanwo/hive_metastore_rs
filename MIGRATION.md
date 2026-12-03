@@ -384,8 +384,8 @@ The following changes refine the unpublished 0.4 API; they are not part of the
   batch lookup, alter (single and batch), and drop.
 - Table and partition column statistics: legacy update/read/delete, plus Hive 4
   engine-scoped requests and write-ID/snapshot request fields.
-- Locks and transaction heartbeats: `lock`, `check_lock`, `unlock`, and
-  `heartbeat`.
+- Transactions, locks, and transaction heartbeats: `open_txns`, `commit_txn`,
+  `abort_txn`, `show_locks`, `lock`, `check_lock`, `unlock`, and `heartbeat`.
 
 The generated 0.3 API exposed every RPC in the IDL. RPCs outside the list above
 (for example functions, roles and privileges, indexes, delegation tokens, or

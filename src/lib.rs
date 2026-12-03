@@ -40,14 +40,18 @@
 //! # Domains
 //!
 //! - [`client`] provides Database, Table, Catalog, Partition, column-statistics,
-//!   and lock RPCs. [`Client::catalog`] scopes the database, table, partition,
-//!   and statistics RPCs to one explicit catalog, and [`client::WireLimits`]
-//!   tunes the per-message wire resource budgets on a [`ClientBuilder`].
+//!   transaction, and lock RPCs. [`Client::catalog`] scopes the database, table,
+//!   partition, and statistics RPCs to one explicit catalog, and
+//!   [`client::WireLimits`] tunes the per-message wire resource budgets on a
+//!   [`ClientBuilder`].
 //! - [`model`] contains the typed models. They follow the Hive 4.0.0 IDL,
 //!   preserve unknown fields as exact wire bytes, and allow in-place mutation of
 //!   objects read back from HMS.
 //! - [`lock`] documents the lock and transaction-heartbeat lifecycle,
 //!   including when an RPC may have an uncertain outcome.
+//! - [`txn`] provides the transaction lifecycle (`open_txns`, `commit_txn`,
+//!   `abort_txn`) and lock inspection (`show_locks`), including their
+//!   uncertain-outcome recovery semantics.
 //! - [`transport`] implements the buffered, framed, and optional TLS byte
 //!   transports.
 //! - [`sasl`] implements the client side of Hadoop SASL (TSASL) and the
@@ -91,6 +95,7 @@ pub mod lock;
 pub mod model;
 pub mod sasl;
 pub mod transport;
+pub mod txn;
 
 pub use client::{CatalogClient, Client, ClientBuilder, Endpoint, Ugi, WireLimits};
 pub use error::Error;

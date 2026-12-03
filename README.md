@@ -53,7 +53,9 @@ Models follow the Hive 4.0.0 IDL and are `#[non_exhaustive]`. Known optional fie
 - **Catalog** CRUD and explicit catalog routing.
 - **Partition** create, batch create, lookup, list, filtered list, alter, batch alter, and drop.
 - **Column statistics** for tables and partitions, including Hive 4 engine-scoped requests and write-ID/snapshot request fields.
-- **Locks and transaction heartbeats**, with the renewal and uncertain-outcome contracts documented in the `lock` module.
+- **Transactions, locks, and transaction heartbeats**: open, commit, and abort
+  transactions, inspect server locks, and renew transactional work, with the
+  recovery contracts documented in the `txn` and `lock` modules.
 - **Transports**: Hive `TBufferedTransport`, `TFramedTransport`, and optional TLS/mTLS.
 - **Authentication**: no authentication, non-secure `set_ugi`, SASL `PLAIN`, and Kerberos `GSSAPI` through the companion crate.
 

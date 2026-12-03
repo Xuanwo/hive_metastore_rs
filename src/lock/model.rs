@@ -118,6 +118,11 @@ thrift_struct! {
     /// [`crate::error::ConfigError::InvalidLockRequest`] before opening a
     /// connection, because Hive derives the actual scope from the level and
     /// these names.
+    ///
+    /// A component attached to a transaction must set `operation_type` to a
+    /// value other than [`DataOperationType::UNSET`]. Hive 3.1.3 and 4.0.0 use
+    /// it to record and validate the transactional write set and raise an
+    /// internal error for an unset operation type.
     #[derive(Default)]
     #[non_exhaustive]
     pub struct LockComponent {
@@ -135,15 +140,16 @@ thrift_struct! {
 thrift_struct! {
     /// Arguments of the `lock` RPC.
     ///
-    /// `transaction_id` is caller-supplied. This client does not open
-    /// transactions; pass the ID returned by `open_txn` when the lock belongs
-    /// to a transaction, or leave it unset for a standalone lock.
+    /// `transaction_id` is caller-supplied. Pass the ID returned by
+    /// [`Client::open_txns`](crate::Client::open_txns) when the lock belongs to
+    /// a transaction, or leave it unset for a standalone lock.
     ///
     /// A transactional lock is governed by the transaction timeout. Heartbeat
-    /// the transaction ID to keep it alive, and commit or abort the transaction
-    /// to release acquired locks. `unlock` on an acquired transactional lock
-    /// while the transaction is open returns `TxnOpenException`; it can only
-    /// withdraw a waiting transactional lock.
+    /// the transaction ID to keep it alive, and release the transaction with
+    /// [`Client::commit_txn`](crate::Client::commit_txn) or
+    /// [`Client::abort_txn`](crate::Client::abort_txn). `unlock` on an acquired
+    /// transactional lock while the transaction is open returns
+    /// `TxnOpenException`; it can only withdraw a waiting transactional lock.
     ///
     /// Fields 6 through 8 exist only in Hive 4. Leave them unset when talking
     /// to Hive 2.3 or 3.x; absent optional fields are not encoded.
@@ -297,6 +303,10 @@ impl LockComponentBuilder {
     }
 
     /// Marks the component as transactional.
+    ///
+    /// When the request carries a `transaction_id`, also set
+    /// [`Self::operation_type`] to a value other than
+    /// [`DataOperationType::UNSET`].
     pub fn is_transactional(mut self, is_transactional: bool) -> Self {
         self.component.is_transactional = Some(is_transactional);
         self

@@ -99,4 +99,9 @@ mod lock;
   read/modify/write stay in their respective catalogs.
 - Two-client lock contention, repeated standalone unlock, and heartbeat
   renewal/expiry with the waiter acquiring after the holder expires.
+- Transaction lifecycle on Hive 2.3.7, 3.1.3, and 4.0.0: `open_txns` ->
+  transactional `lock` -> `heartbeat` -> `show_locks` -> `commit_txn`, and
+  `open_txns` -> transactional `lock` -> `abort_txn`, including idempotent
+  repeated commit/abort, released locks, and typed
+  `NoSuchTxnException`/`TxnAbortedException` failures.
 - Buffered and framed transports, each against a matching server.

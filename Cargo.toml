@@ -88,6 +88,9 @@ tracing = { version = "0.1.40", optional = true, default-features = false, featu
 
 [dev-dependencies]
 # Integration tests act as an application that brings its own rustls provider.
+# They keep rustls's `ring` provider, which rustls deprecated in 0.23.48 for its
+# missing post-quantum key exchange; the test-only call sites explicitly allow
+# that deprecation.
 rustls = { version = "0.23.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = "0.14.2"
 # RON exercises self-describing struct names for the Endpoint/Ugi serde tests.

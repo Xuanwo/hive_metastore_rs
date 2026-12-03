@@ -15,7 +15,7 @@ async fn tls_pair(ticket_count: usize, close: bool) -> (Stream, tokio::task::Joi
     use tokio::sync::oneshot;
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::test_support::ring_provider();
     let mut roots = RootCertStore::empty();
     roots.add(cert.cert.der().clone()).unwrap();
     let client = ClientConfig::builder_with_provider(provider.clone())

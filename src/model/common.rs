@@ -70,9 +70,9 @@ thrift_struct! {
     /// `struct SerDeInfo` from the Hive 4.0.0 IDL.
     ///
     /// `name` uses Thrift default requiredness in the IDL, which documents the
-    /// table name as the default. Clients that only set the serialization
-    /// library omit it. `None` omits field 1; `Some("")` remains an explicit
-    /// empty value.
+    /// table name as the default, but HMS may leave it absent. Clients that only
+    /// set the serialization library omit it. `None` omits field 1; `Some("")`
+    /// remains an explicit empty value.
     #[non_exhaustive]
     #[derive(Default)]
     pub struct SerDeInfo {
@@ -98,8 +98,8 @@ impl SerDeInfo {
 
     /// Creates serializer metadata without a name and with empty parameters.
     ///
-    /// Field 1 is omitted, so the server default (the table name, per the IDL)
-    /// applies instead of an empty string.
+    /// Field 1 is omitted, so HMS may leave the serde name absent. Use
+    /// [`SerDeInfo::new`] when the name must be explicit.
     ///
     /// ```
     /// use hive_metastore::model::SerDeInfo;

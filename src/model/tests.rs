@@ -401,6 +401,28 @@ async fn table_location_and_serde_name_omission_survive_parameter_mutation() {
         encoded_field_ids(&encode(&roundtrip.sd)).await.contains(&2),
         "an explicit empty location must stay on the wire"
     );
+
+    // An explicit empty serializer name is also distinct from an absent one.
+    let explicit_empty_name = Table::builder("analytics", "events")
+        .sd(StorageDescriptor::builder()
+            .serde_info(SerDeInfo::new(
+                "",
+                "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+            ))
+            .build())
+        .build();
+    let mut roundtrip: Table = decode(&encode(&explicit_empty_name)).await;
+    roundtrip
+        .parameters
+        .insert("rust.mutated".to_owned(), "true".to_owned());
+    let roundtrip: Table = decode(&encode(&roundtrip)).await;
+    assert_eq!(roundtrip.sd.serde_info.name.as_deref(), Some(""));
+    assert!(
+        encoded_field_ids(&encode(&roundtrip.sd.serde_info))
+            .await
+            .contains(&1),
+        "an explicit empty serializer name must stay on the wire"
+    );
 }
 
 #[tokio::test]

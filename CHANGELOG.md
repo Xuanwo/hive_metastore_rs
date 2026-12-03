@@ -19,13 +19,14 @@ semantic versioning with the pre-1.0 compatibility rules described in
   anything convertible into `Error`. The standard error chain still reaches
   the underlying failure, and the top-level predicates stay mutually
   exclusive with `is_uncertain()`.
-- `StorageDescriptor.location` is `Option<String>`. `None` omits the field so
-  HMS derives the location of a managed table, partition, or view, while
-  `Some(uri)` preserves an explicit value, including an explicitly empty
-  string. The builder keeps `.location(..)` and adds `.clear_location()`.
-- `SerDeInfo.name` is `Option<String>`. `None` omits the field so the server
-  default (the table name, per the IDL) applies. `SerDeInfo::new(..)` still sets
-  an explicit name, and `SerDeInfo::with_serialization_lib(..)` omits it.
+- `StorageDescriptor.location` is `Option<String>`. `None` omits the field, so
+  physical table and partition creation can use the IDL default location and a
+  virtual view can keep it absent, while `Some(uri)` preserves an explicit
+  value, including an explicitly empty string. The builder keeps `.location(..)`
+  and adds `.clear_location()`.
+- `SerDeInfo.name` is `Option<String>`. `None` omits the field, and HMS may
+  leave the name absent; `SerDeInfo::new(..)` sets an explicit name, and
+  `SerDeInfo::with_serialization_lib(..)` omits it.
 
 ## [0.4.0] - 2026-12-03
 

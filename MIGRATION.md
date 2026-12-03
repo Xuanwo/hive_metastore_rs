@@ -190,12 +190,15 @@ namespace location.
 ### Storage location and serializer name are optional
 
 `StorageDescriptor.location` (IDL field 2) and `SerDeInfo.name` (IDL field 1)
-use Thrift default requiredness, but a request can omit them: the IDL defaults
-the location of a managed table, partition, or view to a path under the Hive
-warehouse and database locations, and documents the serializer name as the
-table name by default. Both are `Option<String>` in 0.4. `None` omits the
-field, `Some(value)` sends that exact value, and `Some("")` stays an explicitly
-empty string rather than being read as absence.
+use Thrift default requiredness, but a request can omit them. The IDL documents
+a default location under the Hive warehouse and database locations for
+physical table and partition creation; a virtual view can keep its location
+absent because it has no data location of its own. The IDL also documents the
+table name as the default serializer name, but HMS may leave the name absent, so
+call `SerDeInfo::new(name, lib)` when it must be explicit. Both fields are
+`Option<String>` in 0.4. `None` omits the field, `Some(value)` sends that exact
+value, and `Some("")` stays an explicitly empty string rather than being read as
+absence.
 
 The setters keep their previous meaning: `StorageDescriptorBuilder::location(..)`
 and `SerDeInfo::new(name, lib)` set an explicit value. Use

@@ -41,11 +41,12 @@
 //! [`Database::location_uri`], [`StorageDescriptor::location`], and
 //! [`SerDeInfo::name`] are also `Option` although the IDL gives them default
 //! requiredness, because callers and servers omit them in practice: a database
-//! can have no explicit location, a managed table or partition can have no
-//! location of its own, and serializer metadata can name only the
-//! serialization library. `None` omits the field and lets HMS or the catalog
-//! choose the database location, and leaves the IDL default for the serializer
-//! name; `Some("")` remains an explicit empty value.
+//! can have no explicit location, a physical table or partition can omit the
+//! location for the IDL default, a virtual view can keep it absent, and
+//! serializer metadata can name only the serialization library. `None` omits
+//! the field and lets HMS or the catalog choose the database location; HMS may
+//! also leave the serializer name absent. `Some("")` remains an explicit empty
+//! value.
 //!
 //! Models are `#[non_exhaustive]`, so downstream code constructs them through
 //! `Default` or the `builder()` helpers on [`Catalog`], [`Database`], [`Table`],

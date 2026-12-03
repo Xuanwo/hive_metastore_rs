@@ -7,6 +7,19 @@ semantic versioning with the pre-1.0 compatibility rules described in
 
 ## [Unreleased]
 
+### Added
+
+- `UncertainOutcome::error()` returns the typed `Error` cause of an uncertain
+  write outcome.
+
+### Changed
+
+- `UncertainOutcome` stores its cause as the typed `Error` instead of a
+  type-erased `Box<dyn StdError>`; `UncertainOutcome::new` now accepts
+  anything convertible into `Error`. The standard error chain still reaches
+  the underlying failure, and the top-level predicates stay mutually
+  exclusive with `is_uncertain()`.
+
 ## [0.4.0] - 2026-12-03
 
 `0.4.0` is the native-client release. It replaces the generated `volo`,
@@ -67,6 +80,16 @@ optional `hive_metastore_kerberos` companion crate.
   catalog, while `Client::catalog(name)` scopes database, table, partition,
   and statistics RPCs to one catalog. An omitted catalog and an explicit
   `"hive"` are distinct requests.
+- `Client::catalog` returns `Result<CatalogClient>`. The handle owns a clone of
+  the client instead of borrowing it, so it is `'static` and can be stored in a
+  struct or moved into `tokio::spawn`. An empty catalog name, a name containing
+  `#`, or a name starting with `@` fails with
+  `ConfigError::InvalidCatalogRoute` when the handle is built instead of on the
+  first RPC.
+- `Client::drop_database` and `CatalogClient::drop_database` take
+  `DropDatabaseOptions` with independent `delete_data` and `cascade` flags
+  instead of two positional booleans. Both flags default to `false`;
+  `drop_table` keeps its single `delete_data` argument.
 - Read-only RPCs may fail over; mutating RPCs are never retried after request
   bytes may have reached the server and return `UncertainOutcome` instead.
 - The idle-pool checkout probe performs a direct non-blocking socket check, so

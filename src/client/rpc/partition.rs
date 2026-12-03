@@ -597,7 +597,7 @@ impl Client {
     }
 }
 
-impl CatalogClient<'_> {
+impl CatalogClient {
     /// Adds one partition in this handle's catalog.
     ///
     /// A partition that omits `cat_name` is added to this handle's catalog; a

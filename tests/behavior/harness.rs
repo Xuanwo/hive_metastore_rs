@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hive_metastore::model::Database;
 use hive_metastore::transport::{Framing, TransportConfig};
-use hive_metastore::{Client, Error};
+use hive_metastore::{Client, DropDatabaseOptions, Error};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -284,7 +284,9 @@ impl TestDatabase {
     /// Drops the database and all remaining tables.
     pub async fn cleanup(mut self) -> Result<(), Error> {
         self.cleaned = true;
-        self.client.drop_database(&self.name, false, true).await
+        self.client
+            .drop_database(&self.name, DropDatabaseOptions::new().cascade(true))
+            .await
     }
 }
 
@@ -297,7 +299,9 @@ impl Drop for TestDatabase {
         let name = self.name.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
-                let _ = client.drop_database(&name, false, true).await;
+                let _ = client
+                    .drop_database(&name, DropDatabaseOptions::new().cascade(true))
+                    .await;
             });
         }
     }

@@ -3,6 +3,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hive_metastore::DropDatabaseOptions;
 use hive_metastore::Error;
 use hive_metastore::error::{ServerError, Unsupported};
 use hive_metastore::model::{
@@ -746,6 +747,7 @@ async fn hive2_3_rejects_explicit_catalog_statistics_without_touching_default() 
 
     let error = client
         .catalog("other_catalog")
+        .expect("catalog handle")
         .get_table_column_statistics(&db, "events", "id")
         .await
         .expect_err("Hive 2.3 must not read an explicit catalog");
@@ -761,6 +763,7 @@ async fn hive2_3_rejects_explicit_catalog_statistics_without_touching_default() 
 
     let error = client
         .catalog("other_catalog")
+        .expect("catalog handle")
         .delete_table_column_statistics(&db, "events", "id", None)
         .await
         .expect_err("Hive 2.3 must not delete in an explicit catalog");
@@ -801,6 +804,7 @@ async fn statistics_are_isolated_between_catalogs() {
             .expect("create catalog");
         client
             .catalog(catalog)
+            .expect("catalog handle")
             .create_database(
                 &hive_metastore::model::Database::builder(db.clone())
                     .description(format!("statistics database {marker}"))
@@ -812,6 +816,7 @@ async fn statistics_are_isolated_between_catalogs() {
             .expect("create database in catalog");
         client
             .catalog(catalog)
+            .expect("catalog handle")
             .create_table(&stats_table(&db, "events", false))
             .await
             .expect("create table in catalog");
@@ -842,6 +847,7 @@ async fn statistics_are_isolated_between_catalogs() {
         assert_eq!(stats.num_dvs, num_dvs);
         let legacy = client
             .catalog(catalog)
+            .expect("catalog handle")
             .get_table_column_statistics(&db, "events", "id")
             .await
             .expect("legacy catalog-scoped read");
@@ -854,6 +860,7 @@ async fn statistics_are_isolated_between_catalogs() {
     assert!(filled.stats_desc.cat_name.is_none());
     client
         .catalog(&catalog_a)
+        .expect("catalog handle")
         .update_table_column_statistics(&filled)
         .await
         .expect("scoped update fills an omitted catalog");
@@ -861,6 +868,7 @@ async fn statistics_are_isolated_between_catalogs() {
         long_branch(
             &client
                 .catalog(&catalog_a)
+                .expect("catalog handle")
                 .get_table_column_statistics(&db, "events", "id")
                 .await
                 .expect("read the filled statistics")
@@ -872,6 +880,7 @@ async fn statistics_are_isolated_between_catalogs() {
         long_branch(
             &client
                 .catalog(&catalog_b)
+                .expect("catalog handle")
                 .get_table_column_statistics(&db, "events", "id")
                 .await
                 .expect("catalog B statistics must not change")
@@ -883,6 +892,7 @@ async fn statistics_are_isolated_between_catalogs() {
     assert!(
         client
             .catalog(&catalog_a)
+            .expect("catalog handle")
             .delete_table_column_statistics(&db, "events", "id", None)
             .await
             .expect("catalog-scoped delete"),
@@ -891,6 +901,7 @@ async fn statistics_are_isolated_between_catalogs() {
     assert_no_such_object(
         &client
             .catalog(&catalog_a)
+            .expect("catalog handle")
             .get_table_column_statistics(&db, "events", "id")
             .await
             .expect_err("catalog A stats must be gone"),
@@ -899,6 +910,7 @@ async fn statistics_are_isolated_between_catalogs() {
         long_branch(
             &client
                 .catalog(&catalog_b)
+                .expect("catalog handle")
                 .get_table_column_statistics(&db, "events", "id")
                 .await
                 .expect("catalog B stats must remain")
@@ -910,12 +922,14 @@ async fn statistics_are_isolated_between_catalogs() {
     for catalog in [&catalog_a, &catalog_b] {
         client
             .catalog(catalog)
+            .expect("catalog handle")
             .drop_table(&db, "events", false)
             .await
             .expect("drop table in catalog");
         client
             .catalog(catalog)
-            .drop_database(&db, false, true)
+            .expect("catalog handle")
+            .drop_database(&db, DropDatabaseOptions::new().cascade(true))
             .await
             .expect("drop database in catalog");
         client.drop_catalog(catalog).await.expect("drop catalog");

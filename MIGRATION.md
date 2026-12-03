@@ -276,6 +276,39 @@ Methods that create or alter objects take a reference to the typed model:
 `alter_database(name, &database)`, and
 `alter_table(db_name, table_name, &table)`.
 
+### Dropping a database
+
+0.4 replaces the two adjacent positional booleans of `drop_database` with
+`DropDatabaseOptions`. Both flags default to `false`, and each setter changes
+only its own flag:
+
+```rust
+use hive_metastore::DropDatabaseOptions;
+
+// Drop an empty database and keep its data files.
+client
+    .drop_database("analytics", DropDatabaseOptions::new())
+    .await?;
+
+// Delete the database data files without dropping tables.
+client
+    .drop_database(
+        "analytics",
+        DropDatabaseOptions::new().delete_data(true),
+    )
+    .await?;
+
+// Drop the remaining tables and keep the data files.
+client
+    .drop_database("analytics", DropDatabaseOptions::new().cascade(true))
+    .await?;
+```
+
+`delete_data` and `cascade` are independent. `Client::drop_database` and
+`CatalogClient::drop_database` take the same options; catalog routing is
+unchanged. `drop_table` keeps its single `delete_data` boolean because it has
+no second flag to confuse it with.
+
 ## Catalog routing
 
 0.3 exposed raw IDL model fields such as `Database.catalog_name` and
@@ -284,9 +317,13 @@ directly. 0.4 keeps those fields and scopes routing with a handle:
 
 - `get_database`, `create_table`, and other convenience methods omit the
   catalog and use the server's configured default catalog.
-- `client.catalog("hive")` returns a `CatalogClient` whose database, table,
-  partition, and column-statistics RPCs always name that catalog. It borrows
-  the client and shares its pool, so it is cheap to hold and clone.
+- `client.catalog("hive")` returns a `Result<CatalogClient>` whose database,
+  table, partition, and column-statistics RPCs always name that catalog. The
+  handle owns a clone of the client and shares its pool, so it is cheap to
+  clone and `'static`: store it in a struct or move it into `tokio::spawn`.
+  Building a handle validates the name, so an empty name, a name containing
+  `#`, or a name starting with `@` returns `ConfigError::InvalidCatalogRoute`
+  immediately instead of on the first RPC.
 - A model read back from a catalog carries `catalog_name` / `cat_name`; the
   convenience methods honor it so a read/modify/write cycle stays in the same
   catalog. A catalog handle rejects a model that names a different catalog
@@ -300,7 +337,7 @@ client
     .await?;
 
 // 0.4: a catalog handle names the catalog once and returns the table directly
-let table = client.catalog("hive").get_table("analytics", "users").await?;
+let table = client.catalog("hive")?.get_table("analytics", "users").await?;
 ```
 
 Catalog RPCs and explicit routing require Hive 3.1.3 or later. Hive 2.3 returns
@@ -314,7 +351,7 @@ accept any iterator of `AsRef<str>`, so a literal slice needs no `Vec<String>`:
 
 ```rust
 client
-    .catalog("hive")
+    .catalog("hive")?
     .drop_partition("analytics", "events", [value.as_str()], false)
     .await?;
 ```
@@ -418,6 +455,12 @@ request may have written bytes is an uncertain outcome rather than a plain
 timeout, with the timeout as its source; read-only timeouts and mutating
 timeouts before the first possible write remain typed timeouts. `Display` and
 `source()` still expose the category and the underlying error.
+
+`UncertainOutcome` keeps its cause as the typed `Error` that failed the
+attempt. `UncertainOutcome::error()` exposes it directly, so callers can tell
+an uncertain write caused by a timeout from one caused by a transport or
+protocol failure without walking `source()` and downcasting. `Display` and the
+standard error chain still reach the underlying failure.
 
 ## Builder conventions
 

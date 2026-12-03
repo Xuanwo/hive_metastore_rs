@@ -25,7 +25,7 @@ use hive_metastore::error::AuthErrorKind;
 use hive_metastore::model::{Database, FieldSchema, SerDeInfo, StorageDescriptor, Table};
 use hive_metastore::sasl::{Qop, QopPolicy, SaslConfig, SaslTransport};
 use hive_metastore::transport::{AuthMode, TransportConfig};
-use hive_metastore::{Client, Error};
+use hive_metastore::{Client, DropDatabaseOptions, Error};
 use hive_metastore_kerberos::{KerberosCredential, KerberosMechanism};
 
 struct Config {
@@ -228,7 +228,10 @@ async fn assert_round_trip(config: &Config, mechanism: KerberosMechanism, suffix
         .await
         .unwrap_or_else(|error| panic!("{suffix}: drop table: {error}"));
     client
-        .drop_database(&database_name, true, true)
+        .drop_database(
+            &database_name,
+            DropDatabaseOptions::new().delete_data(true).cascade(true),
+        )
         .await
         .unwrap_or_else(|error| panic!("{suffix}: drop database: {error}"));
 }

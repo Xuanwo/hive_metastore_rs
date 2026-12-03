@@ -4,6 +4,7 @@ use std::borrow::Cow;
 
 use crate::client::CatalogClient;
 use crate::client::Client;
+use crate::client::DropDatabaseOptions;
 use crate::client::RpcSemantics;
 use crate::client::rpc::catalog::{
     CatalogRoute, catalog_db_name, catalog_db_pattern, ensure_catalog_matches,
@@ -241,8 +242,11 @@ impl Client {
     }
 
     /// Drops a database from the server's default catalog.
-    pub async fn drop_database(&self, name: &str, delete_data: bool, cascade: bool) -> Result<()> {
-        self.drop_database_routed(CatalogRoute::Default, name, delete_data, cascade)
+    ///
+    /// `options` sets the independent `delete_data` and `cascade` flags; both
+    /// default to `false`. See [`DropDatabaseOptions`].
+    pub async fn drop_database(&self, name: &str, options: DropDatabaseOptions) -> Result<()> {
+        self.drop_database_routed(CatalogRoute::Default, name, options)
             .await
     }
 
@@ -250,14 +254,13 @@ impl Client {
         &self,
         route: CatalogRoute<'_>,
         name: &str,
-        delete_data: bool,
-        cascade: bool,
+        options: DropDatabaseOptions,
     ) -> Result<()> {
         let name = catalog_db_name(route, name)?;
         let args = DropDatabaseArgs {
             name: name.into_owned(),
-            delete_data,
-            cascade,
+            delete_data: options.is_delete_data(),
+            cascade: options.is_cascade(),
             unknown_fields: Default::default(),
         };
         match self
@@ -282,7 +285,7 @@ impl Client {
     }
 }
 
-impl CatalogClient<'_> {
+impl CatalogClient {
     /// Lists every database name in this handle's catalog.
     pub async fn get_all_databases(&self) -> Result<Vec<String>> {
         self.client().get_all_databases_routed(self.route()).await
@@ -324,9 +327,12 @@ impl CatalogClient<'_> {
     }
 
     /// Drops a database from this handle's catalog.
-    pub async fn drop_database(&self, name: &str, delete_data: bool, cascade: bool) -> Result<()> {
+    ///
+    /// `options` sets the independent `delete_data` and `cascade` flags; both
+    /// default to `false`. See [`DropDatabaseOptions`].
+    pub async fn drop_database(&self, name: &str, options: DropDatabaseOptions) -> Result<()> {
         self.client()
-            .drop_database_routed(self.route(), name, delete_data, cascade)
+            .drop_database_routed(self.route(), name, options)
             .await
     }
 }

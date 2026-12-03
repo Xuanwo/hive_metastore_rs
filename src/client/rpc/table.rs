@@ -385,7 +385,7 @@ impl Client {
     }
 }
 
-impl CatalogClient<'_> {
+impl CatalogClient {
     /// Lists every table name in a database in this handle's catalog.
     pub async fn get_all_tables(&self, db_name: &str) -> Result<Vec<String>> {
         self.client()

@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 use std::future::Future;
 use std::mem;
-use std::ops::Deref;
 use std::pin::Pin;
 
 use tokio::io::AsyncBufRead;
@@ -33,50 +32,6 @@ pub(crate) trait ThriftValue: Sized + Send + Sync {
     fn decode<R: AsyncBufRead + Send + Unpin>(
         reader: &mut WireReader<'_, R>,
     ) -> impl Future<Output = Result<Self, WireError>> + Send;
-}
-
-/// Owning wrapper for `binary` fields.
-///
-/// A plain `Vec<u8>` is a Thrift list, so binary values need their own type to
-/// select the string wire type without conflicting with `Vec<T>`.
-#[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct Binary(pub(crate) Vec<u8>);
-
-impl Binary {
-    /// Creates a binary value from its wire bytes.
-    pub fn new(value: impl Into<Vec<u8>>) -> Self {
-        Self(value.into())
-    }
-
-    /// Returns the wire bytes.
-    pub fn as_slice(&self) -> &[u8] {
-        &self.0
-    }
-
-    /// Consumes the value and returns the wire bytes.
-    pub fn into_vec(self) -> Vec<u8> {
-        self.0
-    }
-}
-
-impl Deref for Binary {
-    type Target = Vec<u8>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl AsRef<[u8]> for Binary {
-    fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl From<Vec<u8>> for Binary {
-    fn from(value: Vec<u8>) -> Self {
-        Self(value)
-    }
 }
 
 impl ThriftValue for bool {
@@ -174,20 +129,6 @@ impl ThriftValue for String {
         reader: &mut WireReader<'_, R>,
     ) -> Result<Self, WireError> {
         reader.read_string().await
-    }
-}
-
-impl ThriftValue for Binary {
-    const WIRE_TYPE: WireType = WireType::String;
-
-    fn encode(&self, encoder: &mut TBinaryEncoder) -> Result<(), WireError> {
-        encoder.write_binary(&self.0)
-    }
-
-    async fn decode<R: AsyncBufRead + Send + Unpin>(
-        reader: &mut WireReader<'_, R>,
-    ) -> Result<Self, WireError> {
-        reader.read_binary().await.map(Self)
     }
 }
 

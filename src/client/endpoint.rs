@@ -58,7 +58,7 @@ impl Endpoint {
     /// Duplicate endpoints are removed while preserving the first occurrence.
     pub(crate) fn parse_list(value: &str) -> Result<Vec<Self>, Error> {
         if value.trim().is_empty() {
-            return Err(Error::Config(ConfigError::NoEndpoints));
+            return Err(Error::from(ConfigError::NoEndpoints));
         }
 
         let mut endpoints = Vec::new();
@@ -176,7 +176,7 @@ fn normalize_host(host: &str) -> Result<String, Error> {
 }
 
 fn invalid_endpoint(uri: impl Into<String>, reason: impl Into<String>) -> Error {
-    Error::Config(ConfigError::InvalidEndpoint {
+    Error::from(ConfigError::InvalidEndpoint {
         uri: uri.into(),
         reason: reason.into(),
     })
@@ -226,11 +226,11 @@ mod tests {
     fn rejects_empty_lists_and_empty_segments() {
         assert!(matches!(
             Endpoint::parse_list("  "),
-            Err(Error::Config(ConfigError::NoEndpoints))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::NoEndpoints))
         ));
         assert!(matches!(
             Endpoint::parse_list("thrift://a:1, ,thrift://b:2"),
-            Err(Error::Config(ConfigError::InvalidEndpoint { .. }))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidEndpoint { .. }))
         ));
     }
 
@@ -249,7 +249,7 @@ mod tests {
             assert!(
                 matches!(
                     value.parse::<Endpoint>(),
-                    Err(Error::Config(ConfigError::InvalidEndpoint { .. }))
+                    Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidEndpoint { .. }))
                 ),
                 "{value} should be rejected"
             );

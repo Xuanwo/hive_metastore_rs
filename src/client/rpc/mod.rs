@@ -45,18 +45,18 @@ map_exception!(InvalidInputException, InvalidInputException);
 map_exception!(UnknownDbException, UnknownDbException);
 
 pub(crate) fn server_error(exception: impl IntoServerError) -> Error {
-    Error::Server(exception.into_server_error())
+    Error::from(exception.into_server_error())
 }
 
 /// Returns `true` when the server rejected the method name itself.
 ///
 /// Hive 3.x and earlier reply with a `TApplicationException(UNKNOWN_METHOD)`
 /// for RPCs added in Hive 4. The client preserves that definitive reply so a
-/// caller gets `Error::Unsupported` instead of a transport retry.
+/// caller gets an `Unsupported` error instead of a transport retry.
 pub(crate) fn is_unknown_method(error: &Error) -> bool {
     matches!(
-        error,
-        Error::Protocol(protocol)
+        error.protocol_error(),
+        Some(protocol)
             if protocol.kind() == ProtocolErrorKind::ApplicationException
                 && protocol.application_error_code() == Some(1)
     )

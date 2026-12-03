@@ -26,7 +26,7 @@
 //!   may fail over even for mutating RPCs.
 //! - A read-only RPC may fail over after any failure before a complete reply.
 //! - A mutating RPC never retries once request bytes may have reached the
-//!   server. Such a failure is returned as [`Error::UncertainOutcome`].
+//!   server. Such a failure is returned as [`UncertainOutcome`].
 //!
 //! # Catalog routing
 //!
@@ -341,7 +341,7 @@ impl ClientBuilder {
 
         if let Some(ugi) = &ugi {
             if ugi.user.is_empty() {
-                return Err(Error::Config(ConfigError::InvalidUgi {
+                return Err(Error::from(ConfigError::InvalidUgi {
                     reason: "the user name is empty".to_owned(),
                 }));
             }
@@ -353,14 +353,14 @@ impl ClientBuilder {
             (Some(connector), _) => connector,
             (None, Some(sasl)) => {
                 if transport.auth() != AuthMode::Sasl {
-                    return Err(Error::Config(ConfigError::SaslAuthModeRequired));
+                    return Err(Error::from(ConfigError::SaslAuthModeRequired));
                 }
                 Arc::new(SaslConnector::new(transport.clone(), sasl))
             }
             (None, None) => Arc::new(NoAuthConnector::new(transport.clone())),
         };
         if ugi.is_some() && connector.auth_mode() != AuthMode::NoAuth {
-            return Err(Error::Config(ConfigError::UgiWithSasl));
+            return Err(Error::from(ConfigError::UgiWithSasl));
         }
 
         let identity = ConnectionIdentity::new(connector.identity(), ugi.clone());
@@ -712,10 +712,7 @@ impl Client {
                         return Err(failure.error);
                     }
                     if semantics == RpcSemantics::Mutating && failure.may_have_sent {
-                        return Err(Error::UncertainOutcome(UncertainOutcome::new(
-                            method,
-                            failure.error,
-                        )));
+                        return Err(Error::from(UncertainOutcome::new(method, failure.error)));
                     }
                     last_error = Some(failure.error);
                 }
@@ -724,7 +721,7 @@ impl Client {
 
         match last_error {
             Some(error) => Err(error),
-            None => Err(Error::Timeout(TimeoutError::new(
+            None => Err(Error::from(TimeoutError::new(
                 TimeoutStage::Connect,
                 "the request deadline expired before any connection attempt",
             ))),
@@ -763,12 +760,10 @@ impl Client {
         // Setup may have consumed the whole deadline. Do not begin any IO in
         // that case: report an ordinary timeout rather than an uncertain write.
         if deadline_expired(attempt_deadline, self.inner.now()) {
-            return Err(AttemptFailure::before_send(Error::Timeout(
-                TimeoutError::new(
-                    TimeoutStage::Write,
-                    format!("the deadline expired before sending the request to {endpoint}"),
-                ),
-            )));
+            return Err(AttemptFailure::before_send(Error::from(TimeoutError::new(
+                TimeoutStage::Write,
+                format!("the deadline expired before sending the request to {endpoint}"),
+            ))));
         }
 
         if let Some(requirement) = catalog_requirement {
@@ -826,12 +821,10 @@ impl Client {
         // The capability probe consumes part of the attempt deadline. Do not
         // start the business write if it is already gone.
         if deadline_expired(attempt_deadline, self.inner.now()) {
-            return Err(AttemptFailure::before_send(Error::Timeout(
-                TimeoutError::new(
-                    TimeoutStage::Write,
-                    format!("the deadline expired before sending the request to {endpoint}"),
-                ),
-            )));
+            return Err(AttemptFailure::before_send(Error::from(TimeoutError::new(
+                TimeoutStage::Write,
+                format!("the deadline expired before sending the request to {endpoint}"),
+            ))));
         }
 
         let seqid = connection.next_seqid();
@@ -852,19 +845,17 @@ impl Client {
         // immediately before the first possible business write; an expired
         // budget must not turn into a sent request or an uncertain write.
         if deadline_expired(attempt_deadline, self.inner.now()) {
-            return Err(AttemptFailure::before_send(Error::Timeout(
-                TimeoutError::new(
-                    TimeoutStage::Write,
-                    format!("the deadline expired while encoding the request to {endpoint}"),
-                ),
-            )));
+            return Err(AttemptFailure::before_send(Error::from(TimeoutError::new(
+                TimeoutStage::Write,
+                format!("the deadline expired while encoding the request to {endpoint}"),
+            ))));
         }
 
         connection.begin_request();
         match within_deadline(attempt_deadline, connection.send(&payload)).await {
             Err(()) => {
                 return Err(AttemptFailure {
-                    error: Error::Timeout(TimeoutError::new(
+                    error: Error::from(TimeoutError::new(
                         TimeoutStage::Write,
                         format!("sending the request to {endpoint}"),
                     )),
@@ -891,7 +882,7 @@ impl Client {
         .await
         {
             Err(()) => Err(AttemptFailure {
-                error: Error::Timeout(TimeoutError::new(
+                error: Error::from(TimeoutError::new(
                     TimeoutStage::ReadReply,
                     format!("waiting for the reply from {endpoint}"),
                 )),
@@ -1068,7 +1059,7 @@ impl Client {
             }
             Err(()) => {
                 return Err(Box::new(CatalogProbeFailure {
-                    failure: AttemptFailure::before_send(Error::Timeout(TimeoutError::new(
+                    failure: AttemptFailure::before_send(Error::from(TimeoutError::new(
                         TimeoutStage::Write,
                         "sending the get_catalogs capability probe",
                     ))),
@@ -1088,7 +1079,7 @@ impl Client {
         .await
         {
             Err(()) => Err(Box::new(CatalogProbeFailure {
-                failure: AttemptFailure::before_send(Error::Timeout(TimeoutError::new(
+                failure: AttemptFailure::before_send(Error::from(TimeoutError::new(
                     TimeoutStage::ReadReply,
                     "waiting for the get_catalogs capability probe",
                 ))),
@@ -1172,7 +1163,7 @@ impl Client {
         {
             Err(()) => {
                 return Err(Box::new(Hive4StatsProbeFailure {
-                    failure: AttemptFailure::before_send(Error::Timeout(TimeoutError::new(
+                    failure: AttemptFailure::before_send(Error::from(TimeoutError::new(
                         TimeoutStage::Write,
                         "sending the Hive 4 statistics capability probe",
                     ))),
@@ -1199,7 +1190,7 @@ impl Client {
         .await
         {
             Err(()) => Err(Box::new(Hive4StatsProbeFailure {
-                failure: AttemptFailure::before_send(Error::Timeout(TimeoutError::new(
+                failure: AttemptFailure::before_send(Error::from(TimeoutError::new(
                     TimeoutStage::ReadReply,
                     "waiting for the Hive 4 statistics capability probe",
                 ))),
@@ -1244,7 +1235,7 @@ impl Client {
         let kind =
             match within_deadline(setup_deadline, self.inner.connector.connect(endpoint)).await {
                 Err(()) => {
-                    return Err(Error::Timeout(TimeoutError::new(
+                    return Err(Error::from(TimeoutError::new(
                         TimeoutStage::Connect,
                         format!("connecting to {endpoint}"),
                     )));
@@ -1307,7 +1298,7 @@ struct Hive4StatsProbeFailure {
 }
 
 fn unsupported_hive4_stats(feature: &str, error: &Error) -> Error {
-    Error::Unsupported(Unsupported::new(
+    Error::from(Unsupported::new(
         feature,
         format!(
             "the connected Hive Metastore does not implement the Hive 4 statistics features \
@@ -1318,7 +1309,7 @@ fn unsupported_hive4_stats(feature: &str, error: &Error) -> Error {
 }
 
 fn unsupported_hive4_stats_cached(feature: &str) -> Error {
-    Error::Unsupported(Unsupported::new(
+    Error::from(Unsupported::new(
         feature,
         "the connected Hive Metastore previously rejected the Hive 4 statistics capability \
          probe; refusing to silently drop the engine or snapshot precondition",
@@ -1327,10 +1318,10 @@ fn unsupported_hive4_stats_cached(feature: &str) -> Error {
 
 fn validate_timeout(field: &'static str, value: Duration) -> Result<(), Error> {
     if value.is_zero() {
-        return Err(Error::Config(ConfigError::ZeroTimeout { field }));
+        return Err(Error::from(ConfigError::ZeroTimeout { field }));
     }
     if Instant::now().checked_add(value).is_none() {
-        return Err(Error::Config(ConfigError::TimeoutTooLarge { field }));
+        return Err(Error::from(ConfigError::TimeoutTooLarge { field }));
     }
     Ok(())
 }

@@ -3,7 +3,7 @@
 //! Hive 3.1.3 and later implement the catalog management RPCs and accept
 //! catalog-qualified database names. Hive 2.3 implements neither. A request
 //! that names a non-default catalog on Hive 2.3 must fail with
-//! [`Error::Unsupported`] instead of being sent against the default catalog.
+//! [`Unsupported`] instead of being sent against the default catalog.
 //!
 //! Hive's wire form for a catalog-qualified database name is
 //! `@<catalog>#<database>`. Hive 3.1.3 and 4.x parse it in the legacy
@@ -176,19 +176,19 @@ impl<'a> CatalogRoute<'a> {
 /// Validates a catalog name before it is placed in a routing argument.
 pub(crate) fn validate_catalog_name(catalog: &str) -> Result<()> {
     if catalog.is_empty() {
-        return Err(Error::Config(ConfigError::InvalidCatalogRoute {
+        return Err(Error::from(ConfigError::InvalidCatalogRoute {
             reason: "the catalog name is empty".to_owned(),
         }));
     }
     if catalog.contains('#') {
-        return Err(Error::Config(ConfigError::InvalidCatalogRoute {
+        return Err(Error::from(ConfigError::InvalidCatalogRoute {
             reason: format!(
                 "the catalog name {catalog:?} contains '#' which Hive uses as its catalog/database separator"
             ),
         }));
     }
     if catalog.starts_with('@') {
-        return Err(Error::Config(ConfigError::InvalidCatalogRoute {
+        return Err(Error::from(ConfigError::InvalidCatalogRoute {
             reason: format!(
                 "the catalog name {catalog:?} starts with '@' which Hive uses as its catalog marker"
             ),
@@ -206,26 +206,26 @@ pub(crate) fn validate_catalog_name(catalog: &str) -> Result<()> {
 /// catalog routes so the same input cannot silently take different paths.
 fn validate_legacy_name(kind: &str, value: &str) -> Result<()> {
     if value.is_empty() {
-        return Err(Error::Config(ConfigError::InvalidCatalogRoute {
+        return Err(Error::from(ConfigError::InvalidCatalogRoute {
             reason: format!("the {kind} is empty"),
         }));
     }
     if value.starts_with('@') {
-        return Err(Error::Config(ConfigError::InvalidCatalogRoute {
+        return Err(Error::from(ConfigError::InvalidCatalogRoute {
             reason: format!(
                 "the {kind} {value:?} already starts with '@', which Hive uses as its catalog marker"
             ),
         }));
     }
     if value.ends_with('#') {
-        return Err(Error::Config(ConfigError::InvalidCatalogRoute {
+        return Err(Error::from(ConfigError::InvalidCatalogRoute {
             reason: format!(
                 "the {kind} {value:?} ends with '#', which Hive uses as its catalog/database separator"
             ),
         }));
     }
     if value.ends_with('!') {
-        return Err(Error::Config(ConfigError::InvalidCatalogRoute {
+        return Err(Error::from(ConfigError::InvalidCatalogRoute {
             reason: format!(
                 "the {kind} {value:?} ends with '!', which Hive uses as its empty-name marker"
             ),
@@ -298,7 +298,7 @@ pub(crate) fn ensure_catalog_matches(
 
 /// Builds the configuration error for a mismatched embedded catalog.
 pub(crate) fn catalog_mismatch(field: &str, routed: &str, object: &str) -> Error {
-    Error::Config(ConfigError::InvalidCatalogRoute {
+    Error::from(ConfigError::InvalidCatalogRoute {
         reason: format!(
             "{field} names catalog {object:?}, but the request routes to catalog {routed:?}"
         ),
@@ -307,7 +307,7 @@ pub(crate) fn catalog_mismatch(field: &str, routed: &str, object: &str) -> Error
 
 /// Maps a definitive `UNKNOWN_METHOD` reply to an explicit unsupported error.
 pub(crate) fn unsupported_catalog(feature: &str, error: &Error) -> Error {
-    Error::Unsupported(Unsupported::new(
+    Error::from(Unsupported::new(
         feature,
         format!(
             "the connected Hive Metastore does not implement catalog RPCs or catalog-qualified \
@@ -319,7 +319,7 @@ pub(crate) fn unsupported_catalog(feature: &str, error: &Error) -> Error {
 
 /// Returns the same unsupported error after a previous capability probe failed.
 pub(crate) fn unsupported_catalog_cached(feature: &str) -> Error {
-    Error::Unsupported(Unsupported::new(
+    Error::from(Unsupported::new(
         feature,
         "the connected Hive Metastore previously replied UNKNOWN_METHOD to get_catalogs \
          (Hive 2.3); refusing to silently use the default catalog",
@@ -330,7 +330,7 @@ impl Client {
     /// Creates a catalog.
     ///
     /// Hive 3.1.3 and later implement this RPC. Hive 2.3 returns
-    /// [`Error::Unsupported`].
+    /// [`Unsupported`].
     pub async fn create_catalog(&self, catalog: &Catalog) -> Result<()> {
         let args = CreateCatalogArgs {
             catalog: CreateCatalogRequest {
@@ -369,7 +369,7 @@ impl Client {
     /// Reads one catalog.
     ///
     /// Hive 3.1.3 and later implement this RPC. Hive 2.3 returns
-    /// [`Error::Unsupported`].
+    /// [`Unsupported`].
     pub async fn get_catalog(&self, name: &str) -> Result<Catalog> {
         let args = GetCatalogArgs {
             request: GetCatalogRequest {
@@ -405,7 +405,7 @@ impl Client {
     /// Lists every catalog name.
     ///
     /// Hive 3.1.3 and later implement this RPC. Hive 2.3 returns
-    /// [`Error::Unsupported`].
+    /// [`Unsupported`].
     pub async fn get_catalogs(&self) -> Result<Vec<String>> {
         let args = GetCatalogsArgs {
             unknown_fields: Default::default(),
@@ -434,7 +434,7 @@ impl Client {
     /// Applies a catalog object to an existing catalog.
     ///
     /// Hive 3.1.3 and later implement this RPC. Hive 2.3 returns
-    /// [`Error::Unsupported`].
+    /// [`Unsupported`].
     pub async fn alter_catalog(&self, name: &str, catalog: &Catalog) -> Result<()> {
         let args = AlterCatalogArgs {
             request: AlterCatalogRequest {
@@ -474,7 +474,7 @@ impl Client {
     /// Drops a catalog.
     ///
     /// Hive 3.1.3 and later implement this RPC. Hive 2.3 returns
-    /// [`Error::Unsupported`].
+    /// [`Unsupported`].
     pub async fn drop_catalog(&self, name: &str) -> Result<()> {
         let args = DropCatalogArgs {
             request: DropCatalogRequest {
@@ -548,43 +548,43 @@ mod tests {
     fn invalid_catalog_routes_are_rejected_before_sending() {
         assert!(matches!(
             catalog_db_name(CatalogRoute::Explicit(""), "events"),
-            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
             catalog_db_name(CatalogRoute::Explicit("bad#catalog"), "events"),
-            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
             catalog_db_name(CatalogRoute::Explicit("@catalog"), "events"),
-            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
             catalog_db_name(CatalogRoute::Explicit("analytics"), ""),
-            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
             catalog_db_name(CatalogRoute::Explicit("analytics"), "database!"),
-            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
             catalog_db_name(CatalogRoute::Explicit("analytics"), "database#"),
-            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
             catalog_db_name(CatalogRoute::Default, "@other#database"),
-            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
             catalog_db_pattern(CatalogRoute::Explicit("analytics"), "@other#*"),
-            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
             catalog_db_pattern(CatalogRoute::Explicit("analytics"), "database#"),
-            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
             catalog_db_pattern(CatalogRoute::Default, "database!"),
-            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert_eq!(
             catalog_db_pattern(CatalogRoute::Explicit("analytics"), "shared_*").unwrap(),
@@ -598,11 +598,11 @@ mod tests {
         assert!(ensure_catalog_matches("Table.cat_name", None, None).is_ok());
         assert!(matches!(
             ensure_catalog_matches("Table.cat_name", Some("a"), Some("b")),
-            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidCatalogRoute { .. }))
         ));
         assert!(matches!(
             ensure_catalog_matches("Table.cat_name", None, Some("hive")),
-            Err(Error::Config(ConfigError::InvalidCatalogRoute { .. }))
+            Err(error) if matches!(error.config_error(), Some(ConfigError::InvalidCatalogRoute { .. }))
         ));
     }
 }

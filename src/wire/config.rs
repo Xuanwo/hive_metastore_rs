@@ -9,12 +9,12 @@
 ///
 /// - `string` / `binary`: the payload length.
 /// - `list`: `len * size_of::<T>()`.
-/// - `map`: `len * size_of::<MapEntry>()` for ordinal-tagged decode scratch,
-///   then `unique * size_of::<(K, V)>()` for the canonical Vec. The sort is
-///   in-place `sort_unstable_by`, so no stable-sort heap scratch is assumed.
-/// - `set`: `len * size_of::<SetEntry>()` for ordinal-tagged decode scratch,
-///   then `unique * size_of::<T>()` for the canonical Vec, with the same
-///   in-place sort.
+/// - `map`: three logical copies of `size_of::<(K, V)>()` plus three pointer
+///   words per possible slot, with a conservative one-node minimum for a
+///   non-empty map. The wire length bounds the final `BTreeMap` size even when
+///   duplicate keys collapse entries.
+/// - `set`: the same charge, sized from `size_of::<T>()`, before inserting into
+///   the final `BTreeSet`.
 /// - `Box<T>` and nested composite fields: the actual `size_of_val` of the
 ///   decode future before boxing; `Box<T>` also charges `size_of::<T>()`
 ///   before boxing the decoded value.
@@ -26,8 +26,11 @@
 /// - framed payload: the whole payload length, then the remaining decoder
 ///   budget excludes that buffer.
 ///
-/// These are conservative bounds on the heap the decoder requests, not exact
-/// allocator bookkeeping. `try_reserve_exact` may round a request up slightly.
+/// The map and set charge covers whole-node storage, child links, and half-full
+/// split slack with a fixed multiplier. It does not read the standard library's
+/// private B-tree layout and is deliberately an estimate rather than exact
+/// allocator bookkeeping. The same applies to `try_reserve_exact` rounding and
+/// allocator headers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WireConfig {
     /// Reject legacy unversioned message headers.

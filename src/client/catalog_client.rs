@@ -21,10 +21,10 @@
 //!
 //! The handle borrows the client, shares its connection pool, and costs one
 //! `String`. Nothing is probed when it is created: a name that cannot be a
-//! catalog fails with [`Error::Config`](crate::Error::Config) on the first RPC,
-//! and Hive 2.3 answers an explicit catalog with
-//! [`Error::Unsupported`](crate::Error::Unsupported) instead of silently using
-//! its default.
+//! catalog fails with [`ConfigError`](crate::error::ConfigError) on the first
+//! RPC, and Hive 2.3 answers an explicit catalog with
+//! [`Unsupported`](crate::error::Unsupported) instead of silently using its
+//! default.
 
 use std::fmt;
 
@@ -100,8 +100,8 @@ impl Client {
     /// request is sent.
     ///
     /// Hive 3.1.3 and later implement explicit catalogs. Hive 2.3 returns
-    /// [`Error::Unsupported`](crate::Error::Unsupported) on the first RPC
-    /// instead of silently using its default catalog.
+    /// [`Unsupported`](crate::error::Unsupported) on the first RPC instead of
+    /// silently using its default catalog.
     ///
     /// ```no_run
     /// use hive_metastore::Client;

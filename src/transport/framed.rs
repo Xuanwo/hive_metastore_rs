@@ -80,7 +80,7 @@ impl<S> Framed<S> {
     /// values stay effective and are reported by [`Framed::max_frame_size`].
     pub fn new(inner: S, max_frame_size: usize) -> Result<Self, Error> {
         if max_frame_size == 0 {
-            return Err(Error::Config(ConfigError::ZeroMaxFrameSize));
+            return Err(Error::from(ConfigError::ZeroMaxFrameSize));
         }
         Ok(Self {
             inner,

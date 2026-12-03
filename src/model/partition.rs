@@ -1,6 +1,8 @@
 //! Partition model.
 
-use crate::model::{Map, PrincipalPrivilegeSet, StorageDescriptor};
+use std::collections::BTreeMap;
+
+use crate::model::{PrincipalPrivilegeSet, StorageDescriptor};
 use crate::wire::thrift_struct;
 
 thrift_struct! {
@@ -30,7 +32,7 @@ thrift_struct! {
         4: default create_time: i32,
         5: default last_access_time: i32,
         6: default sd: StorageDescriptor,
-        7: default parameters: Map<String, String>,
+        7: default parameters: BTreeMap<String, String>,
         8: optional privileges: PrincipalPrivilegeSet,
         9: optional cat_name: String,
         10: optional write_id: i64,
@@ -127,7 +129,7 @@ impl PartitionBuilder {
     }
 
     /// Replaces all partition parameters.
-    pub fn parameters(mut self, value: impl Into<Map<String, String>>) -> Self {
+    pub fn parameters(mut self, value: impl Into<BTreeMap<String, String>>) -> Self {
         self.value.parameters = value.into();
         self
     }

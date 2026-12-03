@@ -60,12 +60,11 @@
 //! id in one struct or result releases the older slot; overwritten union
 //! branches stay charged conservatively.
 //!
-//! Maps and sets are Vec-backed with a canonical sorted representation. Decode
-//! prepays an ordinal-tagged entry vector, uses allocation-free in-place
-//! `sort_unstable_by` with the wire ordinal as a total-order tie-break, and then
-//! charges and allocates the canonical Vec. No stable-sort heap scratch is
-//! assumed. A map keeps the first key position and the last value for duplicate
-//! keys; sorted equality is order-independent.
+//! Maps and sets use the standard library's `BTreeMap` and `BTreeSet`, so
+//! encoding follows their deterministic key/value order. Decode charges a
+//! conservative B-tree storage estimate before the first insertion. A map
+//! keeps the last value for a duplicate key; a set keeps the first equivalent
+//! member. Their ordered equality is independent of wire order.
 
 #![allow(dead_code)]
 
@@ -84,16 +83,15 @@ mod writer;
 #[allow(unused_imports)]
 pub(crate) use budget::AllocationBudget;
 #[allow(unused_imports)]
-pub(crate) use collections::{WireMap, WireSet};
-#[allow(unused_imports)]
 pub(crate) use config::WireConfig;
 #[allow(unused_imports)]
 pub(crate) use error::{ApplicationExceptionKind, WireError};
 #[allow(unused_imports)]
 pub(crate) use macros::{
     __thrift_decode_field, __thrift_encode_field, __thrift_field_type, __thrift_finish_field,
-    __thrift_is_void, __thrift_success_type, __thrift_void_outcome, thrift_enum, thrift_result,
-    thrift_struct, thrift_union,
+    __thrift_is_void, __thrift_struct_decode_field, __thrift_struct_value_type,
+    __thrift_struct_wire_type, __thrift_success_type, __thrift_void_outcome, thrift_enum,
+    thrift_result, thrift_struct, thrift_union,
 };
 #[allow(unused_imports)]
 pub(crate) use message::{
@@ -107,8 +105,6 @@ pub(crate) use reader::WireReader;
 pub(crate) use types::{MessageType, WireType};
 #[allow(unused_imports)]
 pub(crate) use unknown::{UnknownField, UnknownFields};
-#[allow(unused_imports)]
-pub use value::Binary;
 pub(crate) use value::ThriftValue;
 #[allow(unused_imports)]
 pub(crate) use writer::{TBinaryEncoder, TBinaryWriter, encode_message};

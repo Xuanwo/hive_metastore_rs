@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
+
 use crate::model::{
-    AlterTableRequest, Catalog, DEFAULT_CATALOG_NAME, Database, DatabaseType, FieldSchema, Map,
-    Order, Partition, PrincipalType, SerDeInfo, StorageDescriptor, Table,
+    AlterTableRequest, Catalog, DEFAULT_CATALOG_NAME, Database, DatabaseType, FieldSchema, Order,
+    Partition, PrincipalType, SerDeInfo, StorageDescriptor, Table,
 };
 use crate::wire::{
     AllocationBudget, TBinaryEncoder, ThriftValue, WireConfig, WireReader, WireType,
@@ -233,16 +235,68 @@ async fn alter_request_keeps_expected_parameter() {
 }
 
 #[tokio::test]
-async fn map_duplicate_keys_keep_last_value() {
-    let map: Map<String, String> = [
+async fn map_duplicate_keys_keep_last_value_and_std_collection_api_works() {
+    let map: BTreeMap<String, String> = [
         ("a".to_owned(), "one".to_owned()),
         ("a".to_owned(), "two".to_owned()),
         ("b".to_owned(), "three".to_owned()),
     ]
     .into_iter()
     .collect();
-    assert_eq!(map.get(&"a".to_owned()).unwrap(), "two");
+    assert_eq!(map.get("a").unwrap(), "two");
     assert_eq!(map.len(), 2);
+    assert_eq!(
+        map.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+
+    let database = Database::builder("analytics")
+        .parameters(map)
+        .location_uri("file:/tmp/analytics")
+        .build();
+    let mut database: Database = decode(&encode(&database)).await;
+    database
+        .parameters
+        .entry("a".to_owned())
+        .and_modify(|value| value.push_str("-mutated"));
+    database
+        .parameters
+        .get_mut("b")
+        .expect("existing parameter")
+        .push_str("-mutated");
+    database.parameters.extend([
+        ("c".to_owned(), "four".to_owned()),
+        ("d".to_owned(), "five".to_owned()),
+    ]);
+
+    let roundtrip: Database = decode(&encode(&database)).await;
+    assert_eq!(
+        roundtrip.parameters.get("a").map(String::as_str),
+        Some("two-mutated")
+    );
+    assert_eq!(
+        roundtrip.parameters.get("b").map(String::as_str),
+        Some("three-mutated")
+    );
+    assert_eq!(
+        roundtrip.parameters.get("c").map(String::as_str),
+        Some("four")
+    );
+    assert_eq!(
+        roundtrip.parameters.get("d").map(String::as_str),
+        Some("five")
+    );
+    assert_eq!(
+        roundtrip
+            .parameters
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["a", "b", "c", "d"]
+    );
+
+    database.parameters.clear();
+    assert!(database.parameters.is_empty());
 }
 
 #[tokio::test]

@@ -59,7 +59,7 @@ pub(crate) async fn initialize(
     let seqid = within_deadline(deadline, connection.send_request(config, "set_ugi", &args))
         .await
         .map_err(|()| {
-            Error::Timeout(TimeoutError::new(
+            Error::from(TimeoutError::new(
                 TimeoutStage::Write,
                 "timed out while initializing the connection identity with set_ugi",
             ))
@@ -72,7 +72,7 @@ pub(crate) async fn initialize(
     )
     .await
     .map_err(|()| {
-        Error::Timeout(TimeoutError::new(
+        Error::from(TimeoutError::new(
             TimeoutStage::ReadReply,
             "timed out while waiting for the set_ugi reply",
         ))
@@ -83,10 +83,8 @@ pub(crate) async fn initialize(
 
     match reply {
         Reply::Success(_) => Ok(()),
-        Reply::Declared(SetUgiError::Meta(error)) => {
-            Err(Error::Server(ServerError::MetaException {
-                message: error.message,
-            }))
-        }
+        Reply::Declared(SetUgiError::Meta(error)) => Err(Error::from(ServerError::MetaException {
+            message: error.message,
+        })),
     }
 }

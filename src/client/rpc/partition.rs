@@ -10,7 +10,7 @@
 //! and `add_partitions` take a partition object instead of a database string;
 //! Hive 3.1.3 and later read the catalog from [`Partition::cat_name`].
 //!
-//! On Hive 2.3, an explicit catalog returns [`Error::Unsupported`] before the
+//! On Hive 2.3, an explicit catalog returns [`Unsupported`] before the
 //! business request is sent. The check is tied to the actual serving
 //! connection, so failover cannot reuse a capability learned from a different
 //! endpoint. The client never silently reads or writes the default catalog
@@ -51,7 +51,7 @@ impl Client {
     ///
     /// When `cat_name` is absent, the server's default catalog is used. On
     /// Hive 2.3, an explicit non-default catalog returns
-    /// [`Error::Unsupported`] instead of adding the partition to the default
+    /// [`Unsupported`](crate::error::Unsupported) instead of adding the partition to the default
     /// catalog.
     pub async fn add_partition(&self, partition: &Partition) -> Result<Partition> {
         let route = CatalogRoute::from_object(partition.cat_name.as_deref());
@@ -299,7 +299,7 @@ impl Client {
                         message,
                     },
                 };
-                Err(Error::Server(error))
+                Err(Error::from(error))
             }
             Reply::Declared(GetPartitionNamesError::Meta(exception)) => {
                 Err(server_error(exception))
@@ -602,7 +602,7 @@ impl CatalogClient<'_> {
     ///
     /// A partition that omits `cat_name` is added to this handle's catalog; a
     /// partition that names a different catalog is rejected before any request
-    /// is sent. Hive 2.3 returns [`Error::Unsupported`](crate::Error::Unsupported)
+    /// is sent. Hive 2.3 returns [`Unsupported`](crate::error::Unsupported)
     /// instead of adding the partition to its default catalog.
     pub async fn add_partition(&self, partition: &Partition) -> Result<Partition> {
         self.client()
@@ -804,7 +804,7 @@ fn ensure_partition_catalog_matches(route: CatalogRoute<'_>, embedded: Option<&s
             return Ok(());
         }
     }
-    Err(Error::Config(ConfigError::InvalidCatalogRoute {
+    Err(Error::from(ConfigError::InvalidCatalogRoute {
         reason: format!(
             "Partition.cat_name names catalog {embedded:?}, but the request routes to catalog \
              {:?}",
@@ -826,7 +826,7 @@ fn validate_implicit_batch_catalog(rpc: &str, partitions: &[Partition]) -> Resul
     let first_catalog = first.cat_name.as_deref().map(normalize_identifier);
     for (index, partition) in partitions.iter().enumerate().skip(1) {
         if partition.cat_name.as_deref().map(normalize_identifier) != first_catalog {
-            return Err(Error::Config(ConfigError::InvalidPartitionBatch {
+            return Err(Error::from(ConfigError::InvalidPartitionBatch {
                 reason: format!(
                     "{rpc} mixes catalog {:?} in the first partition with catalog {:?} in \
                      partition {index}; send an explicit catalog for the whole batch instead",
@@ -856,7 +856,7 @@ fn validate_partition_batch(
             || normalize_identifier(&partition.table_name)
                 != normalize_identifier(&first.table_name)
         {
-            return Err(Error::Config(ConfigError::InvalidPartitionBatch {
+            return Err(Error::from(ConfigError::InvalidPartitionBatch {
                 reason: format!(
                     "{rpc} uses the first partition's table {}.{}, but another partition names \
                      {}.{}; Hive would apply the whole batch to the first table",
@@ -881,7 +881,7 @@ fn validate_partition_scope(
         if normalize_identifier(&partition.db_name) != db_name
             || normalize_identifier(&partition.table_name) != table_name
         {
-            return Err(Error::Config(ConfigError::InvalidPartitionBatch {
+            return Err(Error::from(ConfigError::InvalidPartitionBatch {
                 reason: format!(
                     "{rpc} targets {db_name}.{table_name}, but a partition names {}.{}",
                     partition.db_name, partition.table_name
@@ -909,8 +909,8 @@ mod tests {
         let error = validate_partition_batch("add_partitions", CatalogRoute::Default, &batch)
             .expect_err("a batch must share one table");
         assert!(matches!(
-            error,
-            Error::Config(ConfigError::InvalidPartitionBatch { .. })
+            error.config_error(),
+            Some(ConfigError::InvalidPartitionBatch { .. })
         ));
     }
 
@@ -922,8 +922,8 @@ mod tests {
         let error = validate_partition_batch("add_partitions", CatalogRoute::Default, &batch)
             .expect_err("a batch must share one catalog");
         assert!(matches!(
-            error,
-            Error::Config(ConfigError::InvalidCatalogRoute { .. })
+            error.config_error(),
+            Some(ConfigError::InvalidCatalogRoute { .. })
         ));
     }
 
@@ -933,8 +933,8 @@ mod tests {
         let error = validate_partition_scope("alter_partitions", "analytics", "other", &batch)
             .expect_err("a batch must match the requested table");
         assert!(matches!(
-            error,
-            Error::Config(ConfigError::InvalidPartitionBatch { .. })
+            error.config_error(),
+            Some(ConfigError::InvalidPartitionBatch { .. })
         ));
     }
 

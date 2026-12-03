@@ -5,7 +5,7 @@ use std::io;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use hive_metastore::error::{ConfigError, Error};
+use hive_metastore::error::ConfigError;
 use hive_metastore::transport::{AuthMode, Buffered, Framed, Framing, Transport, TransportConfig};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, duplex};
 use tokio::net::TcpListener;
@@ -376,8 +376,8 @@ async fn transport_config_rejects_sasl_with_framed_transport() {
         .build()
         .unwrap_err();
     assert!(matches!(
-        err,
-        Error::Config(ConfigError::SaslWithFramedTransport)
+        err.config_error(),
+        Some(ConfigError::SaslWithFramedTransport)
     ));
 }
 
@@ -417,8 +417,8 @@ async fn transport_connect_requires_the_sasl_transport_for_sasl_configs() {
         .await
         .expect_err("the unauthenticated transport must reject a SASL config");
     assert!(matches!(
-        err,
-        Error::Config(ConfigError::SaslHandshakeRequired)
+        err.config_error(),
+        Some(ConfigError::SaslHandshakeRequired)
     ));
     assert!(
         tokio::time::timeout(Duration::from_millis(100), listener.accept())

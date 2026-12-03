@@ -11,8 +11,8 @@ use crate::harness::{Config, TestDatabase, unique_name};
 fn assert_no_such_object(error: &Error) {
     assert!(
         matches!(
-            error,
-            Error::Server(ServerError::NoSuchObjectException { .. })
+            error.server_error(),
+            Some(ServerError::NoSuchObjectException { .. })
         ),
         "expected NoSuchObjectException, got {error}"
     );
@@ -21,8 +21,8 @@ fn assert_no_such_object(error: &Error) {
 fn assert_already_exists(error: &Error) {
     assert!(
         matches!(
-            error,
-            Error::Server(ServerError::AlreadyExistsException { .. })
+            error.server_error(),
+            Some(ServerError::AlreadyExistsException { .. })
         ),
         "expected AlreadyExistsException, got {error}"
     );
@@ -30,8 +30,8 @@ fn assert_already_exists(error: &Error) {
 
 fn assert_unsupported(error: &Error) {
     assert!(
-        matches!(error, Error::Unsupported(_)),
-        "expected Error::Unsupported, got {error}"
+        error.is_unsupported(),
+        "expected an unsupported error, got {error}"
     );
 }
 

@@ -342,7 +342,7 @@ async fn sasl_post_write_lock_drop_is_uncertain_and_not_retried() {
         .expect("client");
 
     let error = lock(&client, "lock").await.expect_err("must be uncertain");
-    let crate::error::Error::UncertainOutcome(uncertain) = error else {
+    let Some(uncertain) = error.uncertain_outcome() else {
         panic!("expected UncertainOutcome, got {error}");
     };
     assert_eq!(uncertain.operation(), "lock");
@@ -592,7 +592,7 @@ async fn sasl_io_started_send_failure_is_uncertain_and_never_replays() {
     let error = super::write_once(&client, "lock")
         .await
         .expect_err("a send failure after IO started must be uncertain");
-    assert!(matches!(error, Error::UncertainOutcome(_)));
+    assert!(error.is_uncertain());
     assert_eq!(handshakes.load(Ordering::SeqCst), 1);
 
     assert_eq!(secondary.accepts(), 0);
@@ -605,7 +605,10 @@ fn public_sasl_builder_rejects_ugi() {
         .ugi("alice", Vec::<String>::new())
         .build()
         .expect_err("set_ugi with public SASL configuration must be rejected");
-    assert!(matches!(error, Error::Config(ConfigError::UgiWithSasl)));
+    assert!(matches!(
+        error.config_error(),
+        Some(ConfigError::UgiWithSasl)
+    ));
 }
 
 #[test]
@@ -655,7 +658,7 @@ async fn sasl_qop_policy_is_enforced_on_every_failover_endpoint() {
     let error = echo(&client, "hello")
         .await
         .expect_err("PLAIN cannot negotiate auth-conf");
-    let Error::Auth(error) = error else {
+    let Some(error) = error.auth_error() else {
         panic!("expected an authentication error, got {error}");
     };
     assert_eq!(error.kind(), AuthErrorKind::QualityOfProtection);

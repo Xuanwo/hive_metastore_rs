@@ -58,8 +58,8 @@
 //!
 //! `0.4` supports Hive 2.3, 3.1.3, and 4.0.0. Catalog RPCs and explicit
 //! catalog routing through [`Client::catalog`] require Hive 3.1.3 or later;
-//! Hive 2.3 returns [`Error::Unsupported`] instead of silently using its
-//! default catalog.
+//! Hive 2.3 returns [`Unsupported`](crate::error::Unsupported) instead of
+//! silently using its default catalog.
 //! `get_table` uses `get_table_req`, which is available on all three versions.
 //!
 //! # Features

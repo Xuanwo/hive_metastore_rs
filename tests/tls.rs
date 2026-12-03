@@ -8,7 +8,7 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use hive_metastore::error::{ConfigError, Error, TlsErrorKind};
+use hive_metastore::error::{ConfigError, TlsErrorKind};
 use hive_metastore::sasl::{PlainMechanism, Qop, SaslConfig, SaslTransport};
 use hive_metastore::transport::{
     AuthMode, ClientIdentity, Framing, TlsConfig, Transport, TransportConfig,
@@ -244,10 +244,10 @@ async fn tls_rejects_untrusted_server_certificate() {
     let err = Transport::connect(&client, "localhost", addr.port())
         .await
         .expect_err("the handshake must fail for an untrusted server certificate");
-    match err {
-        Error::Tls(tls) => assert_eq!(tls.kind(), TlsErrorKind::CertificateVerification),
-        other => panic!("expected a TLS certificate error, got {other}"),
-    }
+    let tls = err
+        .tls_error()
+        .unwrap_or_else(|| panic!("expected a TLS certificate error, got {err}"));
+    assert_eq!(tls.kind(), TlsErrorKind::CertificateVerification);
 
     // The client aborts the handshake, so the server fails as well.
     assert!(server.await.unwrap().is_err());
@@ -342,10 +342,10 @@ async fn missing_crypto_provider_is_reported() {
     let err = Transport::connect(&client, "127.0.0.1", 1)
         .await
         .expect_err("connecting without a crypto provider must fail");
-    match err {
-        Error::Tls(tls) => assert_eq!(tls.kind(), TlsErrorKind::NoCryptoProvider),
-        other => panic!("expected a TLS provider error, got {other}"),
-    }
+    let tls = err
+        .tls_error()
+        .unwrap_or_else(|| panic!("expected a TLS provider error, got {err}"));
+    assert_eq!(tls.kind(), TlsErrorKind::NoCryptoProvider);
 }
 
 #[tokio::test]
@@ -354,7 +354,10 @@ async fn tls_config_requires_roots_and_client_chain() {
         .tls(TlsConfig::new())
         .build()
         .unwrap_err();
-    assert!(matches!(err, Error::Config(ConfigError::MissingTlsRoots)));
+    assert!(matches!(
+        err.config_error(),
+        Some(ConfigError::MissingTlsRoots)
+    ));
 
     let key = KeyPair::generate().unwrap();
     let tls = TlsConfig::new()
@@ -362,8 +365,8 @@ async fn tls_config_requires_roots_and_client_chain() {
         .with_client_identity(ClientIdentity::new(Vec::new(), private_key(&key)));
     let err = TransportConfig::builder().tls(tls).build().unwrap_err();
     assert!(matches!(
-        err,
-        Error::Config(ConfigError::MissingClientCertificate)
+        err.config_error(),
+        Some(ConfigError::MissingClientCertificate)
     ));
 }
 

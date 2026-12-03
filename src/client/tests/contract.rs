@@ -131,7 +131,7 @@ fn boxed_decode_futures_are_send() {
 fn catalog_names_are_validated_before_any_request() {
     let client = client();
     let error = validate_catalog_name("spark#analytics").expect_err("a name cannot carry '#'");
-    assert!(matches!(error, Error::Config(_)));
+    assert!(error.is_config());
     // The handle itself is free: an invalid name fails on the first RPC.
     assert_eq!(client.catalog("").catalog(), "");
 }

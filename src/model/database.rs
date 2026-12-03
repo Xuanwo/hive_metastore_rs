@@ -1,6 +1,8 @@
 //! Database model.
 
-use crate::model::{DatabaseType, Map, PrincipalPrivilegeSet, PrincipalType};
+use std::collections::BTreeMap;
+
+use crate::model::{DatabaseType, PrincipalPrivilegeSet, PrincipalType};
 use crate::wire::thrift_struct;
 
 thrift_struct! {
@@ -16,7 +18,7 @@ thrift_struct! {
         1: default name: String,
         2: optional description: String,
         3: default location_uri: String,
-        4: default parameters: Map<String, String>,
+        4: default parameters: BTreeMap<String, String>,
         5: optional privileges: PrincipalPrivilegeSet,
         6: optional owner_name: String,
         7: optional owner_type: PrincipalType,
@@ -80,7 +82,7 @@ impl DatabaseBuilder {
     }
 
     /// Replaces all database parameters.
-    pub fn parameters(mut self, value: impl Into<Map<String, String>>) -> Self {
+    pub fn parameters(mut self, value: impl Into<BTreeMap<String, String>>) -> Self {
         self.value.parameters = value.into();
         self
     }

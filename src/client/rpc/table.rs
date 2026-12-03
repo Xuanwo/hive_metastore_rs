@@ -258,7 +258,7 @@ impl Client {
     ///
     /// The conditional fields `expected_parameter_key` and
     /// `expected_parameter_value` are sent as-is. If the server does not
-    /// implement `alter_table_req`, this returns [`Error::Unsupported`]; it
+    /// implement `alter_table_req`, this returns [`Unsupported`]; it
     /// never degrades to the legacy `alter_table` RPC and drops a condition.
     pub async fn alter_table_req(&self, request: &AlterTableRequest) -> Result<()> {
         // Either the request or its nested table may carry the catalog. Use
@@ -278,7 +278,7 @@ impl Client {
         route: CatalogRoute<'_>,
         request: &AlterTableRequest,
     ) -> Result<()> {
-        request.validate().map_err(Error::Config)?;
+        request.validate().map_err(Error::from)?;
         ensure_catalog_matches(
             "AlterTableRequest.cat_name",
             route.name(),
@@ -330,7 +330,7 @@ impl Client {
             Ok(Reply::Declared(AlterTableReqError::Meta(exception))) => {
                 Err(server_error(exception))
             }
-            Err(error) if is_unknown_method(&error) => Err(Error::Unsupported(Unsupported::new(
+            Err(error) if is_unknown_method(&error) => Err(Error::from(Unsupported::new(
                 "conditional table alter",
                 format!(
                     "the connected Hive Metastore does not implement alter_table_req; \
@@ -440,7 +440,8 @@ impl CatalogClient<'_> {
     /// handle's catalog.
     ///
     /// If the server does not implement `alter_table_req`, this returns
-    /// [`Error::Unsupported`]; it never degrades to the legacy `alter_table`
+    /// [`Unsupported`](crate::error::Unsupported); it never degrades to the
+    /// legacy `alter_table`
     /// RPC and drops a condition.
     pub async fn alter_table_req(&self, request: &AlterTableRequest) -> Result<()> {
         self.client()

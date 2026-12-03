@@ -14,7 +14,7 @@ use crate::client::rpc::{
     UpdatePartitionColumnStatisticsReqArgs, UpdateTableColumnStatisticsReqArgs,
     UpdateTableColumnStatisticsReqResult,
 };
-use crate::error::{ConfigError, Error, ServerError};
+use crate::error::{ConfigError, ServerError};
 use crate::model::{
     AlterTableRequest, AlterTableResponse, ColumnStatistics, ColumnStatisticsData,
     ColumnStatisticsDesc, ColumnStatisticsObj, LongColumnStatsData, MetaException,
@@ -183,12 +183,11 @@ async fn get_table_maps_declared_no_such_object() {
         ),
         client.get_table("analytics", "missing"),
     );
-    match error.expect_err("declared exception") {
-        Error::Server(ServerError::NoSuchObjectException { message }) => {
-            assert_eq!(message, "table not found");
-        }
-        other => panic!("unexpected error: {other}"),
-    }
+    let error = error.expect_err("declared exception");
+    let Some(ServerError::NoSuchObjectException { message }) = error.server_error() else {
+        panic!("unexpected error: {error}");
+    };
+    assert_eq!(message, "table not found");
 }
 
 #[tokio::test]
@@ -232,7 +231,7 @@ async fn alter_table_req_refuses_unknown_method_instead_of_downgrading() {
         client.alter_table_req(&request),
     );
     let error = error.expect_err("unknown method");
-    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+    assert!(error.is_unsupported(), "got {error}");
 }
 
 #[tokio::test]
@@ -261,8 +260,8 @@ async fn alter_table_req_rejects_incomplete_condition_before_connecting() {
         .await
         .expect_err("key-only condition must be rejected");
     assert!(matches!(
-        error,
-        Error::Config(ConfigError::InvalidAlterTableCondition { .. })
+        error.config_error(),
+        Some(ConfigError::InvalidAlterTableCondition { .. })
     ));
 
     request.expected_parameter_key = None;
@@ -272,8 +271,8 @@ async fn alter_table_req_rejects_incomplete_condition_before_connecting() {
         .await
         .expect_err("value-only condition must be rejected");
     assert!(matches!(
-        error,
-        Error::Config(ConfigError::InvalidAlterTableCondition { .. })
+        error.config_error(),
+        Some(ConfigError::InvalidAlterTableCondition { .. })
     ));
 }
 
@@ -312,12 +311,11 @@ async fn drop_table_maps_no_such_object() {
         ),
         client.drop_table("analytics", "missing", false),
     );
-    match result.expect_err("declared no-such-object") {
-        Error::Server(ServerError::NoSuchObjectException { message }) => {
-            assert_eq!(message, "table not found");
-        }
-        other => panic!("unexpected error: {other}"),
-    }
+    let error = result.expect_err("declared no-such-object");
+    let Some(ServerError::NoSuchObjectException { message }) = error.server_error() else {
+        panic!("unexpected error: {error}");
+    };
+    assert_eq!(message, "table not found");
 }
 
 #[tokio::test]
@@ -336,12 +334,11 @@ async fn drop_table_maps_meta_exception() {
         ),
         client.drop_table("analytics", "events", false),
     );
-    match result.expect_err("declared meta exception") {
-        Error::Server(ServerError::MetaException { message }) => {
-            assert_eq!(message, "drop failed");
-        }
-        other => panic!("unexpected error: {other}"),
-    }
+    let error = result.expect_err("declared meta exception");
+    let Some(ServerError::MetaException { message }) = error.server_error() else {
+        panic!("unexpected error: {error}");
+    };
+    assert_eq!(message, "drop failed");
 }
 
 fn column_statistics() -> ColumnStatistics {
@@ -371,7 +368,7 @@ async fn update_table_column_statistics_req_refuses_unknown_method_instead_of_do
         client.update_table_column_statistics_req(&request),
     );
     let error = result.expect_err("unknown method");
-    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+    assert!(error.is_unsupported(), "got {error}");
     assert_eq!(args.req.col_stats.len(), 1);
     assert_eq!(args.req.write_id, Some(7));
     assert_eq!(args.req.valid_write_id_list.as_deref(), Some("1:1:"));
@@ -400,7 +397,7 @@ async fn update_partition_column_statistics_req_refuses_unknown_method_instead_o
         client.update_partition_column_statistics_req(&request),
     );
     let error = result.expect_err("unknown method");
-    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+    assert!(error.is_unsupported(), "got {error}");
 }
 
 #[tokio::test]
@@ -436,8 +433,8 @@ async fn update_column_statistics_req_rejects_incomplete_preconditions_before_co
         .await
         .expect_err("empty request");
     assert!(matches!(
-        error,
-        Error::Config(ConfigError::InvalidColumnStatisticsRequest { .. })
+        error.config_error(),
+        Some(ConfigError::InvalidColumnStatisticsRequest { .. })
     ));
 
     let two_stats =
@@ -447,8 +444,8 @@ async fn update_column_statistics_req_rejects_incomplete_preconditions_before_co
         .await
         .expect_err("two stats objects");
     assert!(matches!(
-        error,
-        Error::Config(ConfigError::InvalidColumnStatisticsRequest { .. })
+        error.config_error(),
+        Some(ConfigError::InvalidColumnStatisticsRequest { .. })
     ));
 
     let merge = SetPartitionsStatsRequest::new(column_statistics()).need_merge(true);
@@ -457,8 +454,8 @@ async fn update_column_statistics_req_rejects_incomplete_preconditions_before_co
         .await
         .expect_err("merge");
     assert!(matches!(
-        error,
-        Error::Config(ConfigError::InvalidColumnStatisticsRequest { .. })
+        error.config_error(),
+        Some(ConfigError::InvalidColumnStatisticsRequest { .. })
     ));
 
     let write_id_only = SetPartitionsStatsRequest::new(column_statistics()).write_id(7);
@@ -467,8 +464,8 @@ async fn update_column_statistics_req_rejects_incomplete_preconditions_before_co
         .await
         .expect_err("write id without valid list");
     assert!(matches!(
-        error,
-        Error::Config(ConfigError::InvalidColumnStatisticsRequest { .. })
+        error.config_error(),
+        Some(ConfigError::InvalidColumnStatisticsRequest { .. })
     ));
 
     let list_only = SetPartitionsStatsRequest::new(column_statistics()).valid_write_id_list("1:1:");
@@ -477,8 +474,8 @@ async fn update_column_statistics_req_rejects_incomplete_preconditions_before_co
         .await
         .expect_err("valid list without write id");
     assert!(matches!(
-        error,
-        Error::Config(ConfigError::InvalidColumnStatisticsRequest { .. })
+        error.config_error(),
+        Some(ConfigError::InvalidColumnStatisticsRequest { .. })
     ));
 
     let zero_write_id = SetPartitionsStatsRequest::new(column_statistics())
@@ -489,8 +486,8 @@ async fn update_column_statistics_req_rejects_incomplete_preconditions_before_co
         .await
         .expect_err("non-positive write id");
     assert!(matches!(
-        error,
-        Error::Config(ConfigError::InvalidColumnStatisticsRequest { .. })
+        error.config_error(),
+        Some(ConfigError::InvalidColumnStatisticsRequest { .. })
     ));
 }
 
@@ -577,10 +574,14 @@ async fn legacy_statistics_read_maps_null_success_to_no_such_object() {
         ),
         client.get_table_column_statistics("analytics", "events", "id"),
     );
-    match result.expect_err("missing stats") {
-        Error::Server(ServerError::NoSuchObjectException { .. }) => {}
-        other => panic!("unexpected error: {other}"),
-    }
+    let error = result.expect_err("missing stats");
+    assert!(
+        matches!(
+            error.server_error(),
+            Some(ServerError::NoSuchObjectException { .. })
+        ),
+        "unexpected error: {error}"
+    );
 }
 
 #[tokio::test]
@@ -595,8 +596,8 @@ async fn update_column_statistics_req_rejects_outer_inner_engine_mismatch() {
         .await
         .expect_err("outer/inner engine mismatch must fail before connecting");
     assert!(matches!(
-        error,
-        Error::Config(ConfigError::InvalidColumnStatisticsRequest { .. })
+        error.config_error(),
+        Some(ConfigError::InvalidColumnStatisticsRequest { .. })
     ));
 }
 
@@ -617,12 +618,11 @@ async fn legacy_statistics_read_does_not_treat_unknown_only_reply_as_missing() {
         serve::<GetTableColumnStatisticsArgs, _>(listener, "get_table_column_statistics", result,),
         client.get_table_column_statistics("analytics", "events", "id"),
     );
-    match result.expect_err("unknown-only reply") {
-        Error::Protocol(error) => {
-            assert_eq!(error.kind(), crate::error::ProtocolErrorKind::Malformed);
-        }
-        other => panic!("unexpected error: {other}"),
-    }
+    let error = result.expect_err("unknown-only reply");
+    let protocol = error
+        .protocol_error()
+        .unwrap_or_else(|| panic!("unexpected error: {error}"));
+    assert_eq!(protocol.kind(), crate::error::ProtocolErrorKind::Malformed);
 }
 
 #[tokio::test]
@@ -637,7 +637,7 @@ async fn scoped_statistics_read_rejects_hive3_before_sending_the_business_reques
         client.get_table_statistics(&request),
     );
     let error = result.expect_err("Hive 3 must not serve a scoped read");
-    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+    assert!(error.is_unsupported(), "got {error}");
 }
 
 #[tokio::test]
@@ -650,7 +650,7 @@ async fn scoped_statistics_delete_rejects_hive3_before_sending_the_business_requ
         client.delete_table_column_statistics("analytics", "events", "id", Some("spark")),
     );
     let error = result.expect_err("Hive 3 must not serve a scoped delete");
-    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+    assert!(error.is_unsupported(), "got {error}");
 }
 
 #[tokio::test]
@@ -755,8 +755,8 @@ async fn scoped_create_table_rejects_a_mismatched_catalog_before_connecting() {
         .expect_err("a table that names another catalog must be rejected");
     assert!(
         matches!(
-            error,
-            Error::Config(ConfigError::InvalidCatalogRoute { .. })
+            error.config_error(),
+            Some(ConfigError::InvalidCatalogRoute { .. })
         ),
         "got {error}"
     );
@@ -846,8 +846,8 @@ async fn scoped_statistics_update_rejects_a_mismatched_nested_catalog() {
         .expect_err("a statistics object that names another catalog must be rejected");
     assert!(
         matches!(
-            error,
-            Error::Config(ConfigError::InvalidCatalogRoute { .. })
+            error.config_error(),
+            Some(ConfigError::InvalidCatalogRoute { .. })
         ),
         "got {error}"
     );

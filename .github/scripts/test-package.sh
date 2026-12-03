@@ -11,11 +11,12 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 version="$(cargo metadata --manifest-path "$root/Cargo.toml" --no-deps --format-version 1 \
     | jq -r '.packages[] | select(.name == "hive_metastore") | .version')"
 
+target_dir="${CARGO_TARGET_DIR:-$root/target}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 for package in hive_metastore hive_metastore_kerberos; do
-    archive="$root/target/package/${package}-${version}.crate"
+    archive="$target_dir/package/${package}-${version}.crate"
     [ -f "$archive" ] || {
         printf 'missing %s; run `cargo package --workspace` first\n' "$archive" >&2
         exit 1

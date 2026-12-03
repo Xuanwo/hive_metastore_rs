@@ -48,6 +48,15 @@ all-features = true
 [features]
 default = []
 
+# Model serialization. This is an application-facing representation of the
+# modelled fields only; retained Thrift unknown fields are available only to
+# the wire read/modify/write path. See the `model` module documentation.
+serde = ["dep:serde"]
+
+# Structured client observability. Disabled builds contain no tracing calls.
+# Secrets and request payloads are never recorded.
+tracing = ["dep:tracing"]
+
 # TLS/mTLS support built on rustls. This feature enables no crypto provider,
 # so the default and TLS-enabled dependency graphs stay free of C and assembly
 # code; the application must select a provider and pass it to
@@ -58,9 +67,14 @@ tls = ["dep:rustls", "dep:tokio-rustls"]
 tokio = { version = "1.30", default-features = false, features = ["io-util", "net", "rt", "sync", "time"] }
 rustls = { version = "0.23", optional = true, default-features = false }
 tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["tls12"] }
+serde = { version = "1.0.220", optional = true, default-features = false, features = ["derive", "std"] }
+tracing = { version = "0.1.40", optional = true, default-features = false, features = ["attributes", "std"] }
 
 [dev-dependencies]
 # Integration tests act as an application that brings its own rustls provider.
 rustls = { version = "0.23.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = "0.14.2"
+# RON exercises self-describing struct names for the Endpoint/Ugi serde tests.
+ron = "0.12.2"
+serde_json = "1.0.140"
 tokio = { version = "1.30", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

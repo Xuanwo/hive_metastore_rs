@@ -18,11 +18,17 @@
 //! fields and unknown enum values survive a decode/encode cycle privately, so
 //! a value received from a newer server can be sent back without losing data
 //! this client does not model yet.
+//!
+//! With the `serde` feature, these types implement `Serialize` and
+//! `Deserialize`. The representation covers modelled fields and enum values
+//! only: retained unknown struct fields are skipped. Unknown enum values stay
+//! visible as the generated `Unknown(i32)` variant.
 
 use crate::wire::{thrift_enum, thrift_struct};
 
 thrift_enum! {
     /// The state of a lock returned by `lock` or `check_lock`.
+    #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
     #[non_exhaustive]
     #[derive(Default)]
     pub enum LockState {
@@ -50,6 +56,7 @@ thrift_enum! {
 
 thrift_enum! {
     /// The access mode requested by a [`LockComponent`].
+    #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
     #[non_exhaustive]
     #[derive(Default)]
     pub enum LockType {
@@ -70,6 +77,7 @@ thrift_enum! {
 
 thrift_enum! {
     /// The object level a lock protects.
+    #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
     #[non_exhaustive]
     #[derive(Default)]
     pub enum LockLevel {
@@ -87,6 +95,7 @@ thrift_enum! {
     /// The operation a transaction intends to perform under a lock.
     ///
     /// The server uses this to decide whether a shared lock is sufficient.
+    #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
     #[non_exhaustive]
     #[derive(Default)]
     pub enum DataOperationType {
@@ -109,6 +118,7 @@ thrift_enum! {
 }
 
 thrift_struct! {
+    serde
     /// One object covered by a [`LockRequest`].
     ///
     /// `db_name` is always required. `table_name` is required for
@@ -138,6 +148,7 @@ thrift_struct! {
 }
 
 thrift_struct! {
+    serde
     /// Arguments of the `lock` RPC.
     ///
     /// `transaction_id` is caller-supplied. Pass the ID returned by
@@ -170,6 +181,7 @@ thrift_struct! {
 }
 
 thrift_struct! {
+    serde
     /// Result of `lock` and `check_lock`.
     ///
     /// `error_message` is populated by Hive 4, including when a zero-wait
@@ -185,6 +197,7 @@ thrift_struct! {
 }
 
 thrift_struct! {
+    serde
     /// Arguments of the `check_lock` RPC.
     ///
     /// `transaction_id` is optional and caller-supplied. `elapsed_ms` is the
@@ -200,6 +213,7 @@ thrift_struct! {
 }
 
 thrift_struct! {
+    serde
     /// Arguments of the `unlock` RPC.
     #[derive(Default)]
     #[non_exhaustive]
@@ -219,6 +233,7 @@ impl UnlockRequest {
 }
 
 thrift_struct! {
+    serde
     /// Arguments of the `heartbeat` RPC.
     ///
     /// A heartbeat may renew a lock, a transaction, or both. At least one of

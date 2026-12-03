@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::Ugi;
 use super::connection::Connection;
 use super::endpoint::Endpoint;
+use crate::observe::trace_event;
 
 /// The authentication identity a connection belongs to.
 ///
@@ -46,6 +47,15 @@ pub(crate) struct PoolKey {
 impl PoolKey {
     pub(crate) fn new(endpoint: Endpoint, identity: ConnectionIdentity) -> Self {
         Self { endpoint, identity }
+    }
+
+    /// Returns the endpoint this key belongs to.
+    ///
+    /// Only read by observability events, so it is unused in a build without
+    /// the `tracing` feature.
+    #[allow(dead_code)]
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
     }
 }
 
@@ -89,6 +99,12 @@ impl Pool {
     /// bucket is already at its idle limit. A dirty connection is never pooled.
     pub(crate) fn put(&self, connection: Connection) {
         if self.max_idle == 0 {
+            trace_event!(
+                debug,
+                endpoint = %connection.key().endpoint(),
+                reason = "pool_disabled",
+                "hms.pool.evicted"
+            );
             return;
         }
         if !connection.is_clean() {
@@ -101,6 +117,13 @@ impl Pool {
         let idle = state.entry(key).or_default();
         if idle.len() < self.max_idle {
             idle.push(connection);
+        } else {
+            trace_event!(
+                debug,
+                endpoint = %connection.key().endpoint(),
+                reason = "idle_limit",
+                "hms.pool.evicted"
+            );
         }
     }
 }

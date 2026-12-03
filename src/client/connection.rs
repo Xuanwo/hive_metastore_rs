@@ -7,6 +7,7 @@ use std::pin::Pin;
 use tokio::io::AsyncWriteExt;
 
 use crate::error::{Error, ProtocolError, ProtocolErrorKind, TransportError, TransportStage};
+use crate::observe::trace_event;
 use crate::transport::Transport;
 use crate::wire::{
     ApplicationExceptionKind, MessageType, Reply, ThriftResult, WireConfig, WireError,
@@ -98,6 +99,19 @@ pub(crate) struct Connection {
     /// starts a new `Connection` with `None`, so a failover to a Hive 3
     /// endpoint cannot reuse a capability learned from another endpoint.
     hive4_stats_support: Option<bool>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if self.dirty {
+            trace_event!(
+                warn,
+                endpoint = %self.key.endpoint(),
+                reason = "dirty",
+                "hms.connection.dropped"
+            );
+        }
+    }
 }
 
 impl Connection {

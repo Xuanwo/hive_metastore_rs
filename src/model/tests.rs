@@ -465,3 +465,153 @@ fn partition_name_uses_the_table_key_order() {
         "dt=2026-12-02/region=us"
     );
 }
+
+#[cfg(feature = "serde")]
+mod serde_representation {
+    use std::fmt;
+
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+
+    use super::*;
+    use crate::lock::{DataOperationType, LockComponent, LockLevel, LockRequest, LockType};
+    use crate::model::{
+        ColumnStatistics, ColumnStatisticsData, ColumnStatisticsDesc, ColumnStatisticsObj,
+        LongColumnStatsData,
+    };
+    use crate::{Endpoint, Ugi};
+
+    fn assert_json_round_trip<T>(value: &T)
+    where
+        T: Serialize + DeserializeOwned + PartialEq + fmt::Debug,
+    {
+        let json = serde_json::to_string(value).expect("serialize model to JSON");
+        assert!(
+            !json.contains("unknown_fields"),
+            "the serde representation must not expose retained wire bytes: {json}"
+        );
+        let decoded: T = serde_json::from_str(&json).expect("deserialize model from JSON");
+        assert_eq!(&decoded, value);
+    }
+
+    fn column_statistics() -> ColumnStatistics {
+        let mut long = LongColumnStatsData::new(0, 9);
+        long.low_value = Some(1);
+        long.high_value = Some(10);
+        long.bit_vectors = Some(vec![1, 2, 3]);
+
+        ColumnStatistics::builder(
+            ColumnStatisticsDesc::table("analytics", "events")
+                .last_analyzed(1_700_000_100)
+                .cat_name("hive"),
+        )
+        .stat(ColumnStatisticsObj::new(
+            "id",
+            "bigint",
+            ColumnStatisticsData::long(long),
+        ))
+        .is_stats_compliant(true)
+        .engine("hive")
+        .build()
+    }
+
+    fn lock_request() -> LockRequest {
+        LockRequest::builder(
+            [
+                LockComponent::builder(LockType::EXCL_WRITE, LockLevel::PARTITION, "analytics")
+                    .table_name("events")
+                    .partition_name("dt=2026-12-02")
+                    .operation_type(DataOperationType::INSERT)
+                    .is_transactional(true)
+                    .is_dynamic_partition_write(true)
+                    .build(),
+            ],
+            "alice",
+            "host.example",
+        )
+        .transaction_id(42)
+        .agent_info("serde-round-trip")
+        .zero_wait_read_enabled(true)
+        .exclusive_ctas(false)
+        .lockless_reads_enabled(true)
+        .build()
+    }
+
+    #[test]
+    fn key_models_round_trip_through_json() {
+        assert_json_round_trip(
+            &Database::builder("analytics")
+                .description("analytics data")
+                .location_uri("file:/tmp/analytics")
+                .parameter("owner", "data-platform")
+                .owner_name("alice")
+                .owner_type(PrincipalType::USER)
+                .catalog_name("hive")
+                .create_time(0)
+                .database_type(DatabaseType::NATIVE)
+                .build(),
+        );
+        assert_json_round_trip(&table());
+        assert_json_round_trip(&partition());
+        assert_json_round_trip(&column_statistics());
+        assert_json_round_trip(&lock_request());
+    }
+
+    #[tokio::test]
+    async fn unknown_wire_fields_are_not_part_of_the_serde_representation() {
+        let mut database = Database::builder("analytics").build();
+        database
+            .unknown_fields
+            .insert(
+                99,
+                WireType::String,
+                encode_value(&"future database field".to_owned()),
+            )
+            .expect("retain an unknown field");
+
+        let json = serde_json::to_string(&database).expect("serialize database");
+        assert!(!json.contains("unknown_fields"));
+        let decoded: Database = serde_json::from_str(&json).expect("deserialize database");
+        assert!(decoded.unknown_fields().is_empty());
+
+        // The Thrift path still preserves the field; only the application
+        // representation drops it.
+        let thrift = encode(&database);
+        let thrift_decoded: Database = decode(&thrift).await;
+        assert_eq!(
+            thrift_decoded.unknown_fields().get(99).unwrap().bytes(),
+            database.unknown_fields().get(99).unwrap().bytes()
+        );
+    }
+
+    #[test]
+    fn missing_fields_use_the_model_defaults() {
+        let database: Database =
+            serde_json::from_str(r#"{"name": "analytics"}"#).expect("partial database");
+        assert_eq!(database.name, "analytics");
+        assert_eq!(database.location_uri, "");
+        assert!(database.parameters.is_empty());
+        assert_eq!(database.description, None);
+    }
+
+    #[test]
+    fn endpoint_and_ugi_deserialization_preserve_their_invariants() {
+        let endpoint = Endpoint::new("[::1]", 19083).expect("valid endpoint");
+        let json = serde_json::to_string(&endpoint).expect("serialize endpoint");
+        assert_eq!(json, r#"{"host":"::1","port":19083}"#);
+        let decoded: Endpoint = serde_json::from_str(&json).expect("deserialize endpoint");
+        assert_eq!(decoded, endpoint);
+        assert!(
+            serde_json::from_str::<Endpoint>(r#"{"host":"metastore","port":0}"#).is_err(),
+            "deserialization must keep the non-zero port rule"
+        );
+
+        let ugi = Ugi::new("alice", ["b", "a", "a"]);
+        let json = serde_json::to_string(&ugi).expect("serialize ugi");
+        assert_eq!(json, r#"{"user":"alice","groups":["a","b"]}"#);
+        let decoded: Ugi = serde_json::from_str(r#"{"user":"alice","groups":["b","a","a"]}"#)
+            .expect("deserialize ugi");
+        assert_eq!(decoded, ugi);
+        assert_eq!(decoded.groups(), ["a".to_owned(), "b".to_owned()]);
+    }
+}

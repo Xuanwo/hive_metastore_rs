@@ -64,6 +64,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::error::{ConfigError, Error, TimeoutError, TimeoutStage, UncertainOutcome, Unsupported};
+use crate::observe::trace_event;
 use crate::sasl::SaslConfig;
 use crate::transport::{AuthMode, TransportConfig};
 use crate::wire::{MessageType, Reply, ThriftResult, ThriftValue, WireConfig, encode_message};
@@ -121,7 +122,16 @@ impl Clock for TestClock {
 /// Hive receives this identity once per new connection, before the connection
 /// is pooled. Groups are stored sorted and deduplicated, so the pool key does
 /// not depend on the order in which callers supplied them.
+///
+/// With the `serde` feature, the JSON representation is `{"user": "...",
+/// "groups": ["..."]}`. Deserialization goes through [`Ugi::new`], so an
+/// application cannot reintroduce unsorted or duplicate groups.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(::serde::Serialize, ::serde::Deserialize),
+    serde(from = "UgiRepr")
+)]
 pub struct Ugi {
     user: String,
     groups: Vec<String>,
@@ -152,6 +162,29 @@ impl Ugi {
         &self.groups
     }
 }
+
+/// Serde transport for [`Ugi`] that normalizes through [`Ugi::new`].
+#[cfg(feature = "serde")]
+#[derive(::serde::Deserialize)]
+struct UgiRepr {
+    user: String,
+    #[serde(default)]
+    groups: Vec<String>,
+}
+
+#[cfg(feature = "serde")]
+impl From<UgiRepr> for Ugi {
+    fn from(value: UgiRepr) -> Self {
+        Self::new(value.user, value.groups)
+    }
+}
+
+/// A decoded RPC reply for one result type.
+type RoutedReply<Res> = Reply<<Res as ThriftResult>::Success, <Res as ThriftResult>::Declared>;
+
+/// A decoded reply with the catalog capability observed on the serving
+/// connection, when the classification probe could run.
+type ClassifiedReply<Res> = (RoutedReply<Res>, Option<bool>);
 
 /// Whether an RPC may be retried after request bytes may have reached a peer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -818,6 +851,14 @@ impl Client {
     /// changed between Hive versions. It is captured before the connection is
     /// returned to the pool, on the exact connection that answered, and without
     /// sending the business request again.
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(
+            name = "hms.rpc",
+            level = "debug",
+            skip(self, args, catalog_requirement, hive4_stats, classify_declared)
+        )
+    )]
     async fn execute_impl_with_evidence<Args, Res>(
         &self,
         method: &str,
@@ -826,7 +867,7 @@ impl Client {
         catalog_requirement: Option<CatalogRequirement>,
         hive4_stats: Option<Hive4StatsRequirement>,
         classify_declared: Option<fn(&Res::Declared) -> bool>,
-    ) -> Result<(Reply<Res::Success, Res::Declared>, Option<bool>), Error>
+    ) -> Result<ClassifiedReply<Res>, Error>
     where
         Args: ThriftValue,
         Res: ThriftResult,
@@ -860,8 +901,22 @@ impl Client {
                         return Err(failure.error);
                     }
                     if semantics == RpcSemantics::Mutating && failure.may_have_sent {
+                        trace_event!(
+                            warn,
+                            method = method,
+                            endpoint = %endpoint,
+                            error = %failure.error,
+                            "hms.rpc.uncertain_outcome"
+                        );
                         return Err(Error::from(UncertainOutcome::new(method, failure.error)));
                     }
+                    trace_event!(
+                        warn,
+                        method = method,
+                        endpoint = %endpoint,
+                        error = %failure.error,
+                        "hms.endpoint.failover"
+                    );
                     last_error = Some(failure.error);
                 }
             }
@@ -876,6 +931,21 @@ impl Client {
         }
     }
 
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(
+            name = "hms.attempt",
+            level = "debug",
+            skip(
+                self,
+                overall_deadline,
+                args,
+                catalog_requirement,
+                hive4_stats,
+                classify_declared
+            )
+        )
+    )]
     #[allow(clippy::too_many_arguments)]
     async fn attempt<Args, Res>(
         &self,
@@ -886,7 +956,7 @@ impl Client {
         catalog_requirement: Option<CatalogRequirement>,
         hive4_stats: Option<Hive4StatsRequirement>,
         classify_declared: Option<fn(&Res::Declared) -> bool>,
-    ) -> Result<(Reply<Res::Success, Res::Declared>, Option<bool>), AttemptFailure>
+    ) -> Result<ClassifiedReply<Res>, AttemptFailure>
     where
         Args: ThriftValue,
         Res: ThriftResult,
@@ -919,6 +989,12 @@ impl Client {
                 // This request is `get_catalogs` itself. A connection that
                 // already rejected it can be skipped; another endpoint may
                 // still be a Hive 3.1.3+ server.
+                trace_event!(
+                    debug,
+                    method = method,
+                    endpoint = %endpoint,
+                    "hms.catalog.probe"
+                );
                 if connection.catalog_support() == Some(false) {
                     self.inner.pool.put(connection);
                     return Err(AttemptFailure::before_send(
@@ -1120,6 +1196,12 @@ impl Client {
         if deadline_expired(attempt_deadline, self.inner.now()) {
             return (None, Some(connection));
         }
+        trace_event!(
+            debug,
+            method = "get_catalogs",
+            endpoint = %connection.key().endpoint(),
+            "hms.catalog.probe"
+        );
         let args = crate::client::rpc::catalog::GetCatalogsArgs {
             unknown_fields: Default::default(),
         };
@@ -1146,14 +1228,29 @@ impl Client {
             Ok(Ok(Reply::Success(_))) | Ok(Ok(Reply::Declared(_))) => {
                 connection.set_catalog_support(true);
                 connection.complete_reply();
+                trace_event!(
+                    debug,
+                    supported = true,
+                    endpoint = %connection.key().endpoint(),
+                    "hms.catalog.probe_result"
+                );
                 (Some(true), Some(connection))
             }
             Ok(Err(receive)) if receive.definitive => {
                 connection.set_catalog_support(false);
                 connection.complete_reply();
+                trace_event!(
+                    debug,
+                    supported = false,
+                    endpoint = %connection.key().endpoint(),
+                    "hms.catalog.probe_result"
+                );
                 (Some(false), Some(connection))
             }
-            Ok(Err(_)) | Err(()) => (None, None),
+            Ok(Err(_)) | Err(()) => {
+                trace_event!(debug, supported = ?None::<bool>, "hms.catalog.probe_result");
+                (None, None)
+            }
         }
     }
 
@@ -1186,6 +1283,12 @@ impl Client {
             None => {}
         }
 
+        trace_event!(
+            debug,
+            method = "get_catalogs",
+            endpoint = %connection.key().endpoint(),
+            "hms.catalog.probe"
+        );
         let args = crate::client::rpc::catalog::GetCatalogsArgs {
             unknown_fields: Default::default(),
         };
@@ -1237,6 +1340,12 @@ impl Client {
                 if receive.definitive {
                     connection.set_catalog_support(false);
                     connection.complete_reply();
+                    trace_event!(
+                        debug,
+                        supported = false,
+                        endpoint = %connection.key().endpoint(),
+                        "hms.catalog.probe_result"
+                    );
                     Err(Box::new(CatalogProbeFailure {
                         failure: AttemptFailure::before_send(
                             crate::client::rpc::catalog::unsupported_catalog(
@@ -1249,6 +1358,12 @@ impl Client {
                 } else {
                     // The connection may be desynchronized after a transport
                     // or protocol failure; do not reuse it.
+                    trace_event!(
+                        debug,
+                        supported = ?None::<bool>,
+                        endpoint = %connection.key().endpoint(),
+                        "hms.catalog.probe_result"
+                    );
                     Err(Box::new(CatalogProbeFailure {
                         failure: AttemptFailure::before_send(receive.error),
                         connection: None,
@@ -1258,6 +1373,12 @@ impl Client {
             Ok(Ok(Reply::Success(_))) => {
                 connection.set_catalog_support(true);
                 connection.complete_reply();
+                trace_event!(
+                    debug,
+                    supported = true,
+                    endpoint = %connection.key().endpoint(),
+                    "hms.catalog.probe_result"
+                );
                 Ok(connection)
             }
             Ok(Ok(Reply::Declared(crate::client::rpc::catalog::GetCatalogsError::Meta(
@@ -1267,6 +1388,13 @@ impl Client {
                 // server is catalog-capable even though this probe failed.
                 connection.set_catalog_support(true);
                 connection.complete_reply();
+                trace_event!(
+                    debug,
+                    supported = true,
+                    outcome = "declared_error",
+                    endpoint = %connection.key().endpoint(),
+                    "hms.catalog.probe_result"
+                );
                 Err(Box::new(CatalogProbeFailure {
                     failure: AttemptFailure::before_send(crate::client::rpc::server_error(
                         exception,
@@ -1296,6 +1424,12 @@ impl Client {
             None => {}
         }
 
+        trace_event!(
+            debug,
+            method = "get_database_req",
+            endpoint = %connection.key().endpoint(),
+            "hms.hive4_stats.probe"
+        );
         let args = crate::client::rpc::GetDatabaseProbeArgs {
             req: crate::client::rpc::GetDatabaseProbeRequest {
                 name: "__hive_metastore_rs_hive4_stats_probe__".to_owned(),
@@ -1348,6 +1482,12 @@ impl Client {
                 if receive.definitive {
                     connection.set_hive4_stats_support(false);
                     connection.complete_reply();
+                    trace_event!(
+                        debug,
+                        supported = false,
+                        endpoint = %connection.key().endpoint(),
+                        "hms.hive4_stats.probe_result"
+                    );
                     Err(Box::new(Hive4StatsProbeFailure {
                         failure: AttemptFailure::before_send(unsupported_hive4_stats(
                             requirement.feature,
@@ -1356,6 +1496,12 @@ impl Client {
                         connection: Some(connection),
                     }))
                 } else {
+                    trace_event!(
+                        debug,
+                        supported = ?None::<bool>,
+                        endpoint = %connection.key().endpoint(),
+                        "hms.hive4_stats.probe_result"
+                    );
                     Err(Box::new(Hive4StatsProbeFailure {
                         failure: AttemptFailure::before_send(receive.error),
                         connection: None,
@@ -1365,6 +1511,12 @@ impl Client {
             Ok(Ok(_reply)) => {
                 connection.set_hive4_stats_support(true);
                 connection.complete_reply();
+                trace_event!(
+                    debug,
+                    supported = true,
+                    endpoint = %connection.key().endpoint(),
+                    "hms.hive4_stats.probe_result"
+                );
                 Ok(connection)
             }
         }
@@ -1377,20 +1529,40 @@ impl Client {
     ) -> Result<Connection, Error> {
         let key = PoolKey::new(endpoint.clone(), self.inner.identity.clone());
         if let Some(connection) = self.inner.pool.take(&key) {
+            trace_event!(
+                debug,
+                endpoint = %endpoint,
+                "hms.connection.reused"
+            );
             return Ok(connection);
         }
 
         let kind =
             match within_deadline(setup_deadline, self.inner.connector.connect(endpoint)).await {
                 Err(()) => {
+                    trace_event!(
+                        warn,
+                        endpoint = %endpoint,
+                        reason = "timeout",
+                        "hms.connection.dial_failed"
+                    );
                     return Err(Error::from(TimeoutError::new(
                         TimeoutStage::Connect,
                         format!("connecting to {endpoint}"),
                     )));
                 }
-                Ok(Err(error)) => return Err(error),
+                Ok(Err(error)) => {
+                    trace_event!(
+                        warn,
+                        endpoint = %endpoint,
+                        error = %error,
+                        "hms.connection.dial_failed"
+                    );
+                    return Err(error);
+                }
                 Ok(Ok(kind)) => kind,
             };
+        trace_event!(debug, endpoint = %endpoint, "hms.connection.dialed");
 
         let mut connection = Connection::new(key, kind);
         if let Some(ugi) = &self.inner.ugi {

@@ -27,11 +27,17 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 Applications may still depend on them for other crates; they are not required
 by `hive_metastore`.
 
-The default feature set is empty. The new `tls` feature adds TLS and mTLS:
+The default feature set is empty. `tls`, `serde`, and `tracing` are opt-in:
 
 ```toml
 hive_metastore = { version = "0.4.0", features = ["tls"] }
 ```
+
+`serde` adds `Serialize` and `Deserialize` for the public models, `Endpoint`,
+and `Ugi`. It covers modelled fields only; unknown Thrift fields retained by the
+typed client are not part of the serde representation. `tracing` emits
+structured connection, failover, capability-probe, and handshake events without
+recording payloads, identities, or credentials.
 
 `0.4` requires Rust 1.85, the same MSRV as `0.3`.
 

@@ -45,6 +45,8 @@ use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
 use crate::error::{ConfigError, Error, TransportError, TransportStage};
+#[cfg(feature = "tls")]
+use crate::observe::trace_event;
 
 /// How the transport frames Thrift messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -296,8 +298,29 @@ impl Transport {
                 let client_config = tls.client_config()?;
                 let server_name = tls.server_name_for(host)?;
                 let tcp = connect_tcp(host, port).await?;
-                let tls_stream = tls::connect_tls(tcp, client_config, server_name).await?;
-                Stream::Tls(Box::new(tls_stream))
+                match tls::connect_tls(tcp, client_config, server_name).await {
+                    Ok(tls_stream) => {
+                        trace_event!(
+                            debug,
+                            host = host,
+                            port = port,
+                            outcome = "ok",
+                            "hms.tls.handshake"
+                        );
+                        Stream::Tls(Box::new(tls_stream))
+                    }
+                    Err(error) => {
+                        trace_event!(
+                            warn,
+                            host = host,
+                            port = port,
+                            outcome = "failed",
+                            error = %error,
+                            "hms.tls.handshake"
+                        );
+                        return Err(error);
+                    }
+                }
             }
             None => Stream::Plain(connect_tcp(host, port).await?),
         };

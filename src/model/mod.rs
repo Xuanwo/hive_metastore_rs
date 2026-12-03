@@ -48,6 +48,23 @@
 //! Thrift `binary` fields expose `Vec<u8>`; a Thrift `list<byte>` remains
 //! `Vec<i8>` and uses the list wire type. This keeps the two wire shapes
 //! distinct while leaving the public API on standard library types.
+//!
+//! # Serde
+//!
+//! With the `serde` feature, every public model in this module implements
+//! `Serialize` and `Deserialize`. The representation uses Rust field and enum
+//! variant names, not the Thrift wire form, and covers modelled fields only:
+//! the retained `unknown_fields` bytes are skipped. Deserialization starts
+//! from the model defaults when a field is absent, mirroring the Thrift
+//! decoder.
+//!
+//! Unknown-field preservation belongs to the Thrift read/modify/write path.
+//! A serde round trip intentionally cannot carry fields this model does not
+//! know, because those bytes have no application-facing representation. Use
+//! the typed client to read and write an object whose unknown fields must
+//! survive. A format that cannot represent a map key type, such as JSON with
+//! [`SkewedInfo`]'s `Vec<String>` keys, returns a serialization error instead
+//! of changing the model.
 
 mod alter;
 mod catalog;

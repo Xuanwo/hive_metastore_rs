@@ -84,6 +84,12 @@ macro_rules! thrift_enum {
 /// An unmarked `Vec<T>` remains a Thrift `list<T>`; in particular, a
 /// `list<byte>` uses `Vec<i8>` and is not confused with `binary`.
 ///
+/// Models opt into `serde` with a `serde` marker before the visibility, for
+/// example `pub serde struct Database { ... }`. The macro then derives
+/// `Serialize` and `Deserialize`, makes absent fields fall back to the model
+/// defaults, and skips the generated `unknown_fields` field, so the serde
+/// representation covers only the modelled fields.
+///
 /// Duplicate and mismatched field ids are deterministic:
 ///
 /// - A known field is decoded only when both its id and wire type match.
@@ -94,7 +100,59 @@ macro_rules! thrift_enum {
 ///   the retained raw value at that id is re-emitted. Duplicate unknown ids
 ///   keep only the last value.
 macro_rules! thrift_struct {
+    // Serde-enabled form. The `serde` marker must be the first token.
     (
+        serde
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident $(< $($lifetime:lifetime),+ $(,)? >)? {
+            $(
+                $(#[$field_meta:meta])*
+                $id:literal : $presence:ident $field:ident : $ty:ty
+            ),* $(,)?
+        }
+    ) => {
+        thrift_struct! {
+            @emit
+            [cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize), serde(default))]
+            [cfg_attr(feature = "serde", serde(skip))]
+            $(#[$meta])*
+            $vis struct $name $(< $($lifetime),+ >)? {
+                $(
+                    $(#[$field_meta])*
+                    $id: $presence $field: $ty
+                ),*
+            }
+        }
+    };
+    // Plain form, without serde support and without the serde field attribute.
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident $(< $($lifetime:lifetime),+ $(,)? >)? {
+            $(
+                $(#[$field_meta:meta])*
+                $id:literal : $presence:ident $field:ident : $ty:ty
+            ),* $(,)?
+        }
+    ) => {
+        thrift_struct! {
+            @emit
+            []
+            []
+            $(#[$meta])*
+            $vis struct $name $(< $($lifetime),+ >)? {
+                $(
+                    $(#[$field_meta])*
+                    $id: $presence $field: $ty
+                ),*
+            }
+        }
+    };
+    // Shared implementation. The bracketed groups hold the container and
+    // unknown-field attributes, or are empty for a plain model.
+    (
+        @emit
+        [$($container_attr:meta)?]
+        [$($skip_attr:meta)?]
         $(#[$meta:meta])*
         $vis:vis struct $name:ident $(< $($lifetime:lifetime),+ $(,)? >)? {
             $(
@@ -105,12 +163,18 @@ macro_rules! thrift_struct {
     ) => {
         $(#[$meta])*
         #[derive(Clone, Debug, PartialEq)]
+        $(#[$container_attr])?
         #[allow(non_snake_case)]
         $vis struct $name $(< $($lifetime),+ >)? {
             $(
                 $(#[$field_meta])*
                 $vis $field: $crate::wire::__thrift_field_type!($presence $ty),
             )*
+            /// Exact wire bytes for fields this model does not know.
+            ///
+            /// Retained for the Thrift read/modify/write path only. It is not
+            /// part of the application-facing `serde` representation.
+            $(#[$skip_attr])?
             pub(crate) unknown_fields: $crate::wire::UnknownFields,
         }
 
@@ -224,7 +288,58 @@ macro_rules! thrift_struct {
 /// - Replacing or clearing a retained unknown branch does not reclaim its
 ///   message-scoped unknown-retention charge; accounting stays conservative.
 macro_rules! thrift_union {
+    // Serde-enabled form. The `serde` marker must be the first token.
     (
+        serde
+        $(#[$meta:meta])*
+        $vis:vis union $name:ident {
+            $(
+                $(#[$field_meta:meta])*
+                $id:literal : optional $field:ident : $ty:ty
+            ),* $(,)?
+        }
+    ) => {
+        thrift_union! {
+            @emit
+            [cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize), serde(default))]
+            [cfg_attr(feature = "serde", serde(skip))]
+            $(#[$meta])*
+            $vis union $name {
+                $(
+                    $(#[$field_meta])*
+                    $id: optional $field: $ty
+                ),*
+            }
+        }
+    };
+    // Plain form, without serde support and without the serde field attribute.
+    (
+        $(#[$meta:meta])*
+        $vis:vis union $name:ident {
+            $(
+                $(#[$field_meta:meta])*
+                $id:literal : optional $field:ident : $ty:ty
+            ),* $(,)?
+        }
+    ) => {
+        thrift_union! {
+            @emit
+            []
+            []
+            $(#[$meta])*
+            $vis union $name {
+                $(
+                    $(#[$field_meta])*
+                    $id: optional $field: $ty
+                ),*
+            }
+        }
+    };
+    // Shared implementation.
+    (
+        @emit
+        [$($container_attr:meta)?]
+        [$($skip_attr:meta)?]
         $(#[$meta:meta])*
         $vis:vis union $name:ident {
             $(
@@ -235,12 +350,18 @@ macro_rules! thrift_union {
     ) => {
         $(#[$meta])*
         #[derive(Clone, Debug, PartialEq)]
+        $(#[$container_attr])?
         #[allow(non_snake_case)]
         $vis struct $name {
             $(
                 $(#[$field_meta])*
                 $vis $field: Option<$ty>,
             )*
+            /// Exact wire bytes for the unknown union branch.
+            ///
+            /// Retained for the Thrift read/modify/write path only. It is not
+            /// part of the application-facing `serde` representation.
+            $(#[$skip_attr])?
             pub(crate) unknown_fields: $crate::wire::UnknownFields,
         }
 

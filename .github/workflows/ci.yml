@@ -51,6 +51,27 @@ jobs:
             exit 1
           fi
 
+      - name: Check optional model and observability features
+        run: |
+          set -euo pipefail
+          cargo tree -e normal,build --no-default-features -p hive_metastore --prefix none \
+            | awk '{print $1}' | sort -u > "$RUNNER_TEMP/default-deps"
+          if grep -Eq '^(serde|serde_core|tracing|tracing-core)$' "$RUNNER_TEMP/default-deps"; then
+            echo "The default feature set must not pull serde or tracing:" >&2
+            cat "$RUNNER_TEMP/default-deps" >&2
+            exit 1
+          fi
+          for feature in serde tracing; do
+            cargo tree -e normal,build --features "$feature" -p hive_metastore --prefix none \
+              | awk '{print $1}' | sort -u > "$RUNNER_TEMP/${feature}-deps"
+            if grep -Eq '^(ring|aws-lc-rs|aws-lc-sys|cc|openssl-sys|libgssapi|libgssapi-sys|gssapi|gssapi-sys|krb5|krb5-sys)$' \
+              "$RUNNER_TEMP/${feature}-deps"; then
+              echo "The ${feature} feature must stay free of C, assembly, and Kerberos dependencies:" >&2
+              cat "$RUNNER_TEMP/${feature}-deps" >&2
+              exit 1
+            fi
+          done
+
       - name: Check the core has no native Kerberos dependency
         run: |
           set -euo pipefail

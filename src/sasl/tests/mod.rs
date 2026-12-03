@@ -1,6 +1,8 @@
 mod blocking;
 mod framing;
 mod handshake;
+#[cfg(feature = "tracing")]
+mod observability;
 mod plain;
 mod support;
 

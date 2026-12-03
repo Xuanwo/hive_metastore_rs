@@ -7,6 +7,7 @@ use crate::model::Table;
 use crate::wire::thrift_struct;
 
 thrift_struct! {
+    serde
     /// `struct EnvironmentContext` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]
@@ -16,6 +17,7 @@ thrift_struct! {
 }
 
 thrift_struct! {
+    serde
     /// `struct AlterTableRequest` from the Hive 4.0.0 IDL.
     ///
     /// `expected_parameter_key` and `expected_parameter_value` implement the

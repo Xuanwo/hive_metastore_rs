@@ -155,16 +155,6 @@ async fn max_lifetime_retires_a_pooled_connection() {
     assert_eq!(server.accepts(), 2);
 }
 
-async fn exhaust_cooperative_budget() {
-    for _ in 0..128 {
-        if !tokio::task::coop::has_budget_remaining() {
-            break;
-        }
-        tokio::task::consume_budget().await;
-    }
-    assert!(!tokio::task::coop::has_budget_remaining());
-}
-
 async fn assert_server_closed_idle_connection_is_evicted(framing: Framing) {
     let server = FakeHms::start(framing).await;
     server.close_after_reply(true);
@@ -187,7 +177,7 @@ async fn assert_server_closed_idle_connection_is_evicted(framing: Framing) {
         .pool
         .take(&key)
         .expect("the read must leave one idle connection");
-    exhaust_cooperative_budget().await;
+    crate::test_support::exhaust_cooperative_budget().await;
     assert!(
         !connection.is_reusable(),
         "the liveness probe must observe EOF with no cooperative budget"

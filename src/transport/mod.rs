@@ -284,8 +284,12 @@ impl Stream {
 /// A liveness probe must reflect the socket state even when the caller has
 /// already exhausted its task budget. Tokio's readiness poll consumes that
 /// budget and would otherwise return `Pending` for a closed socket.
+#[allow(deprecated)]
 pub(crate) fn poll_once_unconstrained<F: Future>(future: F) -> Poll<F::Output> {
-    let mut future = std::pin::pin!(tokio::task::coop::unconstrained(future));
+    // `tokio::task::coop::unconstrained` is only public in newer Tokio
+    // releases. The older `task::unconstrained` spelling is the same wrapper
+    // and keeps the crate's minimal-versions check working.
+    let mut future = std::pin::pin!(tokio::task::unconstrained(future));
     future
         .as_mut()
         .poll(&mut Context::from_waker(Waker::noop()))

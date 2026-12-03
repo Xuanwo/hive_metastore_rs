@@ -75,13 +75,7 @@ async fn an_idle_probe_ignores_exhausted_cooperative_budget() {
     let (mut transport, server) = handshake_with(factory, Qop::Auth).await;
     drop(server);
 
-    for _ in 0..128 {
-        if !tokio::task::coop::has_budget_remaining() {
-            break;
-        }
-        tokio::task::consume_budget().await;
-    }
-    assert!(!tokio::task::coop::has_budget_remaining());
+    crate::test_support::exhaust_cooperative_budget().await;
     assert!(!transport.is_idle_reusable());
 }
 

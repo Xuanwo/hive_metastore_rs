@@ -39,10 +39,9 @@ pub use framed::{FrameReader, Framed};
 #[cfg(feature = "tls")]
 pub use tls::{ClientIdentity, TlsConfig};
 
-use std::future::Future;
-use std::io;
+use std::io::{self, Read};
 use std::pin::Pin;
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll};
 
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -257,24 +256,66 @@ enum Stream {
     Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
 }
 
+/// Borrows the socket as a non-blocking `std::net::TcpStream` for a single
+/// OS-level `peek` or `read`.
+///
+/// The Tokio readiness cache can lag the kernel (a peer FIN may already be in
+/// the socket while the reactor has not delivered a readiness event). A probe
+/// that waits for readiness would then report `Pending` for a closed socket.
+/// The native handle performs the syscall directly; `ManuallyDrop` keeps the
+/// Tokio stream as the owner of the file descriptor or socket handle.
+#[cfg(unix)]
+fn with_native_stream<R>(
+    stream: &TcpStream,
+    visit: impl FnOnce(&mut std::net::TcpStream) -> io::Result<R>,
+) -> io::Result<R> {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+
+    // SAFETY: The borrowed std handle is never dropped (ManuallyDrop), so the
+    // underlying descriptor remains owned by the Tokio stream for its whole
+    // lifetime.
+    let mut native = std::mem::ManuallyDrop::new(unsafe {
+        std::net::TcpStream::from_raw_fd(stream.as_raw_fd())
+    });
+    visit(&mut native)
+}
+
+/// Windows variant of [`with_native_stream`].
+#[cfg(windows)]
+fn with_native_stream<R>(
+    stream: &TcpStream,
+    visit: impl FnOnce(&mut std::net::TcpStream) -> io::Result<R>,
+) -> io::Result<R> {
+    use std::os::windows::io::{AsRawSocket, FromRawSocket};
+
+    // SAFETY: The borrowed std handle is never dropped (ManuallyDrop), so the
+    // underlying socket remains owned by the Tokio stream for its whole
+    // lifetime.
+    let mut native = std::mem::ManuallyDrop::new(unsafe {
+        std::net::TcpStream::from_raw_socket(stream.as_raw_socket())
+    });
+    visit(&mut native)
+}
+
 impl Stream {
     /// Returns whether the socket has no pending readable state and is still
     /// open.
     ///
-    /// Plain TCP uses `peek`, so application bytes are never consumed. TLS
-    /// feeds locally available encrypted records to rustls in bounded chunks
-    /// and inspects its buffered plaintext state; application plaintext is
-    /// never consumed by the probe.
+    /// Plain TCP is checked with a direct non-blocking OS `peek`, so the
+    /// result is not gated on the Tokio readiness cache and never consumes
+    /// application bytes. TLS feeds locally available encrypted records to
+    /// rustls in bounded chunks and inspects its buffered plaintext state;
+    /// application plaintext is never consumed by the probe.
     fn is_idle_reusable(&mut self) -> bool {
         match self {
             Stream::Plain(stream) => {
                 let mut byte = [0u8; 1];
-                let mut buf = ReadBuf::new(&mut byte);
-                // `poll_peek` clears a stale readiness event and retries the
-                // kernel peek, so a Ready result reflects locally available
-                // bytes or EOF. It never consumes application bytes.
-                poll_once_unconstrained(std::future::poll_fn(|cx| stream.poll_peek(cx, &mut buf)))
-                    .is_pending()
+                match with_native_stream(stream, |native| native.peek(&mut byte)) {
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => true,
+                    Ok(0) => false,
+                    Ok(_) => false,
+                    Err(_) => false,
+                }
             }
             #[cfg(feature = "tls")]
             Stream::Tls(stream) => tls_idle_reusable(stream),
@@ -313,63 +354,46 @@ fn tls_idle_reusable(stream: &mut tokio_rustls::client::TlsStream<TcpStream>) ->
     let mut encrypted = [0u8; 4096];
     let mut filled = 0;
     let mut consumed = 0;
-    while inspected < MAX_IDLE_TLS_PROBE_BYTES {
-        if consumed == filled {
-            let mut buf = ReadBuf::new(&mut encrypted);
-            match poll_once_unconstrained(std::future::poll_fn(|cx| {
-                Pin::new(&mut *tcp).poll_read(cx, &mut buf)
-            })) {
-                Poll::Pending => return true,
-                Poll::Ready(Err(_)) => return false,
-                Poll::Ready(Ok(())) => {
-                    let read = buf.filled().len();
-                    if read == 0 {
-                        return false;
-                    }
-                    inspected += read;
-                    filled = read;
-                    consumed = 0;
-                }
+    loop {
+        if consumed < filled {
+            let mut cursor = std::io::Cursor::new(&encrypted[consumed..filled]);
+            let read_tls = match session.read_tls(&mut cursor) {
+                Ok(read) => read,
+                Err(_) => return false,
+            };
+            consumed += read_tls;
+            if read_tls == 0 {
+                // No progress means this connection cannot be probed safely.
+                return false;
+            }
+            if session.process_new_packets().is_err() {
+                return false;
+            }
+            match session.reader().into_first_chunk() {
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
+                Ok([]) => return false,
+                Ok(_) | Err(_) => return false,
+            }
+            continue;
+        }
+
+        // Every byte already read from TCP has been fed to rustls before the
+        // cap is consulted, so returning reusable here never discards bytes.
+        if inspected >= MAX_IDLE_TLS_PROBE_BYTES {
+            return true;
+        }
+
+        match with_native_stream(tcp, |native| native.read(&mut encrypted)) {
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => return true,
+            Err(_) => return false,
+            Ok(0) => return false,
+            Ok(read) => {
+                inspected += read;
+                filled = read;
+                consumed = 0;
             }
         }
-
-        let mut cursor = std::io::Cursor::new(&encrypted[consumed..filled]);
-        let read_tls = match session.read_tls(&mut cursor) {
-            Ok(read) => read,
-            Err(_) => return false,
-        };
-        consumed += read_tls;
-        if read_tls == 0 {
-            // No progress means this connection cannot be probed safely.
-            return false;
-        }
-        if session.process_new_packets().is_err() {
-            return false;
-        }
-        match session.reader().into_first_chunk() {
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
-            Ok([]) => return false,
-            Ok(_) | Err(_) => return false,
-        }
     }
-
-    true
-}
-
-/// Polls `future` exactly once without Tokio's cooperative budget.
-///
-/// A liveness probe must reflect the socket state even when the caller has
-/// already exhausted its task budget. Tokio's readiness poll consumes that
-/// budget and would otherwise return `Pending` for a closed socket.
-#[allow(deprecated)]
-pub(crate) fn poll_once_unconstrained<F: Future>(future: F) -> Poll<F::Output> {
-    // `tokio::task::coop::unconstrained` is only public in newer Tokio
-    // releases. The older `task::unconstrained` spelling is the same wrapper
-    // and keeps the crate's minimal-versions check working.
-    let mut future = std::pin::pin!(tokio::task::unconstrained(future));
-    future
-        .as_mut()
-        .poll(&mut Context::from_waker(Waker::noop()))
 }
 
 impl Transport {
@@ -736,5 +760,45 @@ mod tests {
             err.config_error(),
             Some(ConfigError::ZeroMaxFrameSize)
         ));
+    }
+}
+
+#[cfg(test)]
+mod native_eof_tests {
+    use super::Stream;
+    use std::io::ErrorKind;
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn peer_close_present_in_kernel_before_reactor_notification() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let native = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        native.set_nonblocking(true).unwrap();
+        let tokio_socket = tokio::net::TcpStream::from_std(native.try_clone().unwrap()).unwrap();
+        let mut stream = Stream::Plain(tokio_socket);
+        assert!(stream.is_idle_reusable(), "quiet open socket is reusable");
+
+        peer.shutdown(Shutdown::Write).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut probe = [0];
+        loop {
+            match native.peek(&mut probe) {
+                Ok(0) => break,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "FIN did not reach the kernel");
+                    std::thread::yield_now();
+                }
+                result => panic!("expected quiet socket followed by FIN, got {result:?}"),
+            }
+        }
+
+        // No await or other Tokio task has run since the peer closed its write
+        // half, so the Tokio readiness cache cannot have been updated.
+        assert!(
+            !stream.is_idle_reusable(),
+            "the checkout probe must discard the socket after native peek sees EOF"
+        );
     }
 }

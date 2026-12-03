@@ -1714,6 +1714,24 @@ impl Client {
                 reason = "stale",
                 "hms.pool.evicted"
             );
+            // A probe can spend setup budget even when it decides to discard.
+            // Stop before another checkout candidate or before dialing.
+            if deadline_expired(setup_deadline, self.inner.now()) {
+                return Err(Error::from(TimeoutError::new(
+                    TimeoutStage::Connect,
+                    format!(
+                        "the connect deadline expired while checking idle connections to \
+                         {endpoint}"
+                    ),
+                )));
+            }
+        }
+
+        if deadline_expired(setup_deadline, self.inner.now()) {
+            return Err(Error::from(TimeoutError::new(
+                TimeoutStage::Connect,
+                format!("the connect deadline expired before dialing {endpoint}"),
+            )));
         }
 
         let kind =

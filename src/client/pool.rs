@@ -100,18 +100,15 @@ impl Pool {
         let now = self.clock.now();
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
         let idle = state.get_mut(key)?;
-        let mut selected = None;
-        while let Some(entry) = idle.pop() {
-            if self.is_expired(&entry, now) {
-                continue;
-            }
-            selected = Some(entry.connection);
-            break;
-        }
+        // Prune every expired entry, not only the newest ones visited before
+        // the first live connection. Otherwise an expired socket can stay
+        // hidden behind a live LIFO entry and remain in the pool indefinitely.
+        self.prune_expired(idle, now);
+        let connection = idle.pop().map(|entry| entry.connection);
         if idle.is_empty() {
             state.remove(key);
         }
-        let connection = selected?;
+        let connection = connection?;
         debug_assert!(
             connection.is_clean(),
             "a dirty connection must never be in the idle pool"
@@ -140,10 +137,16 @@ impl Pool {
         {
             return;
         }
+        // A zero idle TTL means the connection must be closed immediately, not
+        // stored and pruned on the next checkout.
+        if self.idle_timeout.is_some_and(|timeout| timeout.is_zero()) {
+            return;
+        }
 
         let key = connection.key().clone();
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
         let idle = state.entry(key).or_default();
+        self.prune_expired(idle, now);
         if idle.len() < self.max_idle {
             idle.push(IdleConnection {
                 connection,
@@ -166,6 +169,10 @@ impl Pool {
             .max_lifetime
             .is_some_and(|lifetime| expired(entry.connection.created_at(), lifetime, now));
         idle_expired || lifetime_expired
+    }
+
+    fn prune_expired(&self, idle: &mut Vec<IdleConnection>, now: Instant) {
+        idle.retain(|entry| !self.is_expired(entry, now));
     }
 }
 
@@ -329,5 +336,56 @@ mod tests {
         clock.advance(Duration::from_secs(9));
         pool.put(connection);
         assert!(pool.take(&key).is_some());
+    }
+
+    #[tokio::test]
+    async fn zero_idle_timeout_drops_immediately() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let endpoint = Endpoint::new("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let clock = test_clock();
+        let pool = Pool::new(4, Some(Duration::ZERO), None, clock.clone());
+
+        pool.put(connected(&endpoint, clock.now()).await);
+        assert!(pool.state.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn expired_entries_behind_a_live_connection_are_pruned_on_take() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let endpoint = Endpoint::new("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let key = PoolKey::new(
+            endpoint.clone(),
+            ConnectionIdentity::new(Arc::from("noauth"), None),
+        );
+        let clock = test_clock();
+        let pool = Pool::new(4, Some(Duration::from_secs(10)), None, clock.clone());
+
+        pool.put(connected(&endpoint, clock.now()).await);
+        clock.advance(Duration::from_secs(5));
+        pool.put(connected(&endpoint, clock.now()).await);
+        for _ in 0..5 {
+            clock.advance(Duration::from_secs(1));
+            pool.put(pool.take(&key).unwrap());
+        }
+
+        assert_eq!(pool.state.lock().unwrap().get(&key).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn expired_entries_are_pruned_when_putting_a_live_connection() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let endpoint = Endpoint::new("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let key = PoolKey::new(
+            endpoint.clone(),
+            ConnectionIdentity::new(Arc::from("noauth"), None),
+        );
+        let clock = test_clock();
+        let pool = Pool::new(4, Some(Duration::from_secs(10)), None, clock.clone());
+
+        pool.put(connected(&endpoint, clock.now()).await);
+        clock.advance(Duration::from_secs(11));
+        pool.put(connected(&endpoint, clock.now()).await);
+
+        assert_eq!(pool.state.lock().unwrap().get(&key).unwrap().len(), 1);
     }
 }

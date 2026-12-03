@@ -37,6 +37,7 @@ pub use framed::{FrameReader, Framed};
 #[cfg(feature = "tls")]
 pub use tls::{ClientIdentity, TlsConfig};
 
+use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
@@ -264,13 +265,30 @@ impl Stream {
     fn is_idle_reusable(&mut self) -> bool {
         let mut byte = [0u8; 1];
         let mut buf = ReadBuf::new(&mut byte);
-        let mut cx = Context::from_waker(Waker::noop());
         match self {
-            Stream::Plain(stream) => stream.poll_peek(&mut cx, &mut buf).is_pending(),
+            Stream::Plain(stream) => {
+                poll_once_unconstrained(std::future::poll_fn(|cx| stream.poll_peek(cx, &mut buf)))
+                    .is_pending()
+            }
             #[cfg(feature = "tls")]
-            Stream::Tls(stream) => Pin::new(stream).poll_read(&mut cx, &mut buf).is_pending(),
+            Stream::Tls(stream) => poll_once_unconstrained(std::future::poll_fn(|cx| {
+                Pin::new(stream.as_mut()).poll_read(cx, &mut buf)
+            }))
+            .is_pending(),
         }
     }
+}
+
+/// Polls `future` exactly once without Tokio's cooperative budget.
+///
+/// A liveness probe must reflect the socket state even when the caller has
+/// already exhausted its task budget. Tokio's readiness poll consumes that
+/// budget and would otherwise return `Pending` for a closed socket.
+pub(crate) fn poll_once_unconstrained<F: Future>(future: F) -> Poll<F::Output> {
+    let mut future = std::pin::pin!(tokio::task::coop::unconstrained(future));
+    future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
 }
 
 impl Transport {

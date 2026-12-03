@@ -5,7 +5,6 @@ use std::fmt;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Waker};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -290,10 +289,10 @@ impl SaslTransport {
     pub(crate) fn is_idle_reusable(&mut self) -> bool {
         let mut byte = [0u8; 1];
         let mut buf = ReadBuf::new(&mut byte);
-        let mut cx = Context::from_waker(Waker::noop());
-        Pin::new(self.io.as_mut())
-            .poll_read(&mut cx, &mut buf)
-            .is_pending()
+        crate::transport::poll_once_unconstrained(std::future::poll_fn(|cx| {
+            Pin::new(self.io.as_mut()).poll_read(cx, &mut buf)
+        }))
+        .is_pending()
     }
 
     /// Shuts down the underlying connection.

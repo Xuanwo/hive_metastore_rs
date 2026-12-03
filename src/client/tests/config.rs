@@ -116,6 +116,20 @@ fn zero_max_connections_per_endpoint_fails_build() {
 }
 
 #[test]
+fn oversized_max_connections_per_endpoint_fails_build() {
+    let error = Client::builder()
+        .uri(URI)
+        .max_connections_per_endpoint(tokio::sync::Semaphore::MAX_PERMITS + 1)
+        .build()
+        .expect_err("a limit above Semaphore::MAX_PERMITS must fail at build");
+    assert!(matches!(
+        error.config_error(),
+        Some(ConfigError::MaxConnectionsPerEndpointTooLarge { max })
+            if *max == tokio::sync::Semaphore::MAX_PERMITS
+    ));
+}
+
+#[test]
 fn sasl_config_alone_selects_the_sasl_transport() {
     let client = Client::builder()
         .uri(URI)

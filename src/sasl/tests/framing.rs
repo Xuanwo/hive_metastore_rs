@@ -65,6 +65,27 @@ async fn an_idle_authenticated_transport_detects_a_peer_close() {
 }
 
 #[tokio::test]
+async fn an_idle_probe_ignores_exhausted_cooperative_budget() {
+    let factory = Arc::new(MockFactory::new(
+        "MOCK",
+        b"".to_vec(),
+        vec![b"final".to_vec()],
+        Qop::Auth,
+    ));
+    let (mut transport, server) = handshake_with(factory, Qop::Auth).await;
+    drop(server);
+
+    for _ in 0..128 {
+        if !tokio::task::coop::has_budget_remaining() {
+            break;
+        }
+        tokio::task::consume_budget().await;
+    }
+    assert!(!tokio::task::coop::has_budget_remaining());
+    assert!(!transport.is_idle_reusable());
+}
+
+#[tokio::test]
 async fn auth_int_wraps_and_unwraps_records() {
     let factory = Arc::new(MockFactory::new(
         "MOCK",

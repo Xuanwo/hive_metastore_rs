@@ -387,7 +387,8 @@ impl ClientBuilder {
     /// Idle pooled connections do not hold a slot, so a waiter can check one
     /// out as soon as it is returned. This prevents a burst of concurrent
     /// requests from opening an unbounded number of sockets. The default is
-    /// unlimited; zero is rejected by [`ClientBuilder::build`].
+    /// unlimited; zero and values above `tokio::sync::Semaphore::MAX_PERMITS`
+    /// are rejected by [`ClientBuilder::build`].
     pub fn max_connections_per_endpoint(mut self, max_connections: usize) -> Self {
         self.max_connections_per_endpoint = Some(max_connections);
         self
@@ -497,8 +498,17 @@ impl ClientBuilder {
         validate_timeout("connect_timeout", connect_timeout)?;
         validate_timeout("attempt_timeout", attempt_timeout)?;
         validate_timeout("request_timeout", request_timeout)?;
-        if max_connections_per_endpoint == Some(0) {
-            return Err(Error::from(ConfigError::ZeroMaxConnectionsPerEndpoint));
+        if let Some(limit) = max_connections_per_endpoint {
+            if limit == 0 {
+                return Err(Error::from(ConfigError::ZeroMaxConnectionsPerEndpoint));
+            }
+            if limit > Semaphore::MAX_PERMITS {
+                return Err(Error::from(
+                    ConfigError::MaxConnectionsPerEndpointTooLarge {
+                        max: Semaphore::MAX_PERMITS,
+                    },
+                ));
+            }
         }
 
         if let Some(ugi) = &ugi {
@@ -1489,6 +1499,17 @@ impl Client {
             }
             None => None,
         };
+
+        // Waiting for a permit is part of connection setup. Tokio's deadline
+        // may race with a permit becoming available, so check the setup
+        // deadline again before taking a pooled connection or dialing. This
+        // keeps an expired connect phase from ever reaching a request send.
+        if deadline_expired(setup_deadline, self.inner.now()) {
+            return Err(Error::from(TimeoutError::new(
+                TimeoutStage::Connect,
+                format!("the connect deadline expired before connecting to {endpoint}"),
+            )));
+        }
 
         // A pooled connection may have been closed by the server or by a load
         // balancer while it was idle. Discard every stale socket before the

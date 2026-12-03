@@ -155,6 +155,16 @@ async fn max_lifetime_retires_a_pooled_connection() {
     assert_eq!(server.accepts(), 2);
 }
 
+async fn exhaust_cooperative_budget() {
+    for _ in 0..128 {
+        if !tokio::task::coop::has_budget_remaining() {
+            break;
+        }
+        tokio::task::consume_budget().await;
+    }
+    assert!(!tokio::task::coop::has_budget_remaining());
+}
+
 async fn assert_server_closed_idle_connection_is_evicted(framing: Framing) {
     let server = FakeHms::start(framing).await;
     server.close_after_reply(true);
@@ -169,6 +179,20 @@ async fn assert_server_closed_idle_connection_is_evicted(framing: Framing) {
     // Let the client observe the FIN that the fake server queued before it
     // signaled the close.
     tokio::task::yield_now().await;
+
+    let endpoint = &client.endpoints()[0];
+    let key = crate::client::pool::PoolKey::new(endpoint.clone(), client.inner.identity.clone());
+    let mut connection = client
+        .inner
+        .pool
+        .take(&key)
+        .expect("the read must leave one idle connection");
+    exhaust_cooperative_budget().await;
+    assert!(
+        !connection.is_reusable(),
+        "the liveness probe must observe EOF with no cooperative budget"
+    );
+    client.inner.pool.put(connection);
 
     write_once(&client, "mutation")
         .await
@@ -215,4 +239,75 @@ async fn max_connections_per_endpoint_bounds_concurrent_connections() {
 
     assert_eq!(server.accepts(), 1);
     assert_eq!(server.max_active_connections(), 1);
+}
+
+#[tokio::test]
+async fn checkout_deadline_is_enforced_after_waiting_for_a_permit() {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Waker};
+
+    let server = FakeHms::start(Framing::Buffered).await;
+    let client = builder(&[&server.uri()])
+        .max_connections_per_endpoint(1)
+        .connect_timeout(Duration::from_millis(10))
+        .build()
+        .expect("client");
+    let endpoint = &client.endpoints()[0];
+    let holder = client.acquire(endpoint, None).await.expect("holder");
+    let mut request = pin!(write_once(&client, "after checkout deadline"));
+    assert!(
+        request
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    client.inner.pool.put(holder);
+
+    let error = request
+        .await
+        .expect_err("the expired setup deadline must stop the request");
+    assert!(error.is_timeout());
+    assert_eq!(server.write_calls(), 0);
+}
+
+#[tokio::test]
+async fn permit_survives_cancelling_waiter_and_holder() {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Waker};
+
+    let server = FakeHms::start(Framing::Buffered).await;
+    let client = builder(&[&server.uri()])
+        .max_connections_per_endpoint(1)
+        .build()
+        .expect("client");
+    let hang_reached = server.hang_notified();
+    let holder = tokio::spawn({
+        let client = client.clone();
+        async move {
+            client
+                .execute::<super::models::TestArgs, super::models::VoidResult>(
+                    "hang",
+                    &super::models::args("held"),
+                    crate::client::RpcSemantics::Mutating,
+                )
+                .await
+        }
+    });
+    hang_reached.await;
+    {
+        let mut waiter = pin!(echo(&client, "waiter"));
+        assert!(
+            waiter
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    }
+    holder.abort();
+    assert!(holder.await.unwrap_err().is_cancelled());
+    assert_eq!(echo(&client, "fresh").await.expect("fresh echo"), "fresh");
+    assert_eq!(server.accepts(), 2);
 }

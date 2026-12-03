@@ -43,40 +43,59 @@
 //! retried automatically after request bytes may have reached a server. A
 //! post-send disconnect or timeout returns
 //! [`UncertainOutcome`](crate::error::UncertainOutcome). Replaying one of these
-//! requests is not a harmless probe: reconcile the server state first.
+//! requests is not a harmless probe: reconcile the server state first, and do
+//! not wrap them in an automatic replay loop.
 //!
 //! - `open_txns`: the server may have allocated transaction IDs whose reply
 //!   was lost. Replaying opens additional transactions, consumes the
 //!   open-transaction budget, and emits another `OPEN_TXN` listener event for
-//!   every new transaction. It does not recover the lost IDs. Use an
-//!   administrative channel that exposes `get_open_txns_info` to find the
-//!   extra transactions by user, host, and start time, then abort them;
-//!   otherwise wait for `hive.txn.timeout`. Never reuse an ID that was not
+//!   every new transaction. It does not recover the lost IDs.
+//!   `get_open_txns_info` exposes user, hostname, and start time, but those
+//!   fields are not unique: concurrent `open_txns` calls can have the same
+//!   values. Use a unique
+//!   `agent_info` per request or an application-side ledger to correlate a
+//!   lost call, and abort only transaction IDs positively identified as
+//!   allocated by that request. Do not abort every ID matching user, host, and
+//!   time, because that can abort another caller's transaction. If attribution
+//!   cannot be established, leave the extra transactions to
+//!   `hive.txn.timeout`; they hold no locks. Never reuse an ID that was not
 //!   returned.
-//! - `commit_txn` without replication fields: Hive 4 keeps the transaction row
-//!   and treats a replay as a no-op success when the transaction is already
-//!   committed. Hive 2.3 and 3.1.3 delete the transaction row on commit, so a
-//!   replay can return
+//! - `commit_txn` without replication fields: the final transaction state is
+//!   authoritative. Hive 4 keeps the transaction row and treats a replay as a
+//!   no-op success when the transaction is already committed. Hive 2.3 and
+//!   3.1.3 delete the transaction row on commit, so a replay can return
 //!   [`NoSuchTxnException`](crate::error::ServerError::NoSuchTxnException)
-//!   even when the original commit succeeded. This is especially visible
-//!   for an empty transaction that wrote no completed components. The
-//!   exception does not prove the commit failed. Reconcile the application data
-//!   and the released locks ([`Client::show_locks`]) before deciding whether
-//!   to retry or start new work.
+//!   even when the original commit succeeded. This is especially
+//!   visible for an empty transaction that wrote no completed components. Avoid
+//!   automatic replay; reconcile the application data and the released locks
+//!   ([`Client::show_locks`]) before deciding whether to replay or start new
+//!   work.
 //! - `commit_txn` with
 //!   [`repl_last_id_info`](CommitTxnRequest::repl_last_id_info): Hive 4 applies
 //!   the replication marker before checking whether the transaction is already
 //!   committed. Replaying a stale request can move a database, table, or
 //!   partition `repl.last.id` backwards even though the transaction commit is
-//!   otherwise a no-op. Read the current marker and skip the replay when it is
-//!   already at or beyond the requested value. The `repl_policy`/`txn_type`
-//!   replication mapping makes the transaction commit itself idempotent, but it
-//!   does not protect `repl_last_id_info`.
-//! - `abort_txn`: Hive retains an aborted transaction row until its cleaner
-//!   removes it and treats a replay while it is retained as success. A
+//!   otherwise a no-op. Reading the marker alone cannot protect the replay: a
+//!   concurrent writer can advance it after the read and before the replayed
+//!   commit writes the old value. Replay a replication commit only when every
+//!   writer of that marker is serialized, and reconcile and verify the marker
+//!   under that same serialization; otherwise do not replay. The
+//!   `repl_policy`/`txn_type` replication mapping makes the transaction commit
+//!   itself idempotent, but it does not protect `repl_last_id_info`.
+//! - `abort_txn`: the final transaction state is authoritative. Hive retains
+//!   an aborted transaction row until its cleaner removes it and treats a
+//!   replay while it is retained as success. A
 //!   [`NoSuchTxnException`](crate::error::ServerError::NoSuchTxnException)
 //!   after an uncertain abort means the transaction was committed, expired and
 //!   was cleaned, or never existed, so reconcile before acting on the result.
+//!
+//! Listener delivery is separate from the final state. `ABORT_TXN` on Hive
+//! 3.1.3/4 and `COMMIT_TXN` on Hive 4 may be delivered more than once across
+//! attempts. Consumers must key callbacks by transaction ID and make the
+//! handler idempotent. Duplicate callbacks are safe only when repeated
+//! handling does not repeat non-idempotent external effects; the final
+//! transaction state and application data decide whether the transaction
+//! committed or aborted, not the callback count.
 //!
 //! A declared server exception is a complete reply, not an uncertain outcome.
 //! Hive declares `NoSuchTxnException` for `commit_txn` and `abort_txn`,
@@ -207,7 +226,9 @@ impl Client {
     /// opens additional transactions and emits another `OPEN_TXN` listener
     /// event for each one; it does not recover the lost IDs. See the
     /// [module documentation](self#retry-and-uncertain-outcomes) for
-    /// reconciliation options.
+    /// reconciliation options. User, hostname, and start time from
+    /// `get_open_txns_info` can match several concurrent calls; abort only IDs
+    /// positively attributed to the lost request, or allow timeout.
     pub async fn open_txns(&self, request: &OpenTxnRequest) -> Result<OpenTxnsResponse> {
         let args = OpenTxnsArgs {
             request: request.clone(),
@@ -245,10 +266,15 @@ impl Client {
     /// fields are Hive 4 additions and are omitted when unset.
     ///
     /// This RPC is mutating and is never retried automatically after request
-    /// bytes may have reached the server. If it returns
-    /// [`UncertainOutcome`](crate::error::UncertainOutcome), reconcile the
-    /// application data, released locks, and any replication marker before
-    /// replaying; see the
+    /// bytes may have reached the server. After an
+    /// [`UncertainOutcome`](crate::error::UncertainOutcome), the final
+    /// transaction state is authoritative. Avoid automatic replay and
+    /// reconcile the application data, released locks, and any replication
+    /// marker first. Listener callbacks are separate and at-least-once:
+    /// `COMMIT_TXN` on Hive 4 may be observed more than once across attempts,
+    /// so make consumers idempotent. A replication marker read alone cannot
+    /// protect a replay from a concurrent writer; serialize all writers or do
+    /// not replay. See the
     /// [module documentation](self#retry-and-uncertain-outcomes) for the
     /// version and request constraints.
     pub async fn commit_txn(&self, request: &CommitTxnRequest) -> Result<()> {
@@ -277,9 +303,11 @@ impl Client {
     /// when unset.
     ///
     /// This RPC is mutating and is never retried automatically after request
-    /// bytes may have reached the server. If it returns
-    /// [`UncertainOutcome`](crate::error::UncertainOutcome), a caller-directed
-    /// replay is safe because Hive makes a repeated abort idempotent. See the
+    /// bytes may have reached the server. After an
+    /// [`UncertainOutcome`](crate::error::UncertainOutcome), the final
+    /// transaction state is authoritative. Replaying while it is still open
+    /// aborts it and can emit `ABORT_TXN` on Hive 3.1.3/4; callbacks are
+    /// at-least-once and must be idempotent. See the
     /// [module documentation](self#retry-and-uncertain-outcomes) for what a
     /// `NoSuchTxnException` means after an uncertain abort.
     pub async fn abort_txn(&self, request: &AbortTxnRequest) -> Result<()> {
@@ -303,9 +331,11 @@ impl Client {
     /// unset filter does not restrict the result. Set one or more to avoid
     /// reading locks owned by unrelated work. `transaction_id` filters only on
     /// Hive 4; Hive 2.3 and 3.1.3 ignore that unknown field and return the locks
-    /// matching the other filters. `is_extended` is not a filter: Hive 2.3.7,
-    /// 3.1.3, and 4.0.0 ignore it and already populate the extended response
-    /// fields.
+    /// matching the other filters. On Hive 2.3.7 and 3.1.3, an empty-string
+    /// database, table, or partition filter is also ignored; Hive 4 applies it
+    /// as a literal filter. Leave a filter unset to mean no restriction.
+    /// `is_extended` is not a filter: Hive 2.3.7, 3.1.3, and 4.0.0 ignore it
+    /// and already populate the extended response fields.
     ///
     /// This RPC is read-only, so automatic failover and retry are safe. The
     /// request is not catalog-scoped: pass the raw database name, not a

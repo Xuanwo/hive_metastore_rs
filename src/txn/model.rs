@@ -668,11 +668,14 @@ thrift_struct! {
     /// `struct ShowLocksRequest` from the Hive 4.0.0 IDL.
     ///
     /// `db_name`, `table_name`, and `partition_name` are exact filters; an
-    /// unset filter does not restrict the result. `transaction_id` is a Hive 4
-    /// filter; Hive 2.3.7 and 3.1.3 do not define that field, ignore it on the
-    /// wire, and return the locks matching the other filters. `is_extended` is
-    /// a request flag rather than a filter: Hive 2.3.7, 3.1.3, and 4.0.0 ignore
-    /// it and already populate the extended response fields.
+    /// unset filter does not restrict the result. Hive 2.3.7 and 3.1.3 ignore
+    /// an empty-string database, table, or partition filter, while Hive 4
+    /// applies it as a literal filter. Leave a filter unset to mean no
+    /// restriction. `transaction_id` is a Hive 4 filter; Hive 2.3.7 and 3.1.3
+    /// do not define that field, ignore it on the wire, and return the locks
+    /// matching the other filters. `is_extended` is a request flag rather than
+    /// a filter: Hive 2.3.7, 3.1.3, and 4.0.0 ignore it and already populate
+    /// the extended response fields.
     ///
     /// The request is not catalog-scoped: Hive stores and filters the raw
     /// `dbname` value, and the IDL has no catalog field. Pass the database name

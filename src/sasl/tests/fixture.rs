@@ -1,0 +1,92 @@
+//! Deterministic in-memory transport transcript for the SASL state machine.
+//!
+//! The server side is a fixed script over a Tokio duplex stream. No socket,
+//! Kerberos credential, or external service is involved.
+
+use std::sync::Arc;
+
+use tokio::io::duplex;
+
+use super::support::*;
+use crate::sasl::{LinkSecurity, Qop, SaslConfig, SaslTransport};
+
+#[tokio::test]
+async fn multi_round_handshake_then_representative_received_records() {
+    let (client_io, mut server) = duplex(64 * 1024);
+    let factory = Arc::new(MockFactory::new(
+        "MOCK",
+        b"initial".to_vec(),
+        vec![b"response-1".to_vec(), b"final-token".to_vec()],
+        Qop::AuthInt,
+    ));
+    let config = SaslConfig::from_shared(factory.clone());
+
+    let server_task = tokio::spawn(async move {
+        expect_start(&mut server, "MOCK").await;
+
+        let (status, payload) = read_handshake_message(&mut server).await;
+        assert_eq!(status, OK);
+        assert_eq!(payload, b"initial");
+
+        write_handshake_message(&mut server, OK, b"challenge-1").await;
+        let (status, payload) = read_handshake_message(&mut server).await;
+        assert_eq!(status, OK);
+        assert_eq!(payload, b"response-1");
+
+        write_handshake_message(&mut server, OK, b"challenge-2").await;
+        let (status, payload) = read_handshake_message(&mut server).await;
+        assert_eq!(status, COMPLETE);
+        assert_eq!(payload, b"final-token");
+        write_handshake_message(&mut server, COMPLETE, b"").await;
+
+        let records: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            b"one-record".to_vec(),
+            vec![0x00, 0xff, 0x7f, b'b', b'i', b'n', b'a', b'r', b'y'],
+            vec![b'x'; 8 * 1024],
+        ];
+        for record in &records {
+            let mut protected = Vec::with_capacity(record.len() + 1);
+            protected.push(0xa1);
+            protected.extend_from_slice(record);
+            write_frame(&mut server, &protected).await;
+        }
+
+        assert_eq!(read_frame(&mut server).await, b"\xa1client-record");
+    });
+
+    let mut transport = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .expect("complete the scripted handshake");
+    assert_eq!(transport.qop(), Qop::AuthInt);
+
+    for expected in [
+        b"".as_slice(),
+        b"one-record".as_slice(),
+        &[0x00, 0xff, 0x7f, b'b', b'i', b'n', b'a', b'r', b'y'],
+        &[b'x'; 8 * 1024],
+    ] {
+        assert_eq!(
+            transport
+                .receive_message()
+                .await
+                .expect("receive the next scripted record"),
+            expected
+        );
+    }
+
+    transport
+        .send_message(b"client-record")
+        .await
+        .expect("send one authenticated record");
+    server_task.await.expect("server script");
+
+    assert_eq!(factory.sessions(), 1);
+    assert_eq!(factory.unwraps(), 4);
+    assert_eq!(factory.wraps(), 1);
+}

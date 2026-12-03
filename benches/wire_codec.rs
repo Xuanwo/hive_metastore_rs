@@ -68,22 +68,18 @@ fn partitions(count: usize) -> Vec<Partition> {
         .collect()
 }
 
-fn wide_table(columns: usize, parameters: usize) -> Table {
-    let mut table = Table::builder("analytics", "wide_events")
+fn wide_column_table(columns: usize) -> Table {
+    Table::builder("analytics", "wide_events")
         .owner("data-platform")
         .create_time(1_700_000_000)
-        .sd(storage_descriptor(columns, parameters))
+        .sd(storage_descriptor(columns, 0))
         .partition_keys(vec![
             FieldSchema::new("dt", "string"),
             FieldSchema::new("region", "string"),
         ])
         .table_type("EXTERNAL_TABLE")
         .cat_name("hive")
-        .build();
-    table.parameters = (0..parameters)
-        .map(|index| (format!("table.parameter.{index:05}"), "value".to_owned()))
-        .collect();
-    table
+        .build()
 }
 
 fn parameter_map_table(parameters: usize) -> Table {
@@ -103,31 +99,34 @@ fn parameter_map_table(parameters: usize) -> Table {
 
 #[divan::bench]
 fn encode_get_partitions_1k(bencher: Bencher) {
-    let partitions = partitions(1_000);
+    let limits = limits();
+    let reply = internals::prepare_get_partitions_reply(partitions(1_000));
     bencher.bench(|| {
-        internals::encode_get_partitions_reply(black_box(&partitions), limits())
+        internals::encode_get_partitions_reply(black_box(&reply), limits)
             .expect("encode 1k partitions")
     });
 }
 
 #[divan::bench]
 fn encode_get_partitions_10k(bencher: Bencher) {
-    let partitions = partitions(10_000);
+    let limits = limits();
+    let reply = internals::prepare_get_partitions_reply(partitions(10_000));
     bencher.bench(|| {
-        internals::encode_get_partitions_reply(black_box(&partitions), limits())
+        internals::encode_get_partitions_reply(black_box(&reply), limits)
             .expect("encode 10k partitions")
     });
 }
 
 fn decode_partitions(bencher: Bencher, count: usize) {
+    let limits = limits();
     let runtime = runtime();
-    let payload =
-        internals::encode_get_partitions_reply(&partitions(count), limits()).expect("encode reply");
+    let reply = internals::prepare_get_partitions_reply(partitions(count));
+    let payload = internals::encode_get_partitions_reply(&reply, limits).expect("encode reply");
     bencher.bench(|| {
         runtime
             .block_on(internals::decode_get_partitions_reply(
                 black_box(&payload),
-                limits(),
+                limits,
             ))
             .expect("decode reply")
     });
@@ -145,21 +144,23 @@ fn decode_get_partitions_10k(bencher: Bencher) {
 
 #[divan::bench]
 fn encode_wide_table(bencher: Bencher) {
-    let table = wide_table(512, 2_048);
+    let limits = limits();
+    let reply = internals::prepare_get_table_reply(wide_column_table(512));
     bencher.bench(|| {
-        internals::encode_get_table_reply(black_box(&table), limits()).expect("encode wide table")
+        internals::encode_get_table_reply(black_box(&reply), limits).expect("encode wide table")
     });
 }
 
-fn decode_wide_table(bencher: Bencher, columns: usize, parameters: usize) {
+fn decode_wide_table(bencher: Bencher, columns: usize) {
+    let limits = limits();
     let runtime = runtime();
-    let payload = internals::encode_get_table_reply(&wide_table(columns, parameters), limits())
-        .expect("encode wide table");
+    let reply = internals::prepare_get_table_reply(wide_column_table(columns));
+    let payload = internals::encode_get_table_reply(&reply, limits).expect("encode wide table");
     bencher.bench(|| {
         runtime
             .block_on(internals::decode_get_table_reply(
                 black_box(&payload),
-                limits(),
+                limits,
             ))
             .expect("decode wide table")
     });
@@ -167,28 +168,29 @@ fn decode_wide_table(bencher: Bencher, columns: usize, parameters: usize) {
 
 #[divan::bench]
 fn decode_wide_table_512_columns(bencher: Bencher) {
-    decode_wide_table(bencher, 512, 2_048);
+    decode_wide_table(bencher, 512);
 }
 
 #[divan::bench]
 fn encode_parameter_map_20k(bencher: Bencher) {
-    let table = parameter_map_table(20_000);
+    let limits = limits();
+    let reply = internals::prepare_get_table_reply(parameter_map_table(20_000));
     bencher.bench(|| {
-        internals::encode_get_table_reply(black_box(&table), limits())
-            .expect("encode parameter map")
+        internals::encode_get_table_reply(black_box(&reply), limits).expect("encode parameter map")
     });
 }
 
 #[divan::bench]
 fn decode_parameter_map_20k(bencher: Bencher) {
+    let limits = limits();
     let runtime = runtime();
-    let payload = internals::encode_get_table_reply(&parameter_map_table(20_000), limits())
-        .expect("encode parameter map");
+    let reply = internals::prepare_get_table_reply(parameter_map_table(20_000));
+    let payload = internals::encode_get_table_reply(&reply, limits).expect("encode parameter map");
     bencher.bench(|| {
         runtime
             .block_on(internals::decode_get_table_reply(
                 black_box(&payload),
-                limits(),
+                limits,
             ))
             .expect("decode parameter map")
     });

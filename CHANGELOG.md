@@ -49,7 +49,9 @@ semantic versioning with the pre-1.0 compatibility rules described in
   credential paths, and keytab initiator principal locally during client build.
   Static validation, endpoint expansion, and default-realm selection now use
   one escape-aware parsed representation, so an escaped `@` in a component does
-  not suppress default-realm lookup.
+  not suppress default-realm lookup. Raw default-realm data is encoded as
+  principal text before target construction, so literal separators survive
+  import unchanged.
 
 ## [0.4.0] - 2026-12-03
 

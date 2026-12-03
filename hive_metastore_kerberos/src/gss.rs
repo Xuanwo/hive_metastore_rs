@@ -87,6 +87,19 @@ unsafe extern "C" {
         principal: *mut *mut c_void,
     ) -> i32;
     fn krb5_cc_initialize(context: *mut c_void, cache: *mut c_void, principal: *mut c_void) -> i32;
+    fn krb5_build_principal(
+        context: *mut c_void,
+        principal: *mut *mut c_void,
+        realm_len: std::ffi::c_uint,
+        realm: *const c_char,
+        ...
+    ) -> i32;
+    fn krb5_unparse_name(
+        context: *mut c_void,
+        principal: *mut c_void,
+        name: *mut *mut c_char,
+    ) -> i32;
+    fn krb5_free_unparsed_name(context: *mut c_void, name: *mut c_char);
 }
 
 #[link(name = "gssapi_krb5")]
@@ -889,6 +902,67 @@ mod tests {
         let mut principal = ptr::null_mut();
         let status = unsafe { krb5_cc_get_principal(check.context, check.raw, &mut principal) };
         assert_ne!(status, 0, "the private ccache survived its owner");
+    }
+
+    fn unparse_principal(context: *mut c_void, principal: *mut c_void) -> String {
+        let mut name = ptr::null_mut();
+        let status = unsafe { krb5_unparse_name(context, principal, &mut name) };
+        assert_eq!(status, 0, "unparse principal");
+        let value = unsafe { CStr::from_ptr(name) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { krb5_free_unparsed_name(context, name) };
+        value
+    }
+
+    #[test]
+    fn raw_default_realm_data_round_trips_through_mit_principal_text() {
+        let mut context = ptr::null_mut();
+        let status = unsafe { krb5_init_context(&mut context) };
+        assert_eq!(status, 0, "initialize Kerberos context");
+
+        for realm in [
+            "EXAMPLE.COM",
+            "EXAMPLE/COM",
+            "EXAMPLE@COM",
+            "EXAMPLE\\COM",
+            "EXAMPLE\tCOM",
+            "EXAMPLE\nCOM",
+            "EXAMPLE\u{8}COM",
+        ] {
+            let realm_c = CString::new(realm).expect("realm without NUL");
+            let mut structured = ptr::null_mut();
+            let status = unsafe {
+                krb5_build_principal(
+                    context,
+                    &mut structured,
+                    realm.len() as std::ffi::c_uint,
+                    realm_c.as_ptr(),
+                    c"hive".as_ptr(),
+                    c"host".as_ptr(),
+                    ptr::null::<c_char>(),
+                )
+            };
+            assert_eq!(status, 0, "build {realm:?}");
+            let expected = unparse_principal(context, structured);
+            unsafe { krb5_free_principal(context, structured) };
+
+            let target = format!(
+                "hive/host@{}",
+                crate::mechanism::escape_principal_realm(realm)
+            );
+            assert_eq!(target, expected, "encode {realm:?}");
+
+            let target_c = CString::new(target).expect("principal text without NUL");
+            let mut parsed = ptr::null_mut();
+            let status = unsafe { krb5_parse_name(context, target_c.as_ptr(), &mut parsed) };
+            assert_eq!(status, 0, "parse {realm:?}");
+            let round_tripped = unparse_principal(context, parsed);
+            unsafe { krb5_free_principal(context, parsed) };
+            assert_eq!(round_tripped, expected, "round trip {realm:?}");
+        }
+
+        unsafe { krb5_free_context(context) };
     }
 
     #[test]

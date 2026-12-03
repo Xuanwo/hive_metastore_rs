@@ -275,7 +275,7 @@ impl SaslMechanismFactory for KerberosMechanism {
             // configuration. Use the parsed template rather than searching for
             // a raw `@`, which may be escaped and belong to a component.
             let template = parse_service_principal_template(&self.service_principal)?;
-            let default_realm = if template.has_explicit_realm() {
+            let default_realm = if template.explicit_realm().is_some() {
                 None
             } else {
                 Some(crate::gss::default_realm().map_err(|error| {
@@ -325,8 +325,8 @@ struct ServicePrincipal<'a> {
 }
 
 impl ServicePrincipal<'_> {
-    fn has_explicit_realm(&self) -> bool {
-        self.realm.is_some()
+    fn explicit_realm(&self) -> Option<&str> {
+        self.realm
     }
 }
 
@@ -400,6 +400,27 @@ fn valid_realm(realm: &str) -> bool {
         && !has_pending_escape(realm)
         && !contains_unescaped(realm, '@')
         && !contains_unescaped(realm, '/')
+}
+
+/// Encodes raw Kerberos realm data as principal text using MIT's quoting rules.
+///
+/// `krb5_get_default_realm` returns realm data, not already-escaped principal
+/// text. The MIT principal encoder quotes `/`, `@`, backslash, and the common
+/// control characters so `krb5_parse_name` restores the literal realm bytes.
+pub(crate) fn escape_principal_realm(realm: &str) -> String {
+    let mut escaped = String::with_capacity(realm.len());
+    for ch in realm.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '/' => escaped.push_str("\\/"),
+            '@' => escaped.push_str("\\@"),
+            '\n' => escaped.push_str("\\n"),
+            '\t' => escaped.push_str("\\t"),
+            '\u{8}' => escaped.push_str("\\b"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
 }
 
 /// Returns whether a trailing backslash still has to escape another character.
@@ -479,9 +500,10 @@ fn malformed_service_principal(principal: &str) -> Error {
 /// Expands and validates a service principal template for one endpoint.
 ///
 /// A template without a realm is completed with `default_realm` from the
-/// Kerberos configuration. This keeps a short or loopback endpoint host from
-/// turning into a DNS realm lookup while still allowing an explicit realm for
-/// cross-realm services.
+/// Kerberos configuration. The value is raw realm data, so it is encoded as
+/// principal text before it is appended. This keeps a short or loopback
+/// endpoint host from turning into a DNS realm lookup while still allowing an
+/// explicit realm for cross-realm services.
 pub(crate) fn resolve_service(
     template: &str,
     host: &str,
@@ -508,8 +530,8 @@ pub(crate) fn resolve_service(
     let host = host.to_ascii_lowercase();
     let expanded = template.replace("_HOST", &host);
     let parts = parse_service_principal(&expanded)?;
-    let realm = match parts.realm {
-        Some(realm) => realm,
+    let realm = match parts.explicit_realm() {
+        Some(realm) => realm.to_owned(),
         None => {
             let Some(default_realm) = default_realm else {
                 return Err(identity_error(
@@ -517,12 +539,12 @@ pub(crate) fn resolve_service(
                      available",
                 ));
             };
-            if !valid_realm(default_realm) {
+            if default_realm.is_empty() || default_realm.contains('\0') {
                 return Err(identity_error(
                     "the default Kerberos realm is empty or invalid",
                 ));
             }
-            default_realm
+            escape_principal_realm(default_realm)
         }
     };
     let service_host = parts.service_host.unwrap_or(&host);
@@ -681,7 +703,7 @@ mod tests {
     fn escaped_components_do_not_create_an_explicit_realm() {
         let template = "hive/_HOST\\@EXAMPLE.COM";
         let parsed = parse_service_principal_template(template).expect("escaped @ is valid");
-        assert!(!parsed.has_explicit_realm());
+        assert!(parsed.explicit_realm().is_none());
         assert_eq!(parsed.service, "hive");
         assert_eq!(parsed.service_host, Some("_HOST\\@EXAMPLE.COM"));
         assert_eq!(parsed.realm, None);
@@ -725,7 +747,11 @@ mod tests {
             ("hi\\/ve/host@REALM", true, "hi\\/ve/host@REALM"),
         ] {
             let parsed = parse_service_principal_template(template).expect("valid template");
-            assert_eq!(parsed.has_explicit_realm(), explicit_realm, "{template:?}");
+            assert_eq!(
+                parsed.explicit_realm().is_some(),
+                explicit_realm,
+                "{template:?}"
+            );
 
             KerberosMechanism::new()
                 .with_service_principal(template)
@@ -748,16 +774,24 @@ mod tests {
     }
 
     #[test]
-    fn the_default_realm_uses_the_same_realm_grammar() {
-        for default_realm in ["", "EXAMPLE/COM", "EXAMPLE@COM", "EXAMPLE\\"] {
-            let error = resolve_service("hive/_HOST", "hms1", Some(default_realm))
-                .expect_err("an invalid default realm must be rejected");
+    fn raw_default_realm_data_is_encoded_as_principal_text() {
+        let default_realm = "EXAMPLE/COM@BACK\\SLASH\tTAB\nLINE";
+        assert_eq!(
+            resolve_service("hive/_HOST", "hms1", Some(default_realm))
+                .unwrap()
+                .as_str(),
+            "hive/hms1@EXAMPLE\\/COM\\@BACK\\\\SLASH\\tTAB\\nLINE"
+        );
+
+        for invalid in ["", "EXAMPLE\0COM"] {
+            let error = resolve_service("hive/_HOST", "hms1", Some(invalid))
+                .expect_err("an empty or NUL-containing default realm must be rejected");
             assert!(
                 matches!(
                     error.auth_error(),
                     Some(auth) if auth.kind() == AuthErrorKind::Identity
                 ),
-                "{default_realm:?} must be rejected"
+                "{invalid:?} must be rejected"
             );
         }
     }

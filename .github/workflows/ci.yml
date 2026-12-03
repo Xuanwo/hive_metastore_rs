@@ -377,19 +377,19 @@ jobs:
           - hive: "3.1.3"
             transport: buffered
             scope: full
-            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,partition_crud,catalog_crud,java_cross_client,lock_heartbeat,buffered
+            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,partition_crud,catalog_crud,java_cross_client,lock_heartbeat,transaction_lifecycle,buffered
           - hive: "3.1.3"
             transport: framed
             scope: full
-            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,partition_crud,catalog_crud,java_cross_client,lock_heartbeat,framed
+            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,partition_crud,catalog_crud,java_cross_client,lock_heartbeat,transaction_lifecycle,framed
           - hive: "4.0.0"
             transport: buffered
             scope: full
-            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,partition_crud,conditional_alter,catalog_crud,java_cross_client,lock_heartbeat,buffered
+            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,partition_crud,conditional_alter,catalog_crud,java_cross_client,lock_heartbeat,transaction_lifecycle,buffered
           - hive: "4.0.0"
             transport: framed
             scope: full
-            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,partition_crud,conditional_alter,catalog_crud,java_cross_client,lock_heartbeat,framed
+            capabilities: database_crud,table_crud,get_table_req,get_table_objects_by_name,partition_crud,conditional_alter,catalog_crud,java_cross_client,lock_heartbeat,transaction_lifecycle,framed
           - hive: "4.0.0"
             transport: buffered
             scope: default_catalog

@@ -123,6 +123,7 @@ impl Config {
         } else {
             capabilities.push("catalog_unsupported".to_owned());
         }
+        capabilities.push("transaction_lifecycle".to_owned());
         if java_container.is_some() && java_uri.is_some() {
             capabilities.push("java_cross_client".to_owned());
         }

@@ -493,8 +493,11 @@ macro_rules! thrift_union {
 /// Generate a Thrift service result struct and its declared-exception enum.
 ///
 /// The field id `0` is reserved for the success value. Every `throws` entry is
-/// encoded under its declared id, and a reply with none of them is reported as
-/// `MISSING_RESULT` by the response reader (except for `void` results).
+/// encoded under its declared id. A reply with none of them is reported as
+/// `MISSING_RESULT` by the response reader, except that an empty `void` result
+/// is success. A `void` result that retained only unknown fields is
+/// `UnrecognizedResult`, because its outcome is unknown rather than proven
+/// empty.
 ///
 /// Result fields follow the same deterministic fidelity rules as structs:
 ///
@@ -739,7 +742,9 @@ macro_rules! thrift_result {
                 if let Some(exception) = self.exception {
                     return Some(Err(exception));
                 }
-                $crate::wire::__thrift_void_outcome!($($success)?)
+                $crate::wire::__thrift_void_outcome!(
+                    self.unknown_fields.is_empty() $(, $success)?
+                )
             }
 
             fn has_unknown_fields(&self) -> bool {
@@ -916,10 +921,17 @@ macro_rules! __thrift_success_type {
 }
 
 macro_rules! __thrift_void_outcome {
-    () => {
-        Some(Ok(()))
+    ($unknown_fields_empty:expr) => {
+        // An empty void result is success. A void result that retained only
+        // unknown fields has an unknown outcome; let the response reader turn
+        // it into UnrecognizedResult instead of silently accepting it.
+        if $unknown_fields_empty {
+            Some(Ok(()))
+        } else {
+            None
+        }
     };
-    ($ty:ty) => {
+    ($unknown_fields_empty:expr, $ty:ty) => {
         None
     };
 }

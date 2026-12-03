@@ -33,11 +33,12 @@ The default feature set is empty. `tls`, `serde`, and `tracing` are opt-in:
 hive_metastore = { version = "0.4.0", features = ["tls"] }
 ```
 
-`serde` adds `Serialize` and `Deserialize` for the public models, `Endpoint`,
-and `Ugi`. It covers modelled fields only; unknown Thrift fields retained by the
-typed client are not part of the serde representation. For the Thrift-derived
-models, serde defaults every absent field, including fields the IDL marks
-required, whereas the Thrift decoder rejects a missing required field.
+`serde` adds `Serialize` and `Deserialize` for the public models, including the
+lock and transaction models, `Endpoint`, and `Ugi`. It covers modelled fields
+only; unknown Thrift fields retained by the typed client are not part of the
+serde representation. For the Thrift-derived models, serde defaults every
+absent field, including fields the IDL marks required, whereas the Thrift
+decoder rejects a missing required field.
 `Endpoint` requires both `host` and `port` on deserialization, while `Ugi`
 requires `user` and defaults an absent `groups` list to empty. `tracing` emits
 structured connection, failover, capability-probe, and handshake events without
@@ -394,8 +395,8 @@ The following changes refine the unpublished 0.4 API; they are not part of the
   batch lookup, alter (single and batch), and drop.
 - Table and partition column statistics: legacy update/read/delete, plus Hive 4
   engine-scoped requests and write-ID/snapshot request fields.
-- Locks and transaction heartbeats: `lock`, `check_lock`, `unlock`, and
-  `heartbeat`.
+- Transactions, locks, and transaction heartbeats: `open_txns`, `commit_txn`,
+  `abort_txn`, `show_locks`, `lock`, `check_lock`, `unlock`, and `heartbeat`.
 
 The generated 0.3 API exposed every RPC in the IDL. RPCs outside the list above
 (for example functions, roles and privileges, indexes, delegation tokens, or

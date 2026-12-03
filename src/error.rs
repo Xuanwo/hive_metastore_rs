@@ -1161,27 +1161,53 @@ impl StdError for Unsupported {}
 /// blindly retry writes or lock operations; the connection and RPC layers
 /// decide retryability from the operation semantics and the remaining
 /// deadline.
+///
+/// The cause is kept as the typed [`Error`] that failed the attempt, so
+/// callers can inspect why an uncertain outcome happened (timeout, transport,
+/// or protocol) through [`UncertainOutcome::error`] without downcasting the
+/// standard error chain.
 #[derive(Debug)]
 pub struct UncertainOutcome {
     operation: String,
-    source: Box<dyn StdError + Send + Sync>,
+    source: Error,
 }
 
 impl UncertainOutcome {
     /// Creates an uncertain outcome for `operation` caused by `source`.
-    pub fn new(
-        operation: impl Into<String>,
-        source: impl StdError + Send + Sync + 'static,
-    ) -> Self {
+    pub fn new(operation: impl Into<String>, source: impl Into<Error>) -> Self {
         Self {
             operation: operation.into(),
-            source: Box::new(source),
+            source: source.into(),
         }
     }
 
     /// Returns the operation whose outcome is unknown.
     pub fn operation(&self) -> &str {
         &self.operation
+    }
+
+    /// Returns the typed failure that made the outcome uncertain.
+    ///
+    /// The cause keeps its [`Error`] category, so callers can decide how to
+    /// handle an uncertain write without walking the standard error chain:
+    ///
+    /// ```
+    /// use hive_metastore::error::{
+    ///     Error, TimeoutError, TimeoutStage, UncertainOutcome,
+    /// };
+    ///
+    /// let error = Error::from(UncertainOutcome::new(
+    ///     "commit",
+    ///     TimeoutError::new(TimeoutStage::Write, "sending the request"),
+    /// ));
+    ///
+    /// let uncertain = error.uncertain_outcome().expect("uncertain payload");
+    /// assert_eq!(uncertain.operation(), "commit");
+    /// assert!(uncertain.error().is_timeout());
+    /// assert!(!uncertain.error().is_transport());
+    /// ```
+    pub fn error(&self) -> &Error {
+        &self.source
     }
 }
 
@@ -1197,7 +1223,7 @@ impl fmt::Display for UncertainOutcome {
 
 impl StdError for UncertainOutcome {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        Some(self.source.as_ref())
+        Some(&self.source)
     }
 }
 
@@ -1317,6 +1343,48 @@ mod tests {
             inner.to_string().contains("write timed out"),
             "unexpected source: {inner}"
         );
+    }
+
+    #[test]
+    fn uncertain_outcome_keeps_the_typed_cause() {
+        // The constructor accepts both the opaque `Error` and any typed
+        // payload that converts into it.
+        for uncertain in [
+            Error::from(UncertainOutcome::new(
+                "lock",
+                Error::from(TimeoutError::new(
+                    TimeoutStage::Write,
+                    "sending the request",
+                )),
+            )),
+            Error::from(UncertainOutcome::new(
+                "lock",
+                TimeoutError::new(TimeoutStage::Write, "sending the request"),
+            )),
+        ] {
+            assert!(uncertain.is_uncertain());
+            let payload = uncertain.uncertain_outcome().expect("uncertain payload");
+
+            // The cause keeps its category and typed payload; no downcasting
+            // or error-chain walking is needed.
+            let cause = payload.error();
+            assert!(cause.is_timeout());
+            assert!(!cause.is_transport());
+            let timeout = cause.timeout_error().expect("timeout payload");
+            assert_eq!(timeout.stage(), TimeoutStage::Write);
+
+            // The top-level predicates stay mutually exclusive: uncertainty
+            // is its own category.
+            assert!(!uncertain.is_timeout());
+            assert!(!uncertain.is_transport());
+
+            // The standard error chain still reaches the typed payload:
+            // Error -> UncertainOutcome -> Error -> TimeoutError.
+            let inner = std::error::Error::source(payload).expect("uncertain source");
+            assert_eq!(inner.to_string(), cause.to_string());
+            let timeout_inner = std::error::Error::source(inner).expect("typed cause source");
+            assert!(timeout_inner.to_string().contains("write timed out"));
+        }
     }
 
     #[test]
@@ -1479,12 +1547,21 @@ mod tests {
         ));
         assert!(uncertain.is_uncertain());
         assert!(!uncertain.is_timeout());
+        assert!(!uncertain.is_transport());
+
+        let transport = Error::from(TransportError::new(
+            TransportStage::Write,
+            io::Error::new(io::ErrorKind::ConnectionReset, "connection reset"),
+        ));
+        assert!(transport.is_transport());
+        assert!(!transport.is_uncertain());
 
         let config = Error::from(ConfigError::ZeroTimeout {
             field: "request_timeout",
         });
         assert!(config.is_config());
         assert!(!config.is_timeout());
+        assert!(!config.is_transport());
         assert!(!config.is_uncertain());
     }
 

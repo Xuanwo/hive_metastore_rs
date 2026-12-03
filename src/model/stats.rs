@@ -548,6 +548,23 @@ thrift_struct! {
 
 impl ColumnStatistics {
     /// Creates a statistics builder for `stats_desc`.
+    ///
+    /// ```
+    /// use hive_metastore::model::{
+    ///     ColumnStatistics, ColumnStatisticsData, ColumnStatisticsDesc, ColumnStatisticsObj,
+    ///     LongColumnStatsData,
+    /// };
+    ///
+    /// let stats = ColumnStatistics::builder(ColumnStatisticsDesc::table("analytics", "events"))
+    ///     .stat(ColumnStatisticsObj::new(
+    ///         "id",
+    ///         "bigint",
+    ///         ColumnStatisticsData::long(LongColumnStatsData::new(0, 128)),
+    ///     ))
+    ///     .build();
+    /// assert!(!stats.is_partition_level());
+    /// assert_eq!(stats.stats_obj.len(), 1);
+    /// ```
     pub fn builder(stats_desc: ColumnStatisticsDesc) -> ColumnStatisticsBuilder {
         ColumnStatisticsBuilder {
             value: Self {

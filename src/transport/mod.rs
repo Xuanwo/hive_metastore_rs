@@ -37,6 +37,7 @@ mod tls_liveness;
 pub use buffered::Buffered;
 pub use framed::{FrameReader, Framed};
 #[cfg(feature = "tls")]
+#[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
 pub use tls::{ClientIdentity, TlsConfig};
 
 use std::io;
@@ -114,6 +115,24 @@ impl Default for TransportConfig {
 
 impl TransportConfig {
     /// Returns a builder for a transport configuration.
+    ///
+    /// ```
+    /// use hive_metastore::transport::{Framing, TransportConfig};
+    ///
+    /// let config = TransportConfig::builder()
+    ///     .framing(Framing::Framed)
+    ///     .max_frame_size(16 * 1024 * 1024)
+    ///     .build()?;
+    /// assert_eq!(config.framing(), Framing::Framed);
+    /// assert_eq!(config.max_frame_size(), 16 * 1024 * 1024);
+    ///
+    /// let error = TransportConfig::builder()
+    ///     .max_frame_size(0)
+    ///     .build()
+    ///     .unwrap_err();
+    /// assert!(error.is_config());
+    /// # Ok::<(), hive_metastore::Error>(())
+    /// ```
     pub fn builder() -> TransportConfigBuilder {
         TransportConfigBuilder {
             config: TransportConfig::default(),
@@ -140,6 +159,7 @@ impl TransportConfig {
 
     /// Returns the TLS configuration, if any.
     #[cfg(feature = "tls")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
     pub fn tls(&self) -> Option<&TlsConfig> {
         self.tls.as_ref()
     }
@@ -217,6 +237,7 @@ impl TransportConfigBuilder {
 
     /// Enables TLS for the connection.
     #[cfg(feature = "tls")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
     pub fn tls(mut self, tls: TlsConfig) -> Self {
         self.config.tls = Some(tls);
         self
@@ -258,45 +279,19 @@ enum Stream {
     Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
 }
 
-/// Borrows the socket as a non-blocking `std::net::TcpStream` for a single
-/// OS-level `peek` or `read`.
+/// Borrows the socket through a safe OS socket view for one `peek` or `read`.
 ///
 /// The Tokio readiness cache can lag the kernel (a peer FIN may already be in
 /// the socket while the reactor has not delivered a readiness event). A probe
 /// that waits for readiness would then report `Pending` for a closed socket.
-/// The native handle performs the syscall directly; `ManuallyDrop` keeps the
-/// Tokio stream as the owner of the file descriptor or socket handle.
-#[cfg(unix)]
-fn with_native_stream<R>(
+/// [`socket2::SockRef`] borrows the descriptor or socket handle, so the Tokio
+/// stream keeps ownership while the syscall runs directly.
+fn with_native_socket<R>(
     stream: &TcpStream,
-    visit: impl FnOnce(&mut std::net::TcpStream) -> io::Result<R>,
+    visit: impl FnOnce(&socket2::SockRef<'_>) -> io::Result<R>,
 ) -> io::Result<R> {
-    use std::os::unix::io::{AsRawFd, FromRawFd};
-
-    // SAFETY: The borrowed std handle is never dropped (ManuallyDrop), so the
-    // underlying descriptor remains owned by the Tokio stream for its whole
-    // lifetime.
-    let mut native = std::mem::ManuallyDrop::new(unsafe {
-        std::net::TcpStream::from_raw_fd(stream.as_raw_fd())
-    });
-    visit(&mut native)
-}
-
-/// Windows variant of [`with_native_stream`].
-#[cfg(windows)]
-fn with_native_stream<R>(
-    stream: &TcpStream,
-    visit: impl FnOnce(&mut std::net::TcpStream) -> io::Result<R>,
-) -> io::Result<R> {
-    use std::os::windows::io::{AsRawSocket, FromRawSocket};
-
-    // SAFETY: The borrowed std handle is never dropped (ManuallyDrop), so the
-    // underlying socket remains owned by the Tokio stream for its whole
-    // lifetime.
-    let mut native = std::mem::ManuallyDrop::new(unsafe {
-        std::net::TcpStream::from_raw_socket(stream.as_raw_socket())
-    });
-    visit(&mut native)
+    let socket = socket2::SockRef::from(stream);
+    visit(&socket)
 }
 
 impl Stream {
@@ -311,8 +306,8 @@ impl Stream {
     fn is_idle_reusable(&mut self) -> bool {
         match self {
             Stream::Plain(stream) => {
-                let mut byte = [0u8; 1];
-                match with_native_stream(stream, |native| native.peek(&mut byte)) {
+                let mut byte = [std::mem::MaybeUninit::<u8>::uninit(); 1];
+                match with_native_socket(stream, |socket| socket.peek(&mut byte)) {
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => true,
                     Ok(0) => false,
                     Ok(_) => false,
@@ -385,7 +380,10 @@ fn tls_idle_reusable(stream: &mut tokio_rustls::client::TlsStream<TcpStream>) ->
             return true;
         }
 
-        match with_native_stream(tcp, |native| native.read(&mut encrypted)) {
+        match with_native_socket(tcp, |socket| {
+            let mut socket: &socket2::Socket = socket;
+            socket.read(&mut encrypted)
+        }) {
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => return true,
             Err(_) => return false,
             Ok(0) => return false,

@@ -75,6 +75,7 @@ use crate::error::{ConfigError, Error, TlsError, TlsErrorKind};
 /// `rustls::crypto::ring::default_provider()` instead. Building `ring`
 /// requires a C compiler for its vendored C and assembly code.
 #[derive(Debug, Clone)]
+#[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
 pub struct TlsConfig {
     roots: Vec<CertificateDer<'static>>,
     client_identity: Option<ClientIdentity>,
@@ -285,6 +286,7 @@ impl TlsConfig {
 }
 
 /// A client certificate chain and private key for mTLS.
+#[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
 #[derive(Debug)]
 pub struct ClientIdentity {
     cert_chain: Vec<CertificateDer<'static>>,

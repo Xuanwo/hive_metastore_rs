@@ -1,0 +1,114 @@
+# Changelog
+
+All notable changes to this workspace are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+semantic versioning with the pre-1.0 compatibility rules described in
+[RELEASING.md](./RELEASING.md).
+
+## [0.4.0] - unreleased
+
+`0.4.0` is the native-client release. It replaces the generated `volo`,
+`volo-thrift`, and `pilota` API with a typed client, maintains the `0.3`
+release on `release/0.3` for critical fixes, and moves Kerberos/GSSAPI into the
+optional `hive_metastore_kerberos` companion crate.
+
+### Added
+
+- Typed Database, Table, Catalog, Partition, column-statistics, transaction,
+  and lock domains with builders and in-place mutable models.
+- A pure-Rust HMS Thrift binary codec with explicit field ids, unknown-field
+  retention, unknown enum values, and configurable message, field, container,
+  depth, allocation, and unknown-byte budgets.
+- A Tokio-native client execution core with endpoint failover, per-attempt and
+  per-call deadlines, an identity-isolated idle connection pool, idle and
+  lifetime eviction, and a concurrent-connection bound per endpoint.
+- Buffered (`TBufferedTransport`), framed (`TFramedTransport`), and optional
+  TLS/mTLS transports built on rustls.
+- Client-side Hadoop SASL (TSASL) with built-in `PLAIN`, optional record
+  protection, handshake and record caps, and an extension point for custom
+  mechanisms.
+- The `hive_metastore_kerberos` companion crate implementing SASL `GSSAPI`
+  on Linux with the system MIT Kerberos library.
+- `serde` and `tracing` opt-in features. The `serde` representation covers
+  modelled fields; retained unknown wire bytes stay outside it.
+- Hive 2.3.7, 3.1.3, and 4.0.0 behavior suites over buffered and framed
+  transports, a non-`hive` default catalog row, and a Kerberos L4 suite.
+- Wire fuzzing, property tests, and divan benchmarks.
+- Long-form [DESIGN.md](./DESIGN.md), [PLATFORM.md](./PLATFORM.md), and
+  [SECURITY.md](./SECURITY.md) documentation, runnable examples, and
+  docs.rs feature badges.
+- Compiler-enforced `forbid(unsafe_code)` and `deny(missing_docs)` in the core
+  crate.
+
+### Changed
+
+- The public API is typed and `#[non_exhaustive]`; the 0.3 generated API is not
+  available on `main`.
+- Models use `std::collections::{BTreeMap, BTreeSet}` and Thrift `binary`
+  fields use `Vec<u8>`; `serde` follows the modelled Rust representation rather
+  than the Thrift wire form.
+- Catalog routing is explicit: `Client` addresses the server's default
+  catalog, while `Client::catalog(name)` scopes database, table, partition,
+  and statistics RPCs to one catalog. An omitted catalog and an explicit
+  `"hive"` are distinct requests.
+- Read-only RPCs may fail over; mutating RPCs are never retried after request
+  bytes may have reached the server and return `UncertainOutcome` instead.
+- The idle-pool checkout probe performs a direct non-blocking socket check, so
+  a peer FIN is detected before a mutating request is encoded even when the
+  Tokio readiness cache lags.
+- TLS enables rustls without selecting a crypto provider; the application
+  chooses a provider or installs a rustls process default.
+
+### Removed
+
+- The `volo`, `volo-thrift`, and `pilota` dependency chain from the core.
+- The generated request/response API and its `0.3` feature flags from `main`.
+  The frozen `0.3` API remains available on `release/0.3`.
+
+### Fixed
+
+- A pooled connection that the peer closed while idle is discarded before the
+  next request, instead of surfacing as `UncertainOutcome` on a mutating RPC.
+- A duplicate endpoint keeps its first position, and invalid endpoints,
+  deadlines, TLS roots, lock components, partition batches, and statistics
+  preconditions fail during client build instead of after a connection.
+- An empty void result remains success. A void reply that retained only
+  unknown fields is reported as `UnrecognizedResult`, and a mutating RPC that
+  receives it after sending reports `UncertainOutcome` instead of silently
+  succeeding.
+
+### Security
+
+- The core crate has no `unsafe` code, C build step, crypto provider, or native
+  Kerberos dependency. The companion crate keeps its `unsafe` FFI in a Linux
+  GSSAPI module.
+- PLAIN credentials require TLS unless the caller explicitly opts in to
+  plaintext credentials.
+- Tracing never records request payloads, identities, credentials, SASL
+  tokens, TLS key material, or server-supplied error text.
+
+## [0.3.0] - 2026-12-02
+
+The final generated-API release. It upgraded the Volo and Pilota runtime and
+regenerated the bindings:
+
+- `volo` 0.11.1, `volo-thrift` 0.11.2, and `pilota` 0.12.3.
+- Generated enums gained `try_from_i32`.
+- Existing `^0.2` dependents were unaffected unless they explicitly opted in
+  to `0.3.0`.
+
+The `0.3` line is frozen on `release/0.3` for critical fixes only.
+
+## [0.2.0] - 2025-04-15
+
+The previous generated-API release line. See the `v0.2.0` tag for the full
+generated API.
+
+## [0.1.0] - 2024-06-12
+
+The first published generated-API release.
+
+[0.4.0]: https://github.com/Xuanwo/hive_metastore_rs/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Xuanwo/hive_metastore_rs/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/Xuanwo/hive_metastore_rs/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/Xuanwo/hive_metastore_rs/releases/tag/v0.1.0

@@ -13,8 +13,15 @@ keywords = ["hive", "metastore", "thrift", "catalog"]
 readme = "README.md"
 include = [
     "/src",
+    "/examples",
     "/README.md",
     "/MIGRATION.md",
+    "/CHANGELOG.md",
+    "/CONTRIBUTING.md",
+    "/DESIGN.md",
+    "/PLATFORM.md",
+    "/RELEASING.md",
+    "/SECURITY.md",
     "/LICENSE",
     "/Cargo.toml",
 ]
@@ -36,6 +43,7 @@ repository = "https://github.com/Xuanwo/hive_metastore_rs"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
@@ -44,6 +52,7 @@ unimplemented = "deny"
 
 [package.metadata.docs.rs]
 all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = []
@@ -68,6 +77,9 @@ __internal = []
 tls = ["dep:rustls", "dep:tokio-rustls"]
 
 [dependencies]
+# Safe socket views for the non-blocking checkout liveness probe. This is the
+# same dependency family Tokio uses for its sockets and has no C build step.
+socket2 = { version = "0.6", default-features = false }
 tokio = { version = "1.30", default-features = false, features = ["io-util", "net", "rt", "sync", "time"] }
 rustls = { version = "0.23", optional = true, default-features = false }
 tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["tls12"] }
@@ -88,6 +100,10 @@ divan = { version = "0.1.21", default-features = false }
 # buildable without changing divan's own dependency requirement.
 clap = { version = "4.4.8", default-features = false }
 quickcheck = { version = "1.1.0", default-features = false }
+
+[[example]]
+name = "tls_mtls"
+required-features = ["tls"]
 
 [[bench]]
 name = "wire_codec"

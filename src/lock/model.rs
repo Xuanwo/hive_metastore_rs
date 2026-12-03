@@ -259,6 +259,18 @@ pub struct LockComponentBuilder {
 
 impl LockComponent {
     /// Starts a component for `level` in `db_name`.
+    ///
+    /// ```
+    /// use hive_metastore::lock::{DataOperationType, LockComponent, LockLevel, LockType};
+    ///
+    /// let component = LockComponent::builder(LockType::EXCLUSIVE, LockLevel::TABLE, "analytics")
+    ///     .table_name("events")
+    ///     .operation_type(DataOperationType::INSERT)
+    ///     .is_transactional(true)
+    ///     .build();
+    /// assert_eq!(component.db_name, "analytics");
+    /// assert_eq!(component.table_name.as_deref(), Some("events"));
+    /// ```
     pub fn builder(
         lock_type: LockType,
         level: LockLevel,
@@ -359,6 +371,18 @@ pub struct LockRequestBuilder {
 
 impl LockRequest {
     /// Starts a request for `components` on behalf of `user` at `hostname`.
+    ///
+    /// ```
+    /// use hive_metastore::lock::{LockComponent, LockLevel, LockRequest, LockType};
+    ///
+    /// let component = LockComponent::builder(LockType::SHARED_READ, LockLevel::DB, "analytics")
+    ///     .build();
+    /// let request = LockRequest::builder([component], "alice", "worker-1")
+    ///     .transaction_id(42)
+    ///     .build();
+    /// assert_eq!(request.transaction_id, Some(42));
+    /// assert_eq!(request.components.len(), 1);
+    /// ```
     pub fn builder(
         components: impl IntoIterator<Item = LockComponent>,
         user: impl Into<String>,

@@ -62,10 +62,15 @@ thrift_struct! {
     ///
     /// `num_txns` transactions are opened atomically. Hive rejects a
     /// non-positive value. `repl_policy` and `repl_src_txn_ids` are used by
-    /// replication; leave them unset for ordinary transactions. `txn_type` is
-    /// a Hive 4 addition and is not encoded when unset. Hive 2.3.7, 3.1.3, and
-    /// 4.0.0 do not persist `agent_info` with the transaction or return it
-    /// from open transaction info.
+    /// replication; leave them unset for ordinary transactions. A replication
+    /// replay returns the existing source-to-target mapping only while the
+    /// server retains it. Hive 3.1.3 and Hive 4's `REPL_CREATED` path remove
+    /// the mapping on a successful commit, after which a later replay can open
+    /// new transactions. Reconcile a missing mapping instead of recreating it.
+    /// `txn_type` is a Hive 4 addition and is not
+    /// encoded when unset. Hive 2.3.7, 3.1.3, and 4.0.0 do not persist
+    /// `agent_info` with the transaction or return it from open transaction
+    /// info.
     #[derive(Default)]
     #[non_exhaustive]
     pub struct OpenTxnRequest {
@@ -82,6 +87,17 @@ thrift_struct! {
 impl OpenTxnRequest {
     /// Starts a request that opens `num_txns` transactions for `user` at
     /// `hostname`.
+    ///
+    /// ```
+    /// use hive_metastore::txn::OpenTxnRequest;
+    ///
+    /// let request = OpenTxnRequest::builder(2, "alice", "worker-1")
+    ///     .agent_info("example")
+    ///     .build();
+    /// assert_eq!(request.num_txns, 2);
+    /// assert_eq!(request.user, "alice");
+    /// assert!(request.txn_type.is_none());
+    /// ```
     pub fn builder(
         num_txns: i32,
         user: impl Into<String>,
@@ -296,7 +312,10 @@ thrift_struct! {
     ///
     /// Hive 4 `commit_txn` can update the replication last-ID marker for a
     /// database, table, or partition in the same database transaction as the
-    /// commit. `catalog` is the catalog that contains the database.
+    /// commit. `catalog` is the catalog that contains the database. Hive 4
+    /// applies this marker before the mapping and already-committed checks, so
+    /// replaying an old commit can regress the marker even when the commit
+    /// itself becomes a no-op.
     #[derive(Default)]
     #[non_exhaustive]
     pub struct ReplLastIdInfo {
@@ -447,6 +466,13 @@ thrift_struct! {
     /// event, replication-last-ID, key/value, exclusive-write, and transaction
     /// type fields are Hive 4 additions. Optional fields left unset are not
     /// encoded, so the same request works against Hive 2.3 and 3.1.3.
+    ///
+    /// A commit with a replication policy resolves the source-to-target
+    /// mapping. Hive 3.1.3 and Hive 4's `REPL_CREATED` path remove it on a
+    /// successful commit. If the mapping is missing, Hive does not commit the
+    /// source ID as a target: Hive 3.1.3 returns without committing, and Hive 4
+    /// aborts the lookup. Do not recreate the mapping or blindly replay;
+    /// reconcile the target and replication state first.
     #[derive(Default)]
     #[non_exhaustive]
     pub struct CommitTxnRequest {
@@ -698,6 +724,17 @@ thrift_struct! {
 
 impl ShowLocksRequest {
     /// Starts a request with no filters.
+    ///
+    /// ```
+    /// use hive_metastore::txn::ShowLocksRequest;
+    ///
+    /// let request = ShowLocksRequest::builder()
+    ///     .db_name("analytics")
+    ///     .transaction_id(42)
+    ///     .build();
+    /// assert_eq!(request.db_name.as_deref(), Some("analytics"));
+    /// assert_eq!(request.transaction_id, Some(42));
+    /// ```
     pub fn builder() -> ShowLocksRequestBuilder {
         ShowLocksRequestBuilder {
             request: ShowLocksRequest::default(),

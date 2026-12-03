@@ -18,6 +18,18 @@ const DEFAULT_PORT: u16 = 9083;
 /// "port": 9083}`. Deserialization goes through [`Endpoint::new`], so a
 /// serialized endpoint cannot bypass host normalization or the non-zero port
 /// rule.
+///
+/// ```
+/// use hive_metastore::Endpoint;
+///
+/// let endpoint: Endpoint = "thrift://hms-a:9084".parse()?;
+/// assert_eq!(endpoint.host(), "hms-a");
+/// assert_eq!(endpoint.port(), 9084);
+///
+/// let endpoint: Endpoint = "thrift://hms-b".parse()?;
+/// assert_eq!(endpoint.port(), 9083);
+/// # Ok::<(), hive_metastore::Error>(())
+/// ```
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[cfg_attr(
     feature = "serde",
@@ -33,6 +45,18 @@ impl Endpoint {
     /// Creates an endpoint from an unbracketed host and port.
     ///
     /// Brackets around an IPv6 literal are accepted and removed.
+    ///
+    /// ```
+    /// use hive_metastore::Endpoint;
+    ///
+    /// let endpoint = Endpoint::new("[::1]", 19083)?;
+    /// assert_eq!(endpoint.host(), "::1");
+    /// assert_eq!(endpoint.authority(), "[::1]:19083");
+    ///
+    /// let error = Endpoint::new("metastore", 0).unwrap_err();
+    /// assert!(error.is_config());
+    /// # Ok::<(), hive_metastore::Error>(())
+    /// ```
     pub fn new(host: impl Into<String>, port: u16) -> Result<Self, Error> {
         let host = normalize_host(&host.into())?;
         if port == 0 {

@@ -21,6 +21,15 @@ The previous `0.3.0` release remains available with its generated API, examples,
 
 The `release/0.3` branch is frozen at `v0.3.0` and receives critical fixes only. See [MIGRATION.md](./MIGRATION.md) for the `0.3` to `0.4` changes.
 
+## Documentation
+
+- [DESIGN.md](./DESIGN.md): codec, unknown-field fidelity, retry safety, catalog routing, and the companion-crate boundary.
+- [PLATFORM.md](./PLATFORM.md): supported operating systems, Hive versions, MSRV policy, and optional native dependencies.
+- [SECURITY.md](./SECURITY.md): vulnerability reporting and security boundaries.
+- [CONTRIBUTING.md](./CONTRIBUTING.md): L1-L4 test workflows, the Hive fixtures, IDL pinning, and documentation checks.
+- [CHANGELOG.md](./CHANGELOG.md): release history and the unreleased `0.4.0` notes.
+- [RELEASING.md](./RELEASING.md): tag, package, and trusted-publishing flow.
+
 ## Usage
 
 ```rust,no_run
@@ -233,7 +242,26 @@ The idle pool is bounded and validated before reuse. `idle_timeout` and `max_lif
 - `hive_metastore` — the core client. It stays pure Rust with no C or system Kerberos dependencies.
 - `hive_metastore_kerberos` — companion crate for Kerberos/GSSAPI authentication. 0.4 supports Linux with the system MIT GSSAPI library; see the [crate README](./hive_metastore_kerberos/README.md) for the credential and service-principal matrix.
 
-The MSRV is Rust 1.85.
+The MSRV is Rust 1.85. See [PLATFORM.md](./PLATFORM.md) for the OS, Hive
+version, and dependency support tiers.
+
+## Examples
+
+The repository includes runnable examples that read their endpoint and
+credentials from environment variables:
+
+- `examples/basic_crud.rs` creates, reads, alters, and removes a database and table.
+- `examples/tls_mtls.rs` configures rustls TLS and optional mTLS (`--features tls`).
+- `examples/sasl_plain.rs` shows the explicit PLAIN plaintext decision and the TLS path.
+- `examples/locks_and_txns.rs` opens a transaction, takes a lock, heartbeats it, and commits.
+- `examples/column_stats.rs` writes, reads, and deletes table-level column statistics.
+- `hive_metastore_kerberos/examples/kerberos.rs` connects with a keytab or ambient credential cache.
+
+For example:
+
+```bash
+HIVE_METASTORE_URI=thrift://127.0.0.1:9083 cargo run --example basic_crud
+```
 
 ## Contributing
 

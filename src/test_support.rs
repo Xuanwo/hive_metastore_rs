@@ -1,43 +1,17 @@
 //! Shared helpers for deterministic tests.
 
-use std::task::{Context, Waker};
+use std::time::Duration;
 
-use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, TcpStream};
-
-/// Exhausts the calling task's Tokio cooperative budget without relying on
-/// unstable APIs that older compatible Tokio releases do not provide.
+/// Exhausts the calling task's Tokio cooperative budget.
 ///
-/// A readable socket is kept alive, then `poll_read_ready` is polled exactly
-/// 128 times. The next poll must return `Pending` because Tokio checks the
-/// budget before reporting the readiness that is already present.
+/// `sleep(Duration::ZERO)` consumes one unit of Tokio's per-poll budget before
+/// it becomes ready. Yielding once first gives the task a fresh budget, then
+/// exactly 128 zero-duration sleeps leave it at zero without waiting for a
+/// timer. This uses only stable Tokio APIs and behaves the same on every
+/// supported platform.
 pub(crate) async fn exhaust_cooperative_budget() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-    let writer = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        stream.write_all(b"p").await.unwrap();
-        stream.flush().await.unwrap();
-        ready_tx.send(()).unwrap();
-        std::future::pending::<()>().await;
-    });
-    let probe = TcpStream::connect(address).await.unwrap();
-    ready_rx.await.unwrap();
-
-    // Start from a fresh per-poll budget after the setup awaits above.
     tokio::task::yield_now().await;
-    let mut cx = Context::from_waker(Waker::noop());
     for _ in 0..128 {
-        assert!(
-            probe.poll_read_ready(&mut cx).is_ready(),
-            "readiness disappeared before the budget was exhausted"
-        );
+        tokio::time::sleep(Duration::ZERO).await;
     }
-    assert!(
-        probe.poll_read_ready(&mut cx).is_pending(),
-        "the cooperative budget was not exhausted"
-    );
-
-    writer.abort();
 }

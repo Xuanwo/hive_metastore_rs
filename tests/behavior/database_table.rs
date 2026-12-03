@@ -6,7 +6,7 @@ use hive_metastore::error::ServerError;
 use hive_metastore::model::{
     AlterTableRequest, Database, FieldSchema, Order, SerDeInfo, StorageDescriptor, Table,
 };
-use hive_metastore::{Client, Error};
+use hive_metastore::{Client, DropDatabaseOptions, Error};
 
 use crate::harness::{Config, TestDatabase, java, unique_name};
 
@@ -236,7 +236,7 @@ async fn database_location_uri_is_optional_against_real_hms() {
         Some(&"yes".to_owned())
     );
     client
-        .drop_database(&default_name, false, true)
+        .drop_database(&default_name, DropDatabaseOptions::new().cascade(true))
         .await
         .expect("drop database without a location");
 
@@ -280,7 +280,7 @@ async fn database_location_uri_is_optional_against_real_hms() {
         Some(&"yes".to_owned())
     );
     client
-        .drop_database(&explicit_name, false, true)
+        .drop_database(&explicit_name, DropDatabaseOptions::new().cascade(true))
         .await
         .expect("drop database with an explicit location");
 }
@@ -684,7 +684,7 @@ async fn java_writes_rust_mutates_java_verifies() {
     }
 
     client
-        .drop_database(&db, false, true)
+        .drop_database(&db, DropDatabaseOptions::new().cascade(true))
         .await
         .expect("drop Java fixture database");
 }

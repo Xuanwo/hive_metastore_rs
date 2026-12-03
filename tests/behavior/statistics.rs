@@ -3,6 +3,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hive_metastore::DropDatabaseOptions;
 use hive_metastore::Error;
 use hive_metastore::error::{ServerError, Unsupported};
 use hive_metastore::model::{
@@ -936,7 +937,7 @@ async fn statistics_are_isolated_between_catalogs() {
         client
             .catalog(catalog)
             .expect("catalog handle")
-            .drop_database(&db, false, true)
+            .drop_database(&db, DropDatabaseOptions::new().cascade(true))
             .await
             .expect("drop database in catalog");
         client.drop_catalog(catalog).await.expect("drop catalog");

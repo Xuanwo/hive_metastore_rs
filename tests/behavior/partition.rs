@@ -2,6 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hive_metastore::DropDatabaseOptions;
 use hive_metastore::Error;
 use hive_metastore::error::ServerError;
 use hive_metastore::model::{
@@ -737,11 +738,11 @@ async fn partition_cross_catalog_isolation() {
     client
         .catalog(&catalog_name)
         .expect("catalog handle")
-        .drop_database(&db_name, false, true)
+        .drop_database(&db_name, DropDatabaseOptions::new().cascade(true))
         .await
         .expect("drop catalog database");
     client
-        .drop_database(&db_name, false, true)
+        .drop_database(&db_name, DropDatabaseOptions::new().cascade(true))
         .await
         .expect("drop default-catalog database");
     client

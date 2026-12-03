@@ -86,6 +86,10 @@ optional `hive_metastore_kerberos` companion crate.
   `#`, or a name starting with `@` fails with
   `ConfigError::InvalidCatalogRoute` when the handle is built instead of on the
   first RPC.
+- `Client::drop_database` and `CatalogClient::drop_database` take
+  `DropDatabaseOptions` with independent `delete_data` and `cascade` flags
+  instead of two positional booleans. Both flags default to `false`;
+  `drop_table` keeps its single `delete_data` argument.
 - Read-only RPCs may fail over; mutating RPCs are never retried after request
   bytes may have reached the server and return `UncertainOutcome` instead.
 - The idle-pool checkout probe performs a direct non-blocking socket check, so

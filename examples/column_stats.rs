@@ -15,6 +15,7 @@ use std::env;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hive_metastore::Client;
+use hive_metastore::DropDatabaseOptions;
 use hive_metastore::model::{
     ColumnStatistics, ColumnStatisticsData, ColumnStatisticsDesc, ColumnStatisticsObj, Database,
     FieldSchema, LongColumnStatsData, StorageDescriptor, Table,
@@ -114,7 +115,9 @@ async fn cleanup_created(
     if table_created {
         client.drop_table(database_name, "events", true).await?;
     }
-    client.drop_database(database_name, true, false).await
+    client
+        .drop_database(database_name, DropDatabaseOptions::new().delete_data(true))
+        .await
 }
 
 async fn cleanup_after_failure(client: &Client, database_name: &str, table_created: bool) {

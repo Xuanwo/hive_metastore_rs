@@ -1,5 +1,6 @@
 //! Default-catalog routing when the server's default is not named `hive`.
 
+use hive_metastore::DropDatabaseOptions;
 use hive_metastore::Error;
 use hive_metastore::error::ServerError;
 use hive_metastore::model::{
@@ -629,13 +630,13 @@ async fn default_catalog_workflow() {
         .await
         .expect("drop hive table");
     client
-        .drop_database(&default_db, false, true)
+        .drop_database(&default_db, DropDatabaseOptions::new().cascade(true))
         .await
         .expect("drop default-catalog database");
     client
         .catalog("hive")
         .expect("catalog handle")
-        .drop_database(&hive_db, false, true)
+        .drop_database(&hive_db, DropDatabaseOptions::new().cascade(true))
         .await
         .expect("drop hive database");
 }

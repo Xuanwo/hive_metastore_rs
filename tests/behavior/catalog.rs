@@ -1,5 +1,6 @@
 //! Catalog CRUD and non-default catalog routing behavior.
 
+use hive_metastore::DropDatabaseOptions;
 use hive_metastore::Error;
 use hive_metastore::error::ServerError;
 use hive_metastore::model::{
@@ -488,7 +489,7 @@ async fn catalog_crud_workflow() {
     client
         .catalog(&catalog_a)
         .expect("catalog handle")
-        .drop_database(&database_name, false, true)
+        .drop_database(&database_name, DropDatabaseOptions::new().cascade(true))
         .await
         .expect("drop database A");
     assert_no_such_object(
@@ -514,7 +515,7 @@ async fn catalog_crud_workflow() {
     client
         .catalog(&catalog_a)
         .expect("catalog handle")
-        .drop_database(&only_a_database, false, true)
+        .drop_database(&only_a_database, DropDatabaseOptions::new().cascade(true))
         .await
         .expect("drop only-A database");
     client
@@ -548,13 +549,13 @@ async fn catalog_crud_workflow() {
     client
         .catalog(&catalog_b)
         .expect("catalog handle")
-        .drop_database(&database_name, false, true)
+        .drop_database(&database_name, DropDatabaseOptions::new().cascade(true))
         .await
         .expect("drop database B");
     client
         .catalog(&catalog_b)
         .expect("catalog handle")
-        .drop_database(&only_b_database, false, true)
+        .drop_database(&only_b_database, DropDatabaseOptions::new().cascade(true))
         .await
         .expect("drop only-B database");
     client
@@ -675,7 +676,7 @@ async fn non_default_catalog_is_unsupported_on_hive_2_3() {
         &client
             .catalog(&other_catalog)
             .expect("catalog handle")
-            .drop_database(&db_name, false, true)
+            .drop_database(&db_name, DropDatabaseOptions::new().cascade(true))
             .await
             .expect_err("Hive 2.3 cannot drop in another catalog"),
     );

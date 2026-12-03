@@ -131,7 +131,9 @@ pub mod sasl;
 pub mod transport;
 pub mod txn;
 
-pub use client::{CatalogClient, Client, ClientBuilder, Endpoint, Ugi, WireLimits};
+pub use client::{
+    CatalogClient, Client, ClientBuilder, DropDatabaseOptions, Endpoint, Ugi, WireLimits,
+};
 pub use error::Error;
 pub use model::DEFAULT_CATALOG_NAME;
 

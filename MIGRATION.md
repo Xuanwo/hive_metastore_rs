@@ -221,6 +221,39 @@ Methods that create or alter objects take a reference to the typed model:
 `alter_database(name, &database)`, and
 `alter_table(db_name, table_name, &table)`.
 
+### Dropping a database
+
+0.4 replaces the two adjacent positional booleans of `drop_database` with
+`DropDatabaseOptions`. Both flags default to `false`, and each setter changes
+only its own flag:
+
+```rust
+use hive_metastore::DropDatabaseOptions;
+
+// Drop an empty database and keep its data files.
+client
+    .drop_database("analytics", DropDatabaseOptions::new())
+    .await?;
+
+// Delete the database data files without dropping tables.
+client
+    .drop_database(
+        "analytics",
+        DropDatabaseOptions::new().delete_data(true),
+    )
+    .await?;
+
+// Drop the remaining tables and keep the data files.
+client
+    .drop_database("analytics", DropDatabaseOptions::new().cascade(true))
+    .await?;
+```
+
+`delete_data` and `cascade` are independent. `Client::drop_database` and
+`CatalogClient::drop_database` take the same options; catalog routing is
+unchanged. `drop_table` keeps its single `delete_data` boolean because it has
+no second flag to confuse it with.
+
 ## Catalog routing
 
 0.3 exposed raw IDL model fields such as `Database.catalog_name` and

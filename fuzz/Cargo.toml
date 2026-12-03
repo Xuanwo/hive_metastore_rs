@@ -1,0 +1,37 @@
+[package]
+name = "hive_metastore_fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+hive_metastore = { path = "..", features = ["__internal"] }
+hive_metastore_kerberos = { path = "../hive_metastore_kerberos", features = ["__internal"] }
+libfuzzer-sys = "0.4.13"
+tokio = { version = "1.30", features = ["rt"] }
+
+[[bin]]
+name = "wire_decode"
+path = "fuzz_targets/wire_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "framed_and_sasl"
+path = "fuzz_targets/framed_and_sasl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parsers"
+path = "fuzz_targets/parsers.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

@@ -48,7 +48,7 @@ mod connector;
 mod endpoint;
 mod limits;
 mod pool;
-mod rpc;
+pub(crate) mod rpc;
 mod set_ugi;
 
 #[cfg(test)]

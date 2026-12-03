@@ -106,6 +106,11 @@ pub use error::Error;
 pub use model::DEFAULT_CATALOG_NAME;
 
 pub(crate) mod observe;
+
+#[cfg(feature = "__internal")]
+#[doc(hidden)]
+pub mod internals;
+
 pub(crate) mod wire;
 
 // Run the README examples as doctests so the published quick start cannot

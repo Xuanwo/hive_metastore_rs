@@ -1,4 +1,5 @@
 mod blocking;
+mod fixture;
 mod framing;
 mod handshake;
 #[cfg(feature = "tracing")]

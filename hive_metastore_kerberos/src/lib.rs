@@ -72,6 +72,18 @@ mod session;
 
 pub use mechanism::{DEFAULT_SERVICE_PRINCIPAL, KerberosCredential, KerberosMechanism};
 
+#[cfg(feature = "__internal")]
+#[doc(hidden)]
+pub mod internal {
+    /// Expands and validates a service principal template for one endpoint.
+    ///
+    /// Returns whether the template is accepted. This hook exists only for
+    /// the offline fuzz target and is not part of the public API.
+    pub fn resolve_service(template: &str, host: &str, default_realm: Option<&str>) -> bool {
+        crate::mechanism::resolve_service(template, host, default_realm).is_ok()
+    }
+}
+
 // Run the README example as a doctest so the published setup cannot drift from
 // the API. The cfg keeps this helper out of the rendered docs.
 #[cfg(doctest)]

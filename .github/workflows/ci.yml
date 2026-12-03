@@ -247,6 +247,36 @@ jobs:
         env:
           RUST_BACKTRACE: full
 
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+
+      - name: Compile wire benchmarks
+        run: cargo bench -p hive_metastore --no-run --features __internal
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Kerberos development files
+        run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: nightly
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version 0.13.2
+
+      - name: Build fuzz targets
+        run: cargo fuzz build --fuzz-dir fuzz
+
   minimal-versions:
     runs-on: ubuntu-latest
     steps:

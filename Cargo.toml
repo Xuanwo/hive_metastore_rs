@@ -57,6 +57,10 @@ serde = ["dep:serde"]
 # Secrets and request payloads are never recorded.
 tracing = ["dep:tracing"]
 
+# Unstable hooks for the in-repository fuzz targets and benchmarks. This is
+# not part of the public API and must not be enabled by applications.
+__internal = []
+
 # TLS/mTLS support built on rustls. This feature enables no crypto provider,
 # so the default and TLS-enabled dependency graphs stay free of C and assembly
 # code; the application must select a provider and pass it to
@@ -78,3 +82,15 @@ rcgen = "0.14.2"
 ron = "0.12.2"
 serde_json = "1.0.140"
 tokio = { version = "1.30", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+divan = { version = "0.1.21", default-features = false }
+# Divan 0.1.21 imports clap's `ColorChoice`, which clap 4.0.0 still keeps
+# private. The direct minimum keeps the repository's minimal-versions check
+# buildable without changing divan's own dependency requirement.
+clap = { version = "4.4.8", default-features = false }
+quickcheck = { version = "1.1.0", default-features = false }
+
+[[bench]]
+name = "wire_codec"
+harness = false
+required-features = ["__internal"]
+test = false

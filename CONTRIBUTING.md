@@ -10,7 +10,8 @@ This is a pure rust project, so only `cargo` is needed.
 - `cargo build` to compile the current package.
 - `cargo clippy` to catch common mistakes and improve code.
 - `cargo test` to run unit tests.
-- `cargo bench` to run benchmark tests.
+- `cargo bench -p hive_metastore --no-run --features __internal` to compile the wire codec benchmarks without running them.
+- `cargo fuzz build --fuzz-dir fuzz` to compile the offline wire, framing, SASL, and parser fuzz targets.
 
 ## Toolchains
 

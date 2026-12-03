@@ -1136,8 +1136,12 @@ struct UnknownUnionBranch<'a> {
 }
 
 /// Owned retained unknown branch read from the `serde` representation.
+///
+/// Shares the `serde` struct name with [`UnknownUnionBranch`] so named formats
+/// such as RON can read back what the borrowed helper writes.
 #[cfg(feature = "serde")]
 #[derive(::serde::Deserialize)]
+#[serde(rename = "UnknownUnionBranch")]
 struct UnknownUnionBranchOwned {
     id: i16,
     #[serde(rename = "type")]

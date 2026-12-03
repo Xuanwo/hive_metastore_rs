@@ -497,7 +497,7 @@ mod serde_representation {
             ColumnStatisticsData::long(LongColumnStatsData::new(0, 1)),
         );
         let config = ron::ser::PrettyConfig::default().struct_names(true);
-        let encoded = ron::ser::to_string_pretty(&value, config).expect("serialize to RON");
+        let encoded = ron::ser::to_string_pretty(&value, config.clone()).expect("serialize to RON");
         assert!(
             encoded.contains("ColumnStatisticsObj"),
             "the RON form names the struct like the derived impl: {encoded}"
@@ -512,6 +512,28 @@ mod serde_representation {
             missing.is_err(),
             "RON deserialization requires stats_data as well"
         );
+
+        // A preserved unknown branch names its own helper struct in RON. The
+        // written and read names must match so a normal valid unknown value
+        // round-trips and stays Unknown.
+        let mut unknown = crate::wire::UnknownFields::default();
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&6i32.to_be_bytes());
+        payload.extend_from_slice(b"future");
+        unknown
+            .insert(99, WireType::String, payload)
+            .expect("insert retained unknown branch");
+        let value =
+            ColumnStatisticsObj::new("id", "bigint", ColumnStatisticsData::from_unknown(unknown));
+        let encoded = ron::ser::to_string_pretty(&value, config).expect("serialize unknown to RON");
+        assert!(
+            encoded.contains("UnknownUnionBranch"),
+            "the unknown helper keeps its name in RON: {encoded}"
+        );
+        let decoded: ColumnStatisticsObj =
+            ron::from_str(&encoded).expect("deserialize unknown from RON");
+        assert_eq!(decoded, value);
+        assert_eq!(decoded.stats_data.view(), ColumnStatisticsDataRef::Unknown);
     }
 
     #[test]

@@ -48,9 +48,11 @@
 //! choose the database location; `Some("")` remains an explicit empty value.
 //!
 //! Models are `#[non_exhaustive]`, so downstream code constructs them through
-//! `Default` or the `builder()` helpers on [`Catalog`], [`Database`], [`Table`],
-//! [`StorageDescriptor`], [`Partition`], and [`AlterTableRequest`], then mutates
-//! public fields.
+//! `Default` (where implemented) or the `builder()` helpers on [`Catalog`],
+//! [`Database`], [`Table`], [`StorageDescriptor`], [`Partition`], and
+//! [`AlterTableRequest`], then mutates public fields. [`ColumnStatisticsData`]
+//! has neither a default value nor a builder: use its branch constructors and
+//! write accessors.
 //!
 //! Map and set fields use [`std::collections::BTreeMap`] and
 //! [`std::collections::BTreeSet`], so iteration and encoding are deterministic.
@@ -63,24 +65,31 @@
 //! With the `serde` feature, every public model in this module implements
 //! `Serialize` and `Deserialize`. The representation uses Rust field and enum
 //! variant names, not the Thrift wire form, and covers modelled fields only:
-//! the retained `unknown_fields` bytes are skipped.
+//! retained struct `unknown_fields` bytes are skipped. [`ColumnStatisticsData`]
+//! is the exception: its value is a single union branch, so a retained unknown
+//! branch is represented explicitly under the `unknown` key instead of being
+//! dropped.
 //!
 //! Serde deserialization defaults every absent field, including fields the
-//! Thrift IDL marks `required`. The Thrift decoder is stricter: it rejects a
-//! missing `required` field, defaults an absent `default` field, and leaves an
-//! absent `optional` field as `None`. A partial serde document can therefore
-//! produce a model that does not satisfy an RPC's semantic requirements; fill
-//! required fields before encoding it. This difference is intentional: serde
-//! is for application persistence and inspection, while the typed client
-//! keeps the stricter Thrift contract.
+//! Thrift IDL marks `required`, except [`ColumnStatisticsObj::stats_data`].
+//! That field is required because an empty [`ColumnStatisticsData`] union has
+//! no valid default. The Thrift decoder is stricter: it rejects a missing
+//! `required` field, defaults an absent `default` field, and leaves an absent
+//! `optional` field as `None`. A partial serde document can still produce a
+//! model that does not satisfy an RPC's semantic requirements; fill required
+//! fields before encoding it. This difference is intentional: serde is for
+//! application persistence and inspection, while the typed client keeps the
+//! stricter Thrift contract.
 //!
 //! Unknown-field preservation belongs to the Thrift read/modify/write path.
-//! A serde round trip intentionally cannot carry fields this model does not
-//! know, because those bytes have no application-facing representation. Use
-//! the typed client to read and write an object whose unknown fields must
-//! survive. A format that cannot represent a map key type, such as JSON with
-//! [`SkewedInfo`]'s `Vec<String>` keys, returns a serialization error instead
-//! of changing the model.
+//! A serde round trip intentionally cannot carry struct fields this model does
+//! not know, because those bytes have no application-facing representation.
+//! The retained unknown branch of [`ColumnStatisticsData`] is the exception:
+//! it round-trips under `unknown` so an unknown statistics payload is never
+//! mistaken for an empty default. Use the typed client to read and write an
+//! object whose struct-level unknown fields must survive. A format that cannot
+//! represent a map key type, such as JSON with [`SkewedInfo`]'s `Vec<String>`
+//! keys, returns a serialization error instead of changing the model.
 
 mod alter;
 mod catalog;

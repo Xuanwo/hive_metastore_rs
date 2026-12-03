@@ -8,7 +8,7 @@
 use std::future::Future;
 
 use crate::client::rpc::catalog::{CatalogRoute, validate_catalog_name};
-use crate::client::{CatalogClient, Client, ClientBuilder};
+use crate::client::{CatalogClient, Client, ClientBuilder, DropDatabaseOptions};
 use crate::error::{ConfigError, Error};
 use crate::model::{
     AlterTableRequest, ColumnStatistics, ColumnStatisticsDesc, Database, Partition,
@@ -65,6 +65,7 @@ fn default_catalog_rpc_futures_are_send() {
 
     assert_send_future(client.get_database("analytics"));
     assert_send_future(client.create_database(&database));
+    assert_send_future(client.drop_database("analytics", DropDatabaseOptions::default()));
     assert_send_future(client.get_table("analytics", "events"));
     assert_send_future(client.get_table_objects_by_name("analytics", ["events"]));
     assert_send_future(client.create_table(&table));
@@ -93,6 +94,9 @@ fn catalog_rpc_futures_are_send() {
     assert_send_future(spark.get_all_databases());
     assert_send_future(spark.create_database(&database));
     assert_send_future(spark.get_database("analytics"));
+    assert_send_future(
+        spark.drop_database("analytics", DropDatabaseOptions::default().cascade(true)),
+    );
     assert_send_future(spark.get_all_tables("analytics"));
     assert_send_future(spark.get_table("analytics", "events"));
     assert_send_future(spark.get_table_objects_by_name("analytics", ["events"]));

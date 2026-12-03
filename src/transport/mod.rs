@@ -39,7 +39,9 @@ pub use framed::{FrameReader, Framed};
 #[cfg(feature = "tls")]
 pub use tls::{ClientIdentity, TlsConfig};
 
-use std::io::{self, Read};
+use std::io;
+#[cfg(feature = "tls")]
+use std::io::Read;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 

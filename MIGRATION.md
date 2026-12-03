@@ -166,6 +166,67 @@ database.parameters.insert("owner".to_owned(), "data-platform".to_owned());
 client.alter_database("analytics", &database).await?;
 ```
 
+### Iterable builder inputs
+
+Builder collection inputs accept iterators, so callers do not need to allocate
+a `BTreeMap` or `Vec` only to call a setter:
+
+```rust
+use std::collections::HashMap;
+
+use hive_metastore::model::{Database, FieldSchema, StorageDescriptor, Table};
+
+let mut parameters = HashMap::new();
+parameters.insert("owner", "data-platform");
+parameters.insert("team", "analytics");
+
+let database = Database::builder("analytics")
+    .parameters(parameters)
+    .build();
+
+let table = Table::builder("analytics", "events")
+    .partition_keys([FieldSchema::new("dt", "string")])
+    .sd(StorageDescriptor::builder()
+        .columns([FieldSchema::new("id", "bigint")])
+        .bucket_columns(["id"])
+        .build())
+    .build();
+```
+
+`parameters` on `DatabaseBuilder`, `TableBuilder`,
+`StorageDescriptorBuilder`, and `PartitionBuilder` accepts
+`IntoIterator<Item = (K, V)>` where both types convert into `String`.
+`PartitionsStatsResult::new` accepts the same shape with
+`(K, Vec<ColumnStatisticsObj>)` items. Duplicate parameter keys keep the last
+value, matching `parameter(...)` and the wire decoder.
+
+Owned string-list inputs accept `IntoIterator<Item = impl Into<String>>`:
+`Partition::builder`, `PartitionBuilder::values`,
+`StorageDescriptorBuilder::bucket_columns`,
+`AlterTableRequestBuilder::processor_capabilities`, `TableStatsRequest::new`,
+and both lists of `PartitionsStatsRequest::new`. An empty
+`processor_capabilities` iterator sets an empty list; only
+`clear_processor_capabilities()` omits the field. `Partition::name` accepts
+`IntoIterator<Item = impl AsRef<str>>`.
+
+Model-list inputs accept `IntoIterator<Item = T>` on
+`StorageDescriptorBuilder::{columns, sort_columns}`,
+`TableBuilder::partition_keys`, `ColumnStatisticsBuilder::stats`,
+`TableStatsResult::new`, and `SetPartitionsStatsRequest::from_stats`.
+
+An empty iterator still needs a concrete item type: use
+`std::iter::empty::<(&str, &str)>()` for a map,
+`std::iter::empty::<&str>()` for a string list, or
+`Vec::<FieldSchema>::new()` for a model list. Avoid a bare `.into()` on a
+collection whose item type is still ambiguous; pass an explicitly typed
+iterator instead. A borrowed model slice yields `&T`, so pass
+`columns.iter().cloned()` rather than `&columns`.
+
+Scalar and concrete model setters take the concrete type: `bool`, `i32`,
+`i64`, `StorageDescriptor`, `PrincipalPrivilegeSet`, and the model enums. Pass
+an `i32` to an `i32` field and an `i64` to an `i64` field; the setter does not
+apply an integer conversion.
+
 Fields defined by the pinned IDL but not modelled by this client are retained
 as exact wire bytes. An edit therefore does not drop metadata written by a
 newer Hive release. Known optional fields distinguish absent from explicitly
@@ -449,8 +510,11 @@ rule and takes the value directly, not `impl Into<Option<T>>`:
 | Builder method | 0.4 setter | Clear with |
 | --- | --- | --- |
 | `cat_name` | `cat_name(impl Into<String>)` | `clear_cat_name()` |
-| `environment_context` | `environment_context(impl Into<EnvironmentContext>)` | `clear_environment_context()` |
-| `processor_capabilities` | `processor_capabilities(impl Into<Vec<String>>)` | `clear_processor_capabilities()` |
+| `environment_context` | `environment_context(EnvironmentContext)` | `clear_environment_context()` |
+| `processor_capabilities` | `processor_capabilities(impl IntoIterator<Item = impl Into<String>>)` | `clear_processor_capabilities()` |
+
+An empty `processor_capabilities` iterator stores `Some(vec![])` and sends an
+empty list. Only `clear_processor_capabilities()` sets the field to `None`.
 
 `ClientBuilder` and `TransportConfigBuilder` follow a different shape: every
 setting has a definite default, so there are no `clear_*` methods. Deadline

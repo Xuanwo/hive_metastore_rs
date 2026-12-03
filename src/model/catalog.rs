@@ -71,8 +71,8 @@ impl CatalogBuilder {
     }
 
     /// Sets the creation time in seconds since the Unix epoch.
-    pub fn create_time(mut self, value: impl Into<i32>) -> Self {
-        self.value.create_time = Some(value.into());
+    pub fn create_time(mut self, value: i32) -> Self {
+        self.value.create_time = Some(value);
         self
     }
 

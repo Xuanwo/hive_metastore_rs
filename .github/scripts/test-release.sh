@@ -403,12 +403,26 @@ test_published_mismatch() {
 }
 
 test_download_retry() {
+    local rc=0
     export FAKE_DOWNLOAD_COUNTER="$work/download-counter"
     export FAKE_DOWNLOAD_FAILS=2
     rm -f "$FAKE_DOWNLOAD_COUNTER"
     FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" \
         verify_published "$name" "$version" "$tag_sha" >/dev/null
     unset FAKE_DOWNLOAD_COUNTER FAKE_DOWNLOAD_FAILS
+
+    # An indexed core whose archive keeps returning 503 must fail before the
+    # workflow can reach the missing-companion instruction.
+    export FAKE_DOWNLOAD_COUNTER="$work/download-failure-counter"
+    export FAKE_DOWNLOAD_FAILS=3
+    rm -f "$FAKE_DOWNLOAD_COUNTER"
+    set +e
+    ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" \
+        verify_published "$name" "$version" "$tag_sha" ) >/dev/null
+    rc=$?
+    set -e
+    unset FAKE_DOWNLOAD_COUNTER FAKE_DOWNLOAD_FAILS
+    [ "$rc" -eq 1 ] || fail "exhausted core download returned $rc, expected 1"
 }
 
 test_await_index() {
@@ -447,7 +461,8 @@ test_await_index() {
 }
 
 test_workflow_order() {
-    local block wait_line guard_line publish_line release_verify release_publish
+    local block wait_line core_verify_line guard_line publish_line
+    local release_core release_companion release_publish
     block="$(awk '
         /^  publish-core:/ { inside=1; next }
         /^  [A-Za-z0-9_-]+:/ { if (inside) exit }
@@ -464,12 +479,15 @@ test_workflow_order() {
         inside { print }
     ' "$root/.github/workflows/publish.yml")"
     wait_line="$(grep -n 'Wait for the exact core version' <<<"$block" | cut -d: -f1 || true)"
+    core_verify_line="$(grep -nF 'verify-published hive_metastore "$VERSION" "$SHA"' \
+        <<<"$block" | cut -d: -f1 || true)"
     guard_line="$(grep -n 'Require the companion to be bootstrapped before companion OIDC' \
         <<<"$block" | cut -d: -f1 || true)"
     publish_line="$(grep -n 'Publish hive_metastore_kerberos' <<<"$block" | cut -d: -f1 || true)"
-    [ -n "$wait_line" ] && [ -n "$guard_line" ] && [ -n "$publish_line" ] && \
-        [ "$wait_line" -lt "$guard_line" ] && [ "$guard_line" -lt "$publish_line" ] || \
-        fail "companion guard is not between the core index wait and companion publish"
+    [ -n "$wait_line" ] && [ -n "$core_verify_line" ] && [ -n "$guard_line" ] && \
+        [ -n "$publish_line" ] && [ "$wait_line" -lt "$core_verify_line" ] && \
+        [ "$core_verify_line" -lt "$guard_line" ] && [ "$guard_line" -lt "$publish_line" ] || \
+        fail "core archive verification is not between the index wait and companion guard"
     grep -q "if: steps.companion.outputs.state == 'absent'" <<<"$block" || \
         fail "companion publish is not gated on the absent state"
 
@@ -478,11 +496,14 @@ test_workflow_order() {
         /^  [A-Za-z0-9_-]+:/ { if (inside) exit }
         inside { print }
     ' "$root/.github/workflows/publish.yml")"
-    release_verify="$(grep -n 'verify-published hive_metastore' <<<"$block" | head -n1 | cut -d: -f1 || true)"
+    release_core="$(grep -nF 'verify-published hive_metastore "$version" "$sha"' \
+        <<<"$block" | cut -d: -f1 || true)"
+    release_companion="$(grep -nF 'verify-published hive_metastore_kerberos "$version" "$sha"' \
+        <<<"$block" | cut -d: -f1 || true)"
     release_publish="$(grep -n 'Verify or publish the GitHub release' <<<"$block" | cut -d: -f1 || true)"
-    [ -n "$release_verify" ] && [ -n "$release_publish" ] && \
-        [ "$release_verify" -lt "$release_publish" ] || \
-        fail "GitHub release is not gated on verified published archives"
+    [ -n "$release_core" ] && [ -n "$release_companion" ] && [ -n "$release_publish" ] && \
+        [ "$release_core" -lt "$release_publish" ] && [ "$release_companion" -lt "$release_publish" ] || \
+        fail "GitHub release is not gated on both exact published archives"
 
     grep -q 'cargo test --doc --workspace --all-features' "$root/.github/workflows/ci.yml" || \
         fail "CI does not run README doctests"
@@ -495,11 +516,14 @@ test_workflow_order() {
 test_first_publish_sequence() {
     local state rc=0
 
-    # First tag run: core is absent and is published once; the companion is
-    # missing, so the controlled stop happens before companion OIDC.
+    # First tag run: core is absent and is published once. After the index
+    # sees it, the exact core archive must verify before the companion guard.
     FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_absent" \
         state="$(version_state "$name" "$version")"
     assert_eq "$state" absent
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" \
+        FAKE_ARCHIVE="$local_archive" \
+        verify_published "$name" "$version" "$tag_sha" >/dev/null
     set +e
     ( FAKE_INDEX_STATUS=404 preflight_companion "$version" ) 2>"$work/first-stop.err"
     rc=$?

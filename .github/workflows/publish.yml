@@ -116,8 +116,18 @@ jobs:
           VERSION: ${{ steps.release.outputs.version }}
         run: .github/scripts/release.sh await-index hive_metastore "$VERSION"
 
-      # The core upload and index wait are complete. A missing companion is
-      # the controlled stop for the externally performed first publication.
+      # Index visibility is not enough: verify the exact core archive before
+      # any first-publication instruction or companion OIDC attempt.
+      - name: Verify the published core archive
+        if: steps.companion.outputs.state == 'absent'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          SHA: ${{ steps.release.outputs.sha }}
+        run: .github/scripts/release.sh verify-published hive_metastore "$VERSION" "$SHA"
+
+      # The core upload, index wait, and archive verification are complete. A
+      # missing companion is the controlled stop for the externally performed
+      # first publication.
       - name: Require the companion to be bootstrapped before companion OIDC
         if: steps.companion.outputs.state == 'absent'
         env:

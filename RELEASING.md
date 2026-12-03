@@ -39,9 +39,9 @@ The approved first-release sequence is:
 
 1. Push the `v0.4.0` tag. The tag workflow verifies both packages and
    publishes `hive_metastore` with its existing trusted publisher.
-2. After the core version is visible in the crates.io index, the workflow
-   stops before companion OIDC when `hive_metastore_kerberos` has no crates.io
-   record.
+2. After the core version is visible in the crates.io index and its exact
+   archive checksum and tag payload are verified, the workflow stops before
+   companion OIDC when `hive_metastore_kerberos` has no crates.io record.
 3. Publish the first `hive_metastore_kerberos 0.4.0` from the same tag outside
    this workflow. crates.io requires this initial publication with an API
    token before trusted publishing can be configured for the companion.
@@ -64,9 +64,12 @@ a local path package can satisfy that lookup before the registry has the
 version.
 
 When the companion has no crates.io record, the workflow stops after the core
-upload and index wait, before any companion OIDC request. That is the
-controlled stop for step 3 above. A true 404 produces the controlled stop; a
-transient, unreadable, or incomplete index response fails the run instead.
+upload, index wait, and core archive verification, before any companion OIDC
+request. That is the controlled stop for step 3 above. A true 404 produces the
+controlled stop; a transient, unreadable, or incomplete index response fails
+the run instead. If the core archive cannot be downloaded or fails checksum or
+tag-payload verification, the companion job fails without giving the
+first-publication instruction.
 
 ## Package and rerun checks
 

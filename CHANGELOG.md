@@ -60,6 +60,12 @@ optional `hive_metastore_kerberos` companion crate.
   catalog, while `Client::catalog(name)` scopes database, table, partition,
   and statistics RPCs to one catalog. An omitted catalog and an explicit
   `"hive"` are distinct requests.
+- `Client::catalog` returns `Result<CatalogClient>`. The handle owns a clone of
+  the client instead of borrowing it, so it is `'static` and can be stored in a
+  struct or moved into `tokio::spawn`. An empty catalog name, a name containing
+  `#`, or a name starting with `@` fails with
+  `ConfigError::InvalidCatalogRoute` when the handle is built instead of on the
+  first RPC.
 - Read-only RPCs may fail over; mutating RPCs are never retried after request
   bytes may have reached the server and return `UncertainOutcome` instead.
 - The idle-pool checkout probe performs a direct non-blocking socket check, so

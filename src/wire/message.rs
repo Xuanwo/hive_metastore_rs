@@ -1,4 +1,6 @@
-use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite};
+#[cfg(test)]
+use tokio::io::AsyncWrite;
+use tokio::io::{AsyncBufRead, AsyncReadExt};
 
 use super::budget::AllocationBudget;
 use super::config::WireConfig;
@@ -6,7 +8,9 @@ use super::error::{ApplicationExceptionKind, WireError};
 use super::reader::WireReader;
 use super::types::{MessageType, WireType};
 use super::value::ThriftValue;
-use super::writer::{TBinaryEncoder, TBinaryWriter};
+use super::writer::TBinaryEncoder;
+#[cfg(test)]
+use super::writer::TBinaryWriter;
 
 /// A decoded Thrift message header.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -27,9 +31,6 @@ pub(crate) enum Reply<T, E> {
 pub(crate) trait ThriftResult: ThriftValue {
     type Success;
     type Declared;
-
-    /// Whether the method returns `void`.
-    const VOID: bool;
 
     /// Convert a non-empty result into a success or a declared exception.
     ///
@@ -101,6 +102,7 @@ impl ThriftValue for ApplicationException {
     }
 }
 
+#[cfg(test)]
 /// Read one request from a framed payload.
 ///
 /// The caller must have consumed the 4-byte frame header and positioned the
@@ -121,6 +123,7 @@ where
     read_request_payload(&payload, config).await
 }
 
+#[cfg(test)]
 /// Decode one request from an already-read frame payload.
 ///
 /// `payload` must be exactly the frame payload, without the 4-byte length
@@ -262,6 +265,7 @@ fn frame_config(mut config: WireConfig, frame_len: usize) -> Result<WireConfig, 
     Ok(config)
 }
 
+#[cfg(test)]
 /// Read a service request from an unframed stream.
 ///
 /// The caller receives the header so it can dispatch on the method name. Both
@@ -281,6 +285,7 @@ where
     Ok((header, args))
 }
 
+#[cfg(test)]
 async fn decode_request_args<R, Args>(
     parser: &mut WireReader<'_, R>,
     message_type: MessageType,
@@ -298,6 +303,7 @@ where
     }
 }
 
+#[cfg(test)]
 /// Write a service request. `oneway` selects the `ONEWAY` message type.
 pub(crate) async fn write_request<W, Args>(
     writer: &mut W,
@@ -403,6 +409,7 @@ where
     }
 }
 
+#[cfg(test)]
 /// Write a normal `REPLY` envelope.
 pub(crate) async fn write_response<W, Res>(
     writer: &mut W,
@@ -420,6 +427,7 @@ where
         .await
 }
 
+#[cfg(test)]
 /// Write an `EXCEPTION` envelope.
 pub(crate) async fn write_application_exception<W>(
     writer: &mut W,

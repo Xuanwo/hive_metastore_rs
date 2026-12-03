@@ -66,8 +66,6 @@
 //! keeps the last value for a duplicate key; a set keeps the first equivalent
 //! member. Their ordered equality is independent of wire order.
 
-#![allow(dead_code)]
-
 mod budget;
 mod collections;
 mod config;
@@ -89,14 +87,17 @@ pub(crate) use error::{ApplicationExceptionKind, WireError};
 #[allow(unused_imports)]
 pub(crate) use macros::{
     __thrift_decode_field, __thrift_encode_field, __thrift_field_type, __thrift_finish_field,
-    __thrift_is_void, __thrift_struct_decode_field, __thrift_struct_value_type,
-    __thrift_struct_wire_type, __thrift_success_type, __thrift_void_outcome, thrift_enum,
-    thrift_result, thrift_struct, thrift_union,
+    __thrift_struct_decode_field, __thrift_struct_value_type, __thrift_struct_wire_type,
+    __thrift_success_type, __thrift_void_outcome, thrift_enum, thrift_result, thrift_struct,
+    thrift_union,
 };
 #[allow(unused_imports)]
 pub(crate) use message::{
-    MessageHeader, Reply, ThriftResult, read_request, read_request_framed, read_request_payload,
-    read_response, read_response_framed, read_response_payload, write_application_exception,
+    MessageHeader, Reply, ThriftResult, read_response, read_response_framed, read_response_payload,
+};
+#[cfg(test)]
+pub(crate) use message::{
+    read_request, read_request_framed, read_request_payload, write_application_exception,
     write_request, write_response,
 };
 #[allow(unused_imports)]
@@ -107,7 +108,7 @@ pub(crate) use types::{MessageType, WireType};
 pub(crate) use unknown::{UnknownField, UnknownFields};
 pub(crate) use value::ThriftValue;
 #[allow(unused_imports)]
-pub(crate) use writer::{TBinaryEncoder, TBinaryWriter, encode_message};
+pub(crate) use writer::{TBinaryEncoder, encode_message};
 
 #[allow(unused_imports)]
 pub(crate) use tokio::io::AsyncBufRead;

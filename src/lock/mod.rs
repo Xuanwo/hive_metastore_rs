@@ -100,8 +100,6 @@
 //! A declared server exception is a complete reply, not an uncertain outcome.
 //! For example, a `NoSuchLockException` from `unlock` is definitive.
 
-#![allow(dead_code)]
-
 mod model;
 
 pub use model::{

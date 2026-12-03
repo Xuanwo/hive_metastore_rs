@@ -1,0 +1,38 @@
+# cargo-deny policy for the workspace dependencies.
+#
+# The core crate's TLS feature has no crypto-provider or C dependency; the
+# companion crate links the system GSSAPI library through FFI rather than a
+# Cargo crate. This policy therefore applies the same license, advisory, ban,
+# and source checks to every feature combination in the workspace.
+
+[graph]
+all-features = true
+targets = ["x86_64-unknown-linux-gnu"]
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0009", reason = "time is a dev-only transitive dependency of rcgen for the in-process TLS tests. It formats fixed certificate validity dates and does not parse untrusted RFC 2822 input. The fixed time release requires Rust 1.88 and would break the workspace MSRV of 1.85." },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.93
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

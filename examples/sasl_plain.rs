@@ -10,8 +10,9 @@
 //!
 //! `PLAIN` sends credentials that the peer can read. Production connections
 //! must use TLS. This example enables TLS when `HIVE_TLS_CA` is set, and
-//! otherwise requires `HIVE_ALLOW_PLAINTEXT=1` so the unsafe choice is
-//! explicit. The TLS branch is compiled only with the `tls` feature.
+//! otherwise requires the exact value `HIVE_ALLOW_PLAINTEXT=1` so the unsafe
+//! choice is explicit. Values such as `0`, `true`, or an empty string do not
+//! opt in. The TLS branch is compiled only with the `tls` feature.
 
 use std::env;
 use std::error::Error;
@@ -39,16 +40,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
         let mut plain = plain;
         let mut transport = TransportConfig::builder();
-        if let Some(ca) = env::var_os("HIVE_TLS_CA") {
+        if let Some(ca) = env::var_os("HIVE_TLS_CA").filter(|value| !value.is_empty()) {
             let ca = CertificateDer::from(std::fs::read(ca)?);
             let tls = TlsConfig::new()
                 .with_root_certificate(ca)
                 .with_crypto_provider(Arc::new(ring::default_provider()));
             transport = transport.tls(tls);
-        } else if env::var_os("HIVE_ALLOW_PLAINTEXT").is_none() {
-            return Err("PLAIN without TLS requires HIVE_ALLOW_PLAINTEXT=1; \
+        } else if !plaintext_opt_in() {
+            return Err(
+                "PLAIN without TLS requires HIVE_ALLOW_PLAINTEXT=1 exactly; \
                         set HIVE_TLS_CA to use TLS instead"
-                .into());
+                    .into(),
+            );
         } else {
             plain = plain.with_allow_plaintext_credentials(true);
         }
@@ -58,10 +61,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     #[cfg(not(feature = "tls"))]
     let (plain, transport) = {
         let mut plain = plain;
-        if env::var_os("HIVE_ALLOW_PLAINTEXT").is_none() {
-            return Err("PLAIN without TLS requires HIVE_ALLOW_PLAINTEXT=1; \
+        if !plaintext_opt_in() {
+            return Err(
+                "PLAIN without TLS requires HIVE_ALLOW_PLAINTEXT=1 exactly; \
                         rebuild with --features tls to use TLS"
-                .into());
+                    .into(),
+            );
         }
         plain = plain.with_allow_plaintext_credentials(true);
         (plain, TransportConfig::builder())
@@ -79,4 +84,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         databases.len()
     );
     Ok(())
+}
+
+fn plaintext_opt_in() -> bool {
+    env::var("HIVE_ALLOW_PLAINTEXT").as_deref() == Ok("1")
 }

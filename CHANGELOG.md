@@ -72,8 +72,10 @@ optional `hive_metastore_kerberos` companion crate.
 - A duplicate endpoint keeps its first position, and invalid endpoints,
   deadlines, TLS roots, lock components, partition batches, and statistics
   preconditions fail during client build instead of after a connection.
-- A mutating RPC that receives an empty or unknown-only void result reports
-  `UncertainOutcome` instead of silently succeeding.
+- An empty void result remains success. A void reply that retained only
+  unknown fields is reported as `UnrecognizedResult`, and a mutating RPC that
+  receives it after sending reports `UncertainOutcome` instead of silently
+  succeeding.
 
 ### Security
 

@@ -5,7 +5,7 @@
 //! HIVE_KERBEROS_KEYTAB=/etc/security/keytabs/client.keytab \
 //! HIVE_KERBEROS_PRINCIPAL=client@EXAMPLE.COM \
 //! HIVE_KERBEROS_SERVICE=hive/_HOST@EXAMPLE.COM \
-//!     cargo run --example kerberos
+//!     cargo run -p hive_metastore_kerberos --example kerberos
 //! ```
 //!
 //! The keytab and principal are optional; without them the example uses the

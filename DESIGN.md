@@ -134,11 +134,13 @@ endpoint only while the overall deadline remains.
 ## Transaction and lock recovery
 
 The `txn` and `lock` modules document version-specific recovery constraints:
-replication mapping replay, listener callback delivery, replication marker
-ordering, and the fact that `NoSuchTxnException` after a replay can mean
-committed, aborted, expired, or cleaned up. The client never invents a
-reconciliation step that the server cannot support. See the module
-documentation rather than reconstructing the rules from the RPC signatures.
+retained replication mappings and their removal on commit, transaction-store
+versus request-level listener callbacks, the `COMPLETED_TXN_COMPONENTS` lookup
+after Hive 4 cleanup, replication marker ordering, and the fact that
+`NoSuchTxnException` after a replay can mean committed, aborted, expired, or
+cleaned up. The client never invents a reconciliation step that the server
+cannot support. See the module documentation rather than reconstructing the
+rules from the RPC signatures.
 
 ## Compatible IDL and version policy
 

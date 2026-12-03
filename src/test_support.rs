@@ -15,3 +15,14 @@ pub(crate) async fn exhaust_cooperative_budget() {
         tokio::time::sleep(Duration::ZERO).await;
     }
 }
+
+/// Returns the `ring` crypto provider for tests that need one explicitly.
+///
+/// rustls deprecated `ring::default_provider` in 0.23.48 because *ring* has no
+/// post-quantum key exchange. These tests accept that classical-only limit, and
+/// the library itself never selects a provider.
+#[cfg(feature = "tls")]
+#[allow(deprecated)]
+pub(crate) fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
+}

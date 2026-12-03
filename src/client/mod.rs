@@ -59,6 +59,7 @@ mod connection;
 mod connector;
 mod endpoint;
 mod limits;
+mod options;
 mod pool;
 pub(crate) mod rpc;
 mod set_ugi;
@@ -69,6 +70,7 @@ mod tests;
 pub use catalog_client::CatalogClient;
 pub use endpoint::Endpoint;
 pub use limits::WireLimits;
+pub use options::DropDatabaseOptions;
 
 use std::collections::HashMap;
 use std::fmt;

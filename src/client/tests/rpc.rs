@@ -3,16 +3,17 @@
 use tokio::io::BufReader;
 use tokio::net::TcpListener;
 
+use crate::client::DropDatabaseOptions;
 use crate::client::rpc::{
     AlterTableArgs, AlterTableReqArgs, AlterTableReqResult, AlterTableResult, CreateTableArgs,
     CreateTableResult, DeletePartitionColumnStatisticsArgs, DeletePartitionColumnStatisticsResult,
-    DeleteTableColumnStatisticsArgs, DeleteTableColumnStatisticsResult, DropTableArgs,
-    DropTableError, DropTableResult, GetDatabaseProbeArgs, GetDatabaseProbeError,
-    GetDatabaseProbeResult, GetTableColumnStatisticsArgs, GetTableColumnStatisticsResult,
-    GetTableObjectsByNameArgs, GetTableObjectsByNameResult, GetTableReqArgs, GetTableReqResult,
-    GetTableResult, GetTableStatisticsArgs, GetTableStatisticsResult,
-    UpdatePartitionColumnStatisticsReqArgs, UpdateTableColumnStatisticsReqArgs,
-    UpdateTableColumnStatisticsReqResult,
+    DeleteTableColumnStatisticsArgs, DeleteTableColumnStatisticsResult, DropDatabaseArgs,
+    DropDatabaseResult, DropTableArgs, DropTableError, DropTableResult, GetDatabaseProbeArgs,
+    GetDatabaseProbeError, GetDatabaseProbeResult, GetTableColumnStatisticsArgs,
+    GetTableColumnStatisticsResult, GetTableObjectsByNameArgs, GetTableObjectsByNameResult,
+    GetTableReqArgs, GetTableReqResult, GetTableResult, GetTableStatisticsArgs,
+    GetTableStatisticsResult, UpdatePartitionColumnStatisticsReqArgs,
+    UpdateTableColumnStatisticsReqArgs, UpdateTableColumnStatisticsReqResult,
 };
 use crate::error::{ConfigError, ServerError};
 use crate::model::{
@@ -293,6 +294,47 @@ async fn alter_table_req_sends_an_unconditional_request_when_both_are_absent() {
     result.expect("unconditional alter");
     assert!(args.req.expected_parameter_key.is_none());
     assert!(args.req.expected_parameter_value.is_none());
+}
+
+#[tokio::test]
+async fn drop_database_options_map_independently_to_wire_flags() {
+    for (delete_data, cascade) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (listener, uri) = bind().await;
+        let client = builder(&[&uri]).build().expect("client");
+        let options = DropDatabaseOptions::new()
+            .delete_data(delete_data)
+            .cascade(cascade);
+
+        let (args, result) = tokio::join!(
+            serve::<DropDatabaseArgs, _>(listener, "drop_database", DropDatabaseResult::empty(),),
+            client.drop_database("analytics", options),
+        );
+        result.expect("drop database");
+        assert_eq!(args.name, "analytics");
+        assert_eq!(args.delete_data, delete_data);
+        assert_eq!(args.cascade, cascade);
+    }
+}
+
+#[tokio::test]
+async fn scoped_drop_database_preserves_catalog_route_and_flags() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let spark = client.catalog("spark").expect("catalog handle");
+    let options = DropDatabaseOptions::new().delete_data(true).cascade(true);
+
+    let (args, result) = tokio::join!(
+        serve_after_catalog_probe::<DropDatabaseArgs, _>(
+            listener,
+            "drop_database",
+            DropDatabaseResult::empty(),
+        ),
+        spark.drop_database("analytics", options),
+    );
+    result.expect("drop database in catalog");
+    assert_eq!(args.name, "@spark#analytics");
+    assert!(args.delete_data);
+    assert!(args.cascade);
 }
 
 #[tokio::test]

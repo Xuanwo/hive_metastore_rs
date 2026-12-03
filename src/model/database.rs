@@ -111,8 +111,21 @@ impl DatabaseBuilder {
     }
 
     /// Replaces all database parameters.
-    pub fn parameters(mut self, value: impl Into<BTreeMap<String, String>>) -> Self {
-        self.value.parameters = value.into();
+    ///
+    /// `entries` accepts any iterator of `(key, value)` pairs, including a
+    /// `HashMap`, a `BTreeMap`, or a literal array. Entries are inserted in
+    /// iteration order, so duplicate keys keep the last value, matching
+    /// [`Self::parameter`] and wire decoding.
+    pub fn parameters<K, V>(mut self, entries: impl IntoIterator<Item = (K, V)>) -> Self
+    where
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let mut parameters = BTreeMap::new();
+        for (key, value) in entries {
+            parameters.insert(key.into(), value.into());
+        }
+        self.value.parameters = parameters;
         self
     }
 
@@ -123,8 +136,8 @@ impl DatabaseBuilder {
     }
 
     /// Sets the privileges.
-    pub fn privileges(mut self, value: impl Into<PrincipalPrivilegeSet>) -> Self {
-        self.value.privileges = Some(value.into());
+    pub fn privileges(mut self, value: PrincipalPrivilegeSet) -> Self {
+        self.value.privileges = Some(value);
         self
     }
 
@@ -147,8 +160,8 @@ impl DatabaseBuilder {
     }
 
     /// Sets the owner type.
-    pub fn owner_type(mut self, value: impl Into<PrincipalType>) -> Self {
-        self.value.owner_type = Some(value.into());
+    pub fn owner_type(mut self, value: PrincipalType) -> Self {
+        self.value.owner_type = Some(value);
         self
     }
 
@@ -171,8 +184,8 @@ impl DatabaseBuilder {
     }
 
     /// Sets the creation time in seconds since the Unix epoch.
-    pub fn create_time(mut self, value: impl Into<i32>) -> Self {
-        self.value.create_time = Some(value.into());
+    pub fn create_time(mut self, value: i32) -> Self {
+        self.value.create_time = Some(value);
         self
     }
 
@@ -195,8 +208,8 @@ impl DatabaseBuilder {
     }
 
     /// Sets the database type.
-    pub fn database_type(mut self, value: impl Into<DatabaseType>) -> Self {
-        self.value.database_type = Some(value.into());
+    pub fn database_type(mut self, value: DatabaseType) -> Self {
+        self.value.database_type = Some(value);
         self
     }
 

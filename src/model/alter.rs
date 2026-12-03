@@ -106,8 +106,8 @@ impl AlterTableRequestBuilder {
     }
 
     /// Sets the environment context.
-    pub fn environment_context(mut self, value: impl Into<EnvironmentContext>) -> Self {
-        self.value.environment_context = Some(value.into());
+    pub fn environment_context(mut self, value: EnvironmentContext) -> Self {
+        self.value.environment_context = Some(value);
         self
     }
 
@@ -118,8 +118,8 @@ impl AlterTableRequestBuilder {
     }
 
     /// Sets the transactional write id.
-    pub fn write_id(mut self, value: impl Into<i64>) -> Self {
-        self.value.write_id = Some(value.into());
+    pub fn write_id(mut self, value: i64) -> Self {
+        self.value.write_id = Some(value);
         self
     }
 
@@ -142,8 +142,14 @@ impl AlterTableRequestBuilder {
     }
 
     /// Sets the processor capabilities.
-    pub fn processor_capabilities(mut self, value: impl Into<Vec<String>>) -> Self {
-        self.value.processor_capabilities = Some(value.into());
+    ///
+    /// An empty iterator sets an empty list on the wire. Use
+    /// [`Self::clear_processor_capabilities`] to omit the field instead.
+    pub fn processor_capabilities(
+        mut self,
+        value: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.value.processor_capabilities = Some(value.into_iter().map(Into::into).collect());
         self
     }
 

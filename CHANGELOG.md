@@ -19,6 +19,17 @@ semantic versioning with the pre-1.0 compatibility rules described in
   anything convertible into `Error`. The standard error chain still reaches
   the underlying failure, and the top-level predicates stay mutually
   exclusive with `is_uncertain()`.
+- Model builders and statistics constructors accept iterators for collection
+  fields. `parameters` takes `(K, V)` pairs from any `IntoIterator`, string
+  lists take `IntoIterator<Item = impl Into<String>>`, and model lists take
+  `IntoIterator<Item = T>`. Callers can pass a `HashMap`, `BTreeMap`, literal
+  array, or iterator chain without converting to `BTreeMap` or `Vec` first.
+  Duplicate parameter keys keep the last value in iteration order, and an
+  empty `processor_capabilities` iterator stores an empty list while only the
+  clear method omits the field. `Partition::name` also accepts an iterator of
+  `AsRef<str>` keys.
+- Scalar and concrete model setters take `bool`, `i32`, `i64`, models, and
+  enums directly instead of redundant `impl Into<T>` bounds.
 - SASL quality of protection is configured only on `SaslConfig`.
   `KerberosMechanism::with_qop_policy` and `KerberosMechanism::qop_policy` were
   removed; call `SaslConfig::with_qop_policy` after constructing the
@@ -98,6 +109,10 @@ optional `hive_metastore_kerberos` companion crate.
   `#`, or a name starting with `@` fails with
   `ConfigError::InvalidCatalogRoute` when the handle is built instead of on the
   first RPC.
+- `Client::drop_database` and `CatalogClient::drop_database` take
+  `DropDatabaseOptions` with independent `delete_data` and `cascade` flags
+  instead of two positional booleans. Both flags default to `false`;
+  `drop_table` keeps its single `delete_data` argument.
 - Read-only RPCs may fail over; mutating RPCs are never retried after request
   bytes may have reached the server and return `UncertainOutcome` instead.
 - The idle-pool checkout probe performs a direct non-blocking socket check, so

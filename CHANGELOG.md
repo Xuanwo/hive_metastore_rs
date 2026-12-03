@@ -7,6 +7,19 @@ semantic versioning with the pre-1.0 compatibility rules described in
 
 ## [Unreleased]
 
+### Added
+
+- `UncertainOutcome::error()` returns the typed `Error` cause of an uncertain
+  write outcome.
+
+### Changed
+
+- `UncertainOutcome` stores its cause as the typed `Error` instead of a
+  type-erased `Box<dyn StdError>`; `UncertainOutcome::new` now accepts
+  anything convertible into `Error`. The standard error chain still reaches
+  the underlying failure, and the top-level predicates stay mutually
+  exclusive with `is_uncertain()`.
+
 ## [0.4.0] - 2026-12-03
 
 `0.4.0` is the native-client release. It replaces the generated `volo`,

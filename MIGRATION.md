@@ -364,6 +364,12 @@ timeout, with the timeout as its source; read-only timeouts and mutating
 timeouts before the first possible write remain typed timeouts. `Display` and
 `source()` still expose the category and the underlying error.
 
+`UncertainOutcome` keeps its cause as the typed `Error` that failed the
+attempt. `UncertainOutcome::error()` exposes it directly, so callers can tell
+an uncertain write caused by a timeout from one caused by a transport or
+protocol failure without walking `source()` and downcasting. `Display` and the
+standard error chain still reach the underlying failure.
+
 ## Builder conventions
 
 `TransportConfig::builder()` returns a `TransportConfigBuilder`. Code that

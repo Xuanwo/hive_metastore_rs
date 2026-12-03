@@ -223,7 +223,7 @@ Hive 2.3 exercises the non-transactional table-statistics update and read agains
 
 ## Errors, retries, and failover
 
-`Error` is a compact, opaque error with one typed payload: configuration (`ConfigError`), transport (`TransportError`), timeout (`TimeoutError`), protocol (`ProtocolError`), authentication (`AuthError`), TLS (`TlsError`), a typed HMS server exception (`ServerError`), unsupported behavior (`Unsupported`), or an uncertain write outcome (`UncertainOutcome`). Inspect it with the category predicates and typed accessors such as `Error::server_error()` and `Error::is_uncertain()`. `Error::is_not_found()` and `Error::is_already_exists()` cover the common server-exception branches without inspecting message text.
+`Error` is a compact, opaque error with one typed payload: configuration (`ConfigError`), transport (`TransportError`), timeout (`TimeoutError`), protocol (`ProtocolError`), authentication (`AuthError`), TLS (`TlsError`), a typed HMS server exception (`ServerError`), unsupported behavior (`Unsupported`), or an uncertain write outcome (`UncertainOutcome`). Inspect it with the category predicates and typed accessors such as `Error::server_error()` and `Error::is_uncertain()`. `Error::is_not_found()` and `Error::is_already_exists()` cover the common server-exception branches without inspecting message text. `UncertainOutcome::error()` exposes the typed cause of an uncertain write, so callers can distinguish a timeout from a transport failure without downcasting the error chain.
 
 A declared HMS exception keeps its IDL variant name, for example `ServerError::NoSuchObjectException`, and is available through `Error::server_error()`.
 

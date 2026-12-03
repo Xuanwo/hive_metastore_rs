@@ -17,7 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::client::Client;
-use crate::error::{ConfigError, Error, ServerError};
+use crate::error::{ConfigError, ServerError};
 use crate::lock::{
     CheckLockError, CheckLockRequest, LockComponent, LockLevel, LockResponse, LockState, LockType,
     UnlockRequest,
@@ -240,8 +240,8 @@ async fn omitted_exception_messages_still_map_to_typed_server_errors() {
     };
     assert!(
         matches!(
-            super::map_lock_error(error),
-            Error::Server(ServerError::NoSuchTxnException { message }) if message.is_empty()
+            super::map_lock_error(error).server_error(),
+            Some(ServerError::NoSuchTxnException { message }) if message.is_empty()
         ),
         "NoSuchTxnException without a message must stay typed"
     );
@@ -256,8 +256,8 @@ async fn omitted_exception_messages_still_map_to_typed_server_errors() {
     };
     assert!(
         matches!(
-            super::map_check_lock_error(error),
-            Error::Server(ServerError::TxnAbortedException { message }) if message.is_empty()
+            super::map_check_lock_error(error).server_error(),
+            Some(ServerError::TxnAbortedException { message }) if message.is_empty()
         ),
         "TxnAbortedException without a message must stay typed"
     );
@@ -272,8 +272,8 @@ async fn omitted_exception_messages_still_map_to_typed_server_errors() {
     };
     assert!(
         matches!(
-            super::map_unlock_error(error),
-            Error::Server(ServerError::TxnOpenException { message }) if message.is_empty()
+            super::map_unlock_error(error).server_error(),
+            Some(ServerError::TxnOpenException { message }) if message.is_empty()
         ),
         "TxnOpenException without a message must stay typed"
     );
@@ -288,8 +288,8 @@ async fn omitted_exception_messages_still_map_to_typed_server_errors() {
     };
     assert!(
         matches!(
-            super::map_heartbeat_error(error),
-            Error::Server(ServerError::NoSuchLockException { message }) if message.is_empty()
+            super::map_heartbeat_error(error).server_error(),
+            Some(ServerError::NoSuchLockException { message }) if message.is_empty()
         ),
         "NoSuchLockException without a message must stay typed"
     );
@@ -890,8 +890,8 @@ async fn heartbeat_renews_until_unlock_and_then_reports_no_such_lock() {
         .await
         .expect_err("a released lock cannot be renewed");
     assert!(matches!(
-        error,
-        Error::Server(ServerError::NoSuchLockException { .. })
+        error.server_error(),
+        Some(ServerError::NoSuchLockException { .. })
     ));
 
     let error = client
@@ -899,8 +899,8 @@ async fn heartbeat_renews_until_unlock_and_then_reports_no_such_lock() {
         .await
         .expect_err("a released lock cannot be checked");
     assert!(matches!(
-        error,
-        Error::Server(ServerError::NoSuchLockException { .. })
+        error.server_error(),
+        Some(ServerError::NoSuchLockException { .. })
     ));
 }
 
@@ -991,8 +991,8 @@ async fn declared_exceptions_are_not_uncertain() {
     ] {
         let error = result.expect_err("missing lock must fail");
         assert!(matches!(
-            error,
-            Error::Server(ServerError::NoSuchLockException { .. })
+            error.server_error(),
+            Some(ServerError::NoSuchLockException { .. })
         ));
     }
 }
@@ -1062,15 +1062,13 @@ async fn invalid_table_and_partition_scopes_fail_before_connecting() {
             .lock(&request)
             .await
             .expect_err("an incomplete lock scope must be rejected");
-        match error {
-            Error::Config(ConfigError::InvalidLockRequest { reason }) => {
-                assert!(
-                    reason.contains(missing),
-                    "reason {reason:?} must name the missing {missing}"
-                );
-            }
-            other => panic!("expected InvalidLockRequest, got {other}"),
-        }
+        let Some(ConfigError::InvalidLockRequest { reason }) = error.config_error() else {
+            panic!("expected InvalidLockRequest, got {error}");
+        };
+        assert!(
+            reason.contains(missing),
+            "reason {reason:?} must name the missing {missing}"
+        );
     }
 
     assert_eq!(

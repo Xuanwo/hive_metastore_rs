@@ -35,8 +35,8 @@ fn exclusive_database_lock(db_name: &str, user: &str) -> LockRequest {
 fn assert_no_such_lock(error: &Error) {
     assert!(
         matches!(
-            error,
-            Error::Server(ServerError::NoSuchLockException { .. })
+            error.server_error(),
+            Some(ServerError::NoSuchLockException { .. })
         ),
         "expected NoSuchLockException, got {error}"
     );

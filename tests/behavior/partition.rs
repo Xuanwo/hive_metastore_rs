@@ -84,8 +84,8 @@ fn partition_name(values: &[&str]) -> String {
 fn assert_no_such_object(error: &Error) {
     assert!(
         matches!(
-            error,
-            Error::Server(ServerError::NoSuchObjectException { .. })
+            error.server_error(),
+            Some(ServerError::NoSuchObjectException { .. })
         ),
         "expected NoSuchObjectException, got {error}"
     );
@@ -94,8 +94,8 @@ fn assert_no_such_object(error: &Error) {
 fn assert_already_exists(error: &Error) {
     assert!(
         matches!(
-            error,
-            Error::Server(ServerError::AlreadyExistsException { .. })
+            error.server_error(),
+            Some(ServerError::AlreadyExistsException { .. })
         ),
         "expected AlreadyExistsException, got {error}"
     );
@@ -422,7 +422,7 @@ async fn partition_default_catalog_helpers_match_legacy_calls() {
             "a non-default catalog must not list the default catalog's partitions: {names:?}"
         ),
         Err(error) => assert!(
-            matches!(error, Error::Unsupported(_) | Error::Server(_)),
+            error.is_unsupported() || error.is_server(),
             "expected Unsupported or a server error, got {error}"
         ),
     }
@@ -467,7 +467,7 @@ async fn partition_non_default_catalog_never_reads_the_default_catalog() {
         .await
         .expect_err("a missing catalog must not resolve to the default catalog");
     assert!(
-        matches!(error, Error::Unsupported(_) | Error::Server(_)),
+        error.is_unsupported() || error.is_server(),
         "expected Unsupported or a server error, got {error}"
     );
 
@@ -476,7 +476,7 @@ async fn partition_non_default_catalog_never_reads_the_default_catalog() {
         .await
         .expect_err("a missing catalog must not resolve to the default catalog");
     assert!(
-        matches!(error, Error::Unsupported(_) | Error::Server(_)),
+        error.is_unsupported() || error.is_server(),
         "expected Unsupported or a server error, got {error}"
     );
 
@@ -529,10 +529,8 @@ async fn partition_explicit_hive_catalog_keeps_its_identity() {
         );
     } else {
         assert!(
-            matches!(
-                read.expect_err("Hive 2.3 has no catalog support"),
-                Error::Unsupported(_)
-            ),
+            read.expect_err("Hive 2.3 has no catalog support")
+                .is_unsupported(),
             "explicit hive is not the omitted default and must fail on Hive 2.3"
         );
     }

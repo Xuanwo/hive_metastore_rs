@@ -59,7 +59,7 @@ Models follow the Hive 4.0.0 IDL and are `#[non_exhaustive]`. Known optional fie
 
 ## Hive versions and catalog routing
 
-Catalog management and explicit catalog routing require Hive 3.1.3 or later. The client probes `get_catalogs` on the exact connection that will serve the request; a failover or reconnect probes again. Hive 2.3 answers `UNKNOWN_METHOD`, so an explicit catalog request fails with `Error::Unsupported` before any database or table operation is sent.
+Catalog management and explicit catalog routing require Hive 3.1.3 or later. The client probes `get_catalogs` on the exact connection that will serve the request; a failover or reconnect probes again. Hive 2.3 answers `UNKNOWN_METHOD`, so an explicit catalog request fails with an `Unsupported` error before any database or table operation is sent.
 
 An omitted catalog and an explicit `"hive"` are different requests. Default convenience methods such as `get_database` and `create_table` omit the catalog and use the server's configured default, even when that default is not named `hive`. The `*_in` methods always name a catalog:
 
@@ -78,7 +78,7 @@ Database and Table objects read back from a catalog carry `catalog_name` / `cat_
 
 | Request | Omitted catalog | Explicit catalog |
 | --- | --- | --- |
-| `create_catalog`, `get_catalog`, `get_catalogs`, `alter_catalog`, `drop_catalog` | N/A | Hive 3.1.3+/4.x native RPCs; Hive 2.3 returns `Error::Unsupported` |
+| `create_catalog`, `get_catalog`, `get_catalogs`, `alter_catalog`, `drop_catalog` | N/A | Hive 3.1.3+/4.x native RPCs; Hive 2.3 returns `Unsupported` |
 | `create_database` / `create_database_in` | No `catalogName` | `Database.catalogName` |
 | `get_database`, `alter_database`, `drop_database` | Plain database name | `@catalog#database` |
 | `get_databases`, `get_databases_in`, `get_all_databases_in` | Plain pattern | `@catalog#pattern` / `@catalog#` |
@@ -126,23 +126,25 @@ The CI matrix runs the behavior suite against pinned Hive 2.3.7, 3.1.3, and 4.0.
 | --- | --- | --- | --- |
 | Database, Table, Partition CRUD | Yes | Yes | Yes |
 | `get_table` via `get_table_req` | Yes | Yes | Yes |
-| Catalog CRUD and explicit catalog routing | `Error::Unsupported` | Yes | Yes |
-| Conditional alter (`expectedParameter*`) | `Error::Unsupported` | `Error::Unsupported` | Yes |
+| Catalog CRUD and explicit catalog routing | `Unsupported` | Yes | Yes |
+| Conditional alter (`expectedParameter*`) | `Unsupported` | `Unsupported` | Yes |
 | Column statistics | Legacy update/read; explicit catalog rejected | Legacy update/read/delete; scoped requests rejected | Legacy and engine-scoped |
 | Locks and heartbeats | Not exercised | Yes | Yes |
 | SASL and Kerberos L4 | Not exercised | `auth`, `auth-int`, `auth-conf` | `auth`, `auth-int`, `auth-conf` |
 
-Hive 2.3 exercises the non-transactional table-statistics update and read against the default catalog, then verifies that explicit catalog requests are rejected without changing those statistics. Hive 3.1.3 exercises the legacy table and partition statistics paths and rejects engine- and write-ID/snapshot-scoped requests as `Error::Unsupported`. Hive 4.0.0 exercises the legacy paths and the engine-scoped paths, including per-engine isolation. Write-ID/snapshot-scoped request construction and validation are covered by unit tests, not by a successful real-HMS update in this matrix.
+Hive 2.3 exercises the non-transactional table-statistics update and read against the default catalog, then verifies that explicit catalog requests are rejected without changing those statistics. Hive 3.1.3 exercises the legacy table and partition statistics paths and rejects engine- and write-ID/snapshot-scoped requests as unsupported. Hive 4.0.0 exercises the legacy paths and the engine-scoped paths, including per-engine isolation. Write-ID/snapshot-scoped request construction and validation are covered by unit tests, not by a successful real-HMS update in this matrix.
 
 ## Errors, retries, and failover
 
-`Error` separates configuration, transport, timeout, protocol, authentication, TLS, server-exception, unsupported-feature, and uncertain-outcome failures. A declared HMS exception maps to `Error::Server` with a typed `ServerError` variant.
+`Error` is a compact, opaque error with one typed payload: configuration (`ConfigError`), transport (`TransportError`), timeout (`TimeoutError`), protocol (`ProtocolError`), authentication (`AuthError`), TLS (`TlsError`), a typed HMS server exception (`ServerError`), unsupported behavior (`Unsupported`), or an uncertain write outcome (`UncertainOutcome`). Inspect it with the category predicates and typed accessors such as `Error::server_error()` and `Error::is_uncertain()`. `Error::is_not_found()` and `Error::is_already_exists()` cover the common server-exception branches without inspecting message text.
+
+A declared HMS exception keeps its IDL variant name, for example `ServerError::NoSuchObjectException`, and is available through `Error::server_error()`.
 
 The client retries only when it can do so safely:
 
 - Connection setup failures happen before a business request is written and may fail over even for mutating RPCs.
 - Read-only RPCs may fail over after any failure before a complete reply.
-- Mutating RPCs are never retried once request bytes may have reached the server. Such a failure is returned as `Error::UncertainOutcome`.
+- Mutating RPCs are never retried once request bytes may have reached the server. Such a failure is returned as an `UncertainOutcome` error; `Error::is_uncertain()` reports it.
 
 `connect_timeout`, `attempt_timeout`, and `request_timeout` bound one connection attempt, one request attempt, and the whole logical call across failover attempts.
 

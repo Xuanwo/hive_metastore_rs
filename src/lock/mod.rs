@@ -80,7 +80,7 @@
 //!
 //! These RPCs mutate server state and are never retried automatically after
 //! request bytes may have reached a server. A post-send disconnect or timeout
-//! returns [`Error::UncertainOutcome`]:
+//! returns [`UncertainOutcome`](crate::error::UncertainOutcome):
 //!
 //! - `lock`: the server may have created a lock whose ID the caller never
 //!   received. Do not blindly retry; that can create a second lock. Prefer
@@ -224,10 +224,10 @@ thrift_result! {
 // error with an empty message instead of turning it into a protocol error.
 fn map_lock_error(error: LockError) -> Error {
     match error {
-        LockError::NoSuchTxn(error) => Error::Server(ServerError::NoSuchTxnException {
+        LockError::NoSuchTxn(error) => Error::from(ServerError::NoSuchTxnException {
             message: error.message.unwrap_or_default(),
         }),
-        LockError::TxnAborted(error) => Error::Server(ServerError::TxnAbortedException {
+        LockError::TxnAborted(error) => Error::from(ServerError::TxnAbortedException {
             message: error.message.unwrap_or_default(),
         }),
     }
@@ -235,13 +235,13 @@ fn map_lock_error(error: LockError) -> Error {
 
 fn map_check_lock_error(error: CheckLockError) -> Error {
     match error {
-        CheckLockError::NoSuchTxn(error) => Error::Server(ServerError::NoSuchTxnException {
+        CheckLockError::NoSuchTxn(error) => Error::from(ServerError::NoSuchTxnException {
             message: error.message.unwrap_or_default(),
         }),
-        CheckLockError::TxnAborted(error) => Error::Server(ServerError::TxnAbortedException {
+        CheckLockError::TxnAborted(error) => Error::from(ServerError::TxnAbortedException {
             message: error.message.unwrap_or_default(),
         }),
-        CheckLockError::NoSuchLock(error) => Error::Server(ServerError::NoSuchLockException {
+        CheckLockError::NoSuchLock(error) => Error::from(ServerError::NoSuchLockException {
             message: error.message.unwrap_or_default(),
         }),
     }
@@ -249,10 +249,10 @@ fn map_check_lock_error(error: CheckLockError) -> Error {
 
 fn map_unlock_error(error: UnlockError) -> Error {
     match error {
-        UnlockError::NoSuchLock(error) => Error::Server(ServerError::NoSuchLockException {
+        UnlockError::NoSuchLock(error) => Error::from(ServerError::NoSuchLockException {
             message: error.message.unwrap_or_default(),
         }),
-        UnlockError::TxnOpen(error) => Error::Server(ServerError::TxnOpenException {
+        UnlockError::TxnOpen(error) => Error::from(ServerError::TxnOpenException {
             message: error.message.unwrap_or_default(),
         }),
     }
@@ -260,13 +260,13 @@ fn map_unlock_error(error: UnlockError) -> Error {
 
 fn map_heartbeat_error(error: HeartbeatError) -> Error {
     match error {
-        HeartbeatError::NoSuchLock(error) => Error::Server(ServerError::NoSuchLockException {
+        HeartbeatError::NoSuchLock(error) => Error::from(ServerError::NoSuchLockException {
             message: error.message.unwrap_or_default(),
         }),
-        HeartbeatError::NoSuchTxn(error) => Error::Server(ServerError::NoSuchTxnException {
+        HeartbeatError::NoSuchTxn(error) => Error::from(ServerError::NoSuchTxnException {
             message: error.message.unwrap_or_default(),
         }),
-        HeartbeatError::TxnAborted(error) => Error::Server(ServerError::TxnAbortedException {
+        HeartbeatError::TxnAborted(error) => Error::from(ServerError::TxnAbortedException {
             message: error.message.unwrap_or_default(),
         }),
     }
@@ -294,7 +294,7 @@ fn validate_lock_request(request: &LockRequest) -> Result<(), Error> {
             _ => None,
         };
         if let Some(field) = missing {
-            return Err(Error::Config(ConfigError::InvalidLockRequest {
+            return Err(Error::from(ConfigError::InvalidLockRequest {
                 reason: format!(
                     "lock component {index} at level {:?} requires a non-empty {field}",
                     component.level
@@ -330,7 +330,7 @@ impl Client {
     ///
     /// This RPC is mutating and is never retried after request bytes may have
     /// reached the server. A timeout or disconnect after that point returns
-    /// [`Error::UncertainOutcome`], because the server may have created the
+    /// [`UncertainOutcome`](crate::error::UncertainOutcome), because the server may have created the
     /// lock even though the caller never saw its ID.
     pub async fn lock(&self, request: &LockRequest) -> Result<LockResponse> {
         validate_lock_request(request)?;
@@ -389,7 +389,7 @@ impl Client {
     /// after which no separate unlock is needed.
     ///
     /// This RPC is mutating and is never retried automatically after a send.
-    /// If it returns [`Error::UncertainOutcome`], the release may already have
+    /// If it returns [`UncertainOutcome`](crate::error::UncertainOutcome), the release may already have
     /// taken effect. Retrying is safe: the repeated unlock succeeds on Hive
     /// 3.1.3/4.0.0, and a `NoSuchLockException` from another server is
     /// definitive evidence that the lock is gone.
@@ -425,7 +425,7 @@ impl Client {
     /// `NoSuchTxnException` means the transaction is unusable.
     ///
     /// This RPC is mutating and is never retried automatically after a send.
-    /// If it returns [`Error::UncertainOutcome`], retrying is safe, but the
+    /// If it returns [`UncertainOutcome`](crate::error::UncertainOutcome), retrying is safe, but the
     /// caller must treat the lock as potentially lost until a later heartbeat
     /// or [`Client::check_lock`] confirms it.
     pub async fn heartbeat(&self, request: &HeartbeatRequest) -> Result<()> {

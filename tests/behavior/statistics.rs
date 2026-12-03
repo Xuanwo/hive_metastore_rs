@@ -92,8 +92,8 @@ fn partition_stats(
 fn assert_no_such_object(error: &Error) {
     assert!(
         matches!(
-            error,
-            Error::Server(ServerError::NoSuchObjectException { .. })
+            error.server_error(),
+            Some(ServerError::NoSuchObjectException { .. })
         ),
         "expected NoSuchObjectException, got {error}"
     );
@@ -102,7 +102,11 @@ fn assert_no_such_object(error: &Error) {
 fn assert_missing_stats(result: Result<hive_metastore::model::TableStatsResult, Error>) {
     match result {
         Ok(result) => assert!(result.table_stats.is_empty(), "unexpected stats"),
-        Err(Error::Server(ServerError::NoSuchObjectException { .. })) => {}
+        Err(error)
+            if matches!(
+                error.server_error(),
+                Some(ServerError::NoSuchObjectException { .. })
+            ) => {}
         Err(error) => panic!("unexpected error for missing stats: {error}"),
     }
 }
@@ -117,7 +121,11 @@ fn assert_missing_partition_stats(
                 "unexpected partition stats"
             );
         }
-        Err(Error::Server(ServerError::NoSuchObjectException { .. })) => {}
+        Err(error)
+            if matches!(
+                error.server_error(),
+                Some(ServerError::NoSuchObjectException { .. })
+            ) => {}
         Err(error) => panic!("unexpected error for missing partition stats: {error}"),
     }
 }
@@ -309,7 +317,7 @@ async fn hive4_table_column_statistics_engine_isolation() {
         .await
     {
         Ok(deleted) => assert!(!deleted, "ambiguous delete must not report success"),
-        Err(Error::Server(_)) => {}
+        Err(error) if error.is_server() => {}
         Err(error) => panic!("unexpected ambiguous delete error: {error}"),
     }
     assert_eq!(
@@ -411,7 +419,7 @@ async fn transactional_stats_update_is_unsupported_on_hive3() {
         .update_table_column_statistics_req(&request)
         .await
         .expect_err("Hive 3 has no transactional stats update RPC");
-    let Error::Unsupported(Unsupported { .. }) = &error else {
+    let Some(Unsupported { .. }) = error.unsupported() else {
         panic!("expected Unsupported, got {error}");
     };
     assert_no_such_object(
@@ -462,10 +470,7 @@ async fn hive3_rejects_engine_and_snapshot_scoped_statistics() {
         )
         .await
         .expect_err("Hive 3 must reject an engine-scoped table read");
-    assert!(
-        matches!(engine_read, Error::Unsupported(_)),
-        "got {engine_read}"
-    );
+    assert!(engine_read.is_unsupported(), "got {engine_read}");
 
     let snapshot_read = client
         .get_partitions_statistics(
@@ -479,10 +484,7 @@ async fn hive3_rejects_engine_and_snapshot_scoped_statistics() {
         )
         .await
         .expect_err("Hive 3 must reject a snapshot-scoped partition read");
-    assert!(
-        matches!(snapshot_read, Error::Unsupported(_)),
-        "got {snapshot_read}"
-    );
+    assert!(snapshot_read.is_unsupported(), "got {snapshot_read}");
 
     let engine_update = client
         .update_partition_column_statistics(&{
@@ -492,19 +494,13 @@ async fn hive3_rejects_engine_and_snapshot_scoped_statistics() {
         })
         .await
         .expect_err("Hive 3 must reject an engine-scoped legacy update");
-    assert!(
-        matches!(engine_update, Error::Unsupported(_)),
-        "got {engine_update}"
-    );
+    assert!(engine_update.is_unsupported(), "got {engine_update}");
 
     let scoped_delete = client
         .delete_partition_column_statistics(&db, "events", &partition, "id", Some("spark"))
         .await
         .expect_err("Hive 3 must reject an engine-scoped delete");
-    assert!(
-        matches!(scoped_delete, Error::Unsupported(_)),
-        "got {scoped_delete}"
-    );
+    assert!(scoped_delete.is_unsupported(), "got {scoped_delete}");
     assert_eq!(
         long_branch(
             &client
@@ -753,13 +749,13 @@ async fn hive2_3_rejects_explicit_catalog_statistics_without_touching_default() 
         .update_table_column_statistics(&explicit_update)
         .await
         .expect_err("Hive 2.3 must not write an explicit catalog");
-    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+    assert!(error.is_unsupported(), "got {error}");
 
     let error = client
         .get_table_column_statistics_in("other_catalog", &db, "events", "id")
         .await
         .expect_err("Hive 2.3 must not read an explicit catalog");
-    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+    assert!(error.is_unsupported(), "got {error}");
 
     let error = client
         .get_table_statistics(
@@ -767,13 +763,13 @@ async fn hive2_3_rejects_explicit_catalog_statistics_without_touching_default() 
         )
         .await
         .expect_err("Hive 2.3 must not read a catalog-scoped request");
-    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+    assert!(error.is_unsupported(), "got {error}");
 
     let error = client
         .delete_table_column_statistics_in("other_catalog", &db, "events", "id", None)
         .await
         .expect_err("Hive 2.3 must not delete in an explicit catalog");
-    assert!(matches!(error, Error::Unsupported(_)), "got {error}");
+    assert!(error.is_unsupported(), "got {error}");
 
     let read = client
         .get_table_column_statistics(&db, "events", "id")

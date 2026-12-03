@@ -79,8 +79,8 @@ fn simple_table(db_name: &str, table_name: &str) -> Table {
 fn assert_no_such_object(error: &Error) {
     assert!(
         matches!(
-            error,
-            Error::Server(ServerError::NoSuchObjectException { .. })
+            error.server_error(),
+            Some(ServerError::NoSuchObjectException { .. })
         ),
         "expected NoSuchObjectException, got {error}"
     );
@@ -89,8 +89,8 @@ fn assert_no_such_object(error: &Error) {
 fn assert_already_exists(error: &Error) {
     assert!(
         matches!(
-            error,
-            Error::Server(ServerError::AlreadyExistsException { .. })
+            error.server_error(),
+            Some(ServerError::AlreadyExistsException { .. })
         ),
         "expected AlreadyExistsException, got {error}"
     );
@@ -471,7 +471,7 @@ async fn conditional_alter_matches_hive_capability() {
             .await
             .expect_err("Hive 3 must reject alter_table_req");
         assert!(
-            matches!(error, Error::Unsupported(_)),
+            error.is_unsupported(),
             "a conditional alter must not downgrade to alter_table: {error}"
         );
     } else {
@@ -499,7 +499,7 @@ async fn conditional_alter_matches_hive_capability() {
             .await
             .expect_err("mismatched condition must fail");
         assert!(
-            matches!(error, Error::Server(_)),
+            error.is_server(),
             "expected a server error for a mismatched condition, got {error}"
         );
         assert_eq!(

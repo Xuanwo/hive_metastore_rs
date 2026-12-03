@@ -22,7 +22,7 @@ impl AuthenticatedMessageTransport for RejectingTransport {
         let may_have_sent = self.may_have_sent;
         Box::pin(async move {
             Err(SendError {
-                error: Error::Transport(TransportError::new(
+                error: Error::from(TransportError::new(
                     TransportStage::Write,
                     std::io::Error::other("deterministic authenticated write rejection"),
                 )),
@@ -33,7 +33,7 @@ impl AuthenticatedMessageTransport for RejectingTransport {
 
     fn receive_message<'a>(&'a mut self) -> BoxFuture<'a, Result<Vec<u8>, Error>> {
         Box::pin(async move {
-            Err(Error::Transport(TransportError::new(
+            Err(Error::from(TransportError::new(
                 TransportStage::Read,
                 std::io::Error::other("unexpected read after a failed send"),
             )))
@@ -107,7 +107,7 @@ async fn possible_send_rejection_is_uncertain_and_never_replays() {
     let error = write_once(&client, "lock")
         .await
         .expect_err("an ambiguous send must be uncertain");
-    assert!(matches!(error, Error::UncertainOutcome(_)));
+    assert!(error.is_uncertain());
 
     assert_eq!(secondary.accepts(), 0);
     assert_eq!(secondary.write_calls(), 0);

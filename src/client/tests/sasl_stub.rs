@@ -35,7 +35,7 @@ impl AuthenticatedMessageTransport for RecordTransport {
         Box::pin(async move {
             let result = async {
                 let len = i32::try_from(payload.len()).map_err(|_| {
-                    Error::Protocol(ProtocolError::new(
+                    Error::from(ProtocolError::new(
                         ProtocolErrorKind::ResourceLimit,
                         "test SASL record is too large",
                     ))
@@ -66,7 +66,7 @@ impl AuthenticatedMessageTransport for RecordTransport {
                 .map_err(read_error)?;
             let len = i32::from_be_bytes(header);
             if len <= 0 {
-                return Err(Error::Protocol(ProtocolError::new(
+                return Err(Error::from(ProtocolError::new(
                     ProtocolErrorKind::Envelope,
                     format!("invalid test SASL record length {len}"),
                 )));
@@ -82,11 +82,11 @@ impl AuthenticatedMessageTransport for RecordTransport {
 }
 
 fn write_error(error: io::Error) -> Error {
-    Error::Transport(TransportError::new(TransportStage::Write, error))
+    Error::from(TransportError::new(TransportStage::Write, error))
 }
 
 fn read_error(error: io::Error) -> Error {
-    Error::Transport(TransportError::new(TransportStage::Read, error))
+    Error::from(TransportError::new(TransportStage::Read, error))
 }
 
 struct StubSaslConnector {
@@ -117,7 +117,7 @@ impl Connector for StubSaslConnector {
                 .push((endpoint.authority(), self.identity().to_string()));
 
             if endpoint == &self.fail {
-                return Err(Error::Auth(AuthError::new(
+                return Err(Error::from(AuthError::new(
                     AuthErrorKind::Negotiation,
                     "stub SASL handshake rejected",
                 )));
@@ -186,5 +186,8 @@ fn ugi_is_rejected_with_an_authenticated_connector() {
         .connector(connector)
         .build()
         .expect_err("ugi with SASL must be rejected");
-    assert!(matches!(error, Error::Config(ConfigError::UgiWithSasl)));
+    assert!(matches!(
+        error.config_error(),
+        Some(ConfigError::UgiWithSasl)
+    ));
 }

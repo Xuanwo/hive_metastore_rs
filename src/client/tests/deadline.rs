@@ -33,7 +33,7 @@ impl AuthenticatedMessageTransport for NoWriteTransport {
 
     fn receive_message<'a>(&'a mut self) -> BoxFuture<'a, Result<Vec<u8>, Error>> {
         Box::pin(async move {
-            Err(Error::Transport(TransportError::new(
+            Err(Error::from(TransportError::new(
                 TransportStage::Read,
                 std::io::Error::other("unexpected reply read in the deadline test"),
             )))
@@ -96,8 +96,8 @@ async fn expired_deadline_before_business_io_is_an_ordinary_timeout() {
         .await
         .expect_err("the deadline must expire before the write");
     assert!(matches!(
-        error,
-        Error::Timeout(ref timeout) if timeout.stage() == TimeoutStage::Write
+        error.timeout_error(),
+        Some(timeout) if timeout.stage() == TimeoutStage::Write
     ));
     assert_eq!(writes.load(Ordering::SeqCst), 0);
 }
@@ -110,7 +110,7 @@ async fn unexpired_deadline_still_starts_business_io() {
         .execute::<TestArgs, VoidResult>("write", &args("x"), RpcSemantics::Mutating)
         .await
         .expect_err("the recording transport has no reply");
-    assert!(matches!(error, Error::UncertainOutcome(_)));
+    assert!(error.is_uncertain());
     assert_eq!(writes.load(Ordering::SeqCst), 1);
 }
 
@@ -158,7 +158,7 @@ async fn deadline_expiring_during_encode_does_not_start_business_io() {
         .expect_err("the deadline must expire before the business write");
     assert_eq!(writes.load(Ordering::SeqCst), 0, "got {error:?}");
     assert!(matches!(
-        error,
-        Error::Timeout(ref timeout) if timeout.stage() == TimeoutStage::Write
+        error.timeout_error(),
+        Some(timeout) if timeout.stage() == TimeoutStage::Write
     ));
 }

@@ -11,8 +11,8 @@ use crate::harness::{Config, unique_name};
 fn assert_no_such_object(error: &Error) {
     assert!(
         matches!(
-            error,
-            Error::Server(ServerError::NoSuchObjectException { .. })
+            error.server_error(),
+            Some(ServerError::NoSuchObjectException { .. })
         ),
         "expected NoSuchObjectException, got {error}"
     );

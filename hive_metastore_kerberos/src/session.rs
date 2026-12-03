@@ -87,7 +87,7 @@ fn credential_source(mechanism: &KerberosMechanism) -> CredentialSource<'_> {
 impl SaslSession for KerberosSession {
     fn initial_response(&mut self) -> Result<Vec<u8>, Error> {
         if self.started {
-            return Err(Error::Auth(AuthError::new(
+            return Err(Error::from(AuthError::new(
                 AuthErrorKind::Negotiation,
                 "the GSSAPI initial response was requested more than once",
             )));
@@ -104,7 +104,7 @@ impl SaslSession for KerberosSession {
 
     fn evaluate_challenge(&mut self, challenge: &[u8]) -> Result<Vec<u8>, Error> {
         if !self.started {
-            return Err(Error::Auth(AuthError::new(
+            return Err(Error::from(AuthError::new(
                 AuthErrorKind::Negotiation,
                 "the server sent a GSSAPI challenge before the initial response",
             )));
@@ -121,14 +121,14 @@ impl SaslSession for KerberosSession {
         }
 
         if self.negotiated.is_some() {
-            return Err(Error::Auth(AuthError::new(
+            return Err(Error::from(AuthError::new(
                 AuthErrorKind::Challenge,
                 "the server sent another GSSAPI challenge after the security layer was negotiated",
             )));
         }
 
         let plaintext = self.context.unwrap(challenge, false).map_err(|err| {
-            Error::Auth(
+            Error::from(
                 AuthError::new(
                     AuthErrorKind::Challenge,
                     format!(
@@ -159,7 +159,7 @@ impl SaslSession for KerberosSession {
                     .wrap_size_limit(confidential, offer.max_buffer())
                     .map_err(|err| auth_error("could not query the GSSAPI wrap size limit", err))?;
                 if max_plaintext == 0 {
-                    return Err(Error::Auth(AuthError::new(
+                    return Err(Error::from(AuthError::new(
                         AuthErrorKind::Negotiation,
                         format!(
                             "the server's {} byte GSSAPI receive buffer cannot hold a protected \
@@ -197,7 +197,7 @@ impl SaslSession for KerberosSession {
     fn negotiated_qop(&self) -> Result<Qop, Error> {
         self.negotiated.as_ref().map_or_else(
             || {
-                Err(Error::Auth(AuthError::new(
+                Err(Error::from(AuthError::new(
                     AuthErrorKind::Negotiation,
                     "the GSSAPI quality of protection was requested before the security layer \
                      was negotiated",
@@ -234,7 +234,7 @@ impl SaslSession for KerberosSession {
     fn wrap(&mut self, message: &[u8]) -> Result<Vec<u8>, Error> {
         let qop = self.negotiated_qop()?;
         if qop == Qop::Auth {
-            return Err(Error::Auth(AuthError::new(
+            return Err(Error::from(AuthError::new(
                 AuthErrorKind::MessageProtection,
                 "GSSAPI did not negotiate a security layer, so it must not wrap data",
             )));
@@ -247,7 +247,7 @@ impl SaslSession for KerberosSession {
     fn unwrap(&mut self, message: &[u8]) -> Result<Vec<u8>, Error> {
         let qop = self.negotiated_qop()?;
         if qop == Qop::Auth {
-            return Err(Error::Auth(AuthError::new(
+            return Err(Error::from(AuthError::new(
                 AuthErrorKind::MessageProtection,
                 "GSSAPI did not negotiate a security layer, so it must not unwrap data",
             )));
@@ -260,5 +260,5 @@ impl SaslSession for KerberosSession {
 
 fn auth_error(context: impl Into<String>, error: GssError) -> Error {
     let message = format!("{}: {error}", context.into());
-    Error::Auth(AuthError::new(error.auth_kind(), message).with_source(error))
+    Error::from(AuthError::new(error.auth_kind(), message).with_source(error))
 }

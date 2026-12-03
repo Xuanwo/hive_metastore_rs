@@ -27,7 +27,7 @@ The `release/0.3` branch is frozen at `v0.3.0` and receives critical fixes only.
 - [PLATFORM.md](./PLATFORM.md): supported operating systems, Hive versions, MSRV policy, and optional native dependencies.
 - [SECURITY.md](./SECURITY.md): vulnerability reporting and security boundaries.
 - [CONTRIBUTING.md](./CONTRIBUTING.md): L1-L4 test workflows, the Hive fixtures, IDL pinning, and documentation checks.
-- [CHANGELOG.md](./CHANGELOG.md): release history and the unreleased `0.4.0` notes.
+- [CHANGELOG.md](./CHANGELOG.md): release history and the current release notes.
 - [RELEASING.md](./RELEASING.md): tag, package, and trusted-publishing flow.
 
 ## Usage

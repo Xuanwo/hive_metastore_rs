@@ -362,21 +362,18 @@ timeout, with the timeout as its source; read-only timeouts and mutating
 timeouts before the first possible write remain typed timeouts. `Display` and
 `source()` still expose the category and the underlying error.
 
-## Pre-release 0.4 API adjustments
+## Builder conventions
 
-The native 0.4 client was developed on `main` before its first publication.
-The following changes refine the unpublished 0.4 API; they are not part of the
-`0.3` to `0.4` migration contract.
+`TransportConfig::builder()` returns a `TransportConfigBuilder`. Code that
+names the builder type explicitly uses that name. Endpoint entry points are
+split by input shape: `uri` takes one URI or a comma-separated list, `uris`
+takes an iterator of strings, and `endpoint` / `endpoints` take already-parsed
+`Endpoint` values.
 
-- `TransportConfig::builder()` returns a `TransportConfigBuilder`. Code that
-  names the builder type explicitly uses that name.
-- Endpoint entry points are split by input shape: `uri` takes one URI or a
-  comma-separated list, `uris` takes an iterator of strings, and `endpoint` /
-  `endpoints` take already-parsed `Endpoint` values.
-- Every public builder is `Clone`. Optional fields use one convention: a setter
-  takes the value and stores it, and a matching `clear_<field>` method removes
-  it. `AlterTableRequestBuilder` follows the same rule; these setters take the
-  value directly instead of `impl Into<Option<T>>`:
+Every public builder is `Clone`. Optional fields use one convention: a setter
+takes the value and stores it, and a matching `clear_<field>` method removes
+it. `AlterTableRequestBuilder` follows the same rule and takes the value
+directly, not `impl Into<Option<T>>`:
 
 | Builder method | 0.4 setter | Clear with |
 | --- | --- | --- |
@@ -408,10 +405,10 @@ should stay on `0.3` for now and open an issue describing the missing domain.
 ## Verified downstream migration
 
 The 0.4 API was exercised by migrating `iceberg-catalog-hms` from the
-`apache/iceberg-rust` baseline `1d4c20a03` to a local checkout of
-`hive_metastore` commit `6d99011` (`0.4.0-alpha.0`). The baseline resolved
-`hive_metastore 0.2.0` with `volo`, `volo-thrift`, and `pilota`; the migrated
-tree has none of them.
+`apache/iceberg-rust` baseline `1d4c20a03` (migration commit `7e3048fe9`) to a
+local checkout of `hive_metastore` commit `49ee325` (`0.4.0`). The baseline
+resolved `hive_metastore 0.2.0` with `volo`, `volo-thrift`, and `pilota`; the
+migrated tree has none of them.
 
 | Hive | HMS crate suite | Loader HMS suite |
 | --- | --- | --- |
@@ -419,9 +416,15 @@ tree has none of them.
 | 4.0.0 | 18 unit + 2 integration + 1 doctest | 20 (namespace, register, rename, table) |
 
 Both versions used buffered transport and a RustFS S3 object store. Every run
-passed. The baseline suite also passed on both versions (16 unit + 1
-integration + 1 doctest, plus the same 20 loader cases), so the migration did
-not have to work around a pre-existing downstream failure.
+passed and no HMS test was ignored. The table lifecycle writes and reloads
+Iceberg metadata in RustFS and checks its deletion. The baseline suite also
+passed on both versions (16 unit + 1 integration + 1 doctest, plus the same 20
+loader cases), so the migration did not have to work around a pre-existing
+downstream failure.
+
+The later `ef938dc` documentation and lint follow-up replaced the Unix `unsafe`
+socket probe with `socket2`. The peer-close and TLS liveness tests pass on that
+commit; the downstream matrix was not rerun there.
 
 The `update_namespace` regression test reads the `Database` returned by HMS,
 changes one parameter through the catalog, and compares the full returned object

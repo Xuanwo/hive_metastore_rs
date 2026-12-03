@@ -14,11 +14,15 @@ optional `hive_metastore_kerberos` companion crate.
 
 ### Added
 
-- Typed Database, Table, Catalog, Partition, column-statistics, transaction,
-  and lock domains with builders and in-place mutable models.
+- Typed Database, Table, Catalog, Partition, column-statistics, transaction
+  lifecycle, and lock domains with builders and in-place mutable models.
 - A pure-Rust HMS Thrift binary codec with explicit field ids, unknown-field
   retention, unknown enum values, and configurable message, field, container,
   depth, allocation, and unknown-byte budgets.
+- A compact opaque `Error` with category predicates and typed accessors for
+  configuration, transport, timeout, protocol, authentication, TLS, server,
+  unsupported, and uncertain-outcome failures, plus `is_not_found` and
+  `is_already_exists` helpers for the common server exceptions.
 - A Tokio-native client execution core with endpoint failover, per-attempt and
   per-call deadlines, an identity-isolated idle connection pool, idle and
   lifetime eviction, and a concurrent-connection bound per endpoint.
@@ -58,6 +62,9 @@ optional `hive_metastore_kerberos` companion crate.
   Tokio readiness cache lags.
 - TLS enables rustls without selecting a crypto provider; the application
   chooses a provider or installs a rustls process default.
+- The `hive_metastore` archive contains the crate sources, examples, and
+  documentation only; repository tests, fixtures, IDL, fuzz targets, and
+  benchmarks are not shipped.
 
 ### Removed
 
@@ -71,7 +78,10 @@ optional `hive_metastore_kerberos` companion crate.
   next request, instead of surfacing as `UncertainOutcome` on a mutating RPC.
 - A duplicate endpoint keeps its first position, and invalid endpoints,
   deadlines, TLS roots, lock components, partition batches, and statistics
-  preconditions fail during client build instead of after a connection.
+  preconditions fail during client build instead of after a connection. SASL
+  mixed with framed transport, a missing handshake configuration, a `ugi` with
+  SASL, a zero maximum frame size, and a mechanism that requires TLS without it
+  fail there as well.
 - An empty void result remains success. A void reply that retained only
   unknown fields is reported as `UnrecognizedResult`, and a mutating RPC that
   receives it after sending reports `UncertainOutcome` instead of silently

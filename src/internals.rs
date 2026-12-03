@@ -57,11 +57,8 @@ async fn decode_exact<T: ThriftValue>(bytes: &[u8], config: WireConfig) -> Resul
     Ok(value)
 }
 
-fn is_decode_budget_refusal(error: &WireError) -> bool {
-    matches!(
-        error,
-        WireError::AllocationLimitExceeded { .. } | WireError::MessageBytesLimitExceeded { .. }
-    )
+fn is_allocation_budget_refusal(error: &WireError) -> bool {
+    matches!(error, WireError::AllocationLimitExceeded { .. })
 }
 
 fn is_encode_budget_refusal(error: &WireError) -> bool {
@@ -87,12 +84,13 @@ where
         Err(error) => panic!("unexpected encode error after a successful decode: {error:?}"),
     };
 
-    // Encoding is not bounded by the decoder's conservative allocation
-    // estimate, so a normalized value may legitimately need a larger decode
-    // budget than the input that produced it.
+    // The encoder's byte budget is not the decoder's conservative allocation
+    // estimate. This first decode of the emitted message is the only place
+    // where an allocation-budget refusal is expected; from here on the
+    // canonical message must round-trip and encode stably.
     let normalized = match decode_exact::<T>(&encoded, config).await {
         Ok(normalized) => normalized,
-        Err(error) if is_decode_budget_refusal(&error) => return,
+        Err(error) if is_allocation_budget_refusal(&error) => return,
         Err(error) => panic!("unexpected decode error after a successful encode: {error:?}"),
     };
 
@@ -100,24 +98,20 @@ where
     // mismatched unknown value at the same id, and a result may drop reserved
     // unknown fields once it has a semantic outcome. Encoding must be
     // idempotent from that normalized value onward.
-    let reencoded = match encode_value(&normalized, config) {
-        Ok(encoded) => encoded,
-        Err(error) if is_encode_budget_refusal(&error) => return,
-        Err(error) => panic!("unexpected encode error after normalization: {error:?}"),
-    };
+    let reencoded =
+        encode_value(&normalized, config).expect("encode a normalized canonical message");
     assert_eq!(
         reencoded, encoded,
         "encoding a decoded value must be idempotent after normalization"
     );
 
-    match decode_exact::<T>(&reencoded, config).await {
-        Ok(roundtrip) => assert_eq!(
-            roundtrip, normalized,
-            "a re-encoded value must decode back to the normalized value"
-        ),
-        Err(error) if is_decode_budget_refusal(&error) => {}
-        Err(error) => panic!("unexpected decode error after re-encoding: {error:?}"),
-    }
+    let roundtrip = decode_exact::<T>(&reencoded, config)
+        .await
+        .expect("decode a re-encoded canonical message");
+    assert_eq!(
+        roundtrip, normalized,
+        "a re-encoded value must decode back to the normalized value"
+    );
 }
 
 /// A prepared `get_partitions` reply whose partitions are not copied again by

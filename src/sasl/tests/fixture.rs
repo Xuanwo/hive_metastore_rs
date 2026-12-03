@@ -39,12 +39,7 @@ async fn multi_round_handshake_then_representative_received_records() {
         assert_eq!(payload, b"final-token");
         write_handshake_message(&mut server, COMPLETE, b"").await;
 
-        let records: Vec<Vec<u8>> = vec![
-            Vec::new(),
-            b"one-record".to_vec(),
-            vec![0x00, 0xff, 0x7f, b'b', b'i', b'n', b'a', b'r', b'y'],
-            vec![b'x'; 8 * 1024],
-        ];
+        let records = bounded_records();
         for record in &records {
             let mut protected = Vec::with_capacity(record.len() + 1);
             protected.push(0xa1);
@@ -70,12 +65,7 @@ async fn multi_round_handshake_then_representative_received_records() {
         "the session must receive each scripted challenge in order"
     );
 
-    for expected in [
-        b"".as_slice(),
-        b"one-record".as_slice(),
-        &[0x00, 0xff, 0x7f, b'b', b'i', b'n', b'a', b'r', b'y'],
-        &[b'x'; 8 * 1024],
-    ] {
+    for expected in bounded_records() {
         assert_eq!(
             transport
                 .receive_message()
@@ -92,6 +82,20 @@ async fn multi_round_handshake_then_representative_received_records() {
     server_task.await.expect("server script");
 
     assert_eq!(factory.sessions(), 1);
-    assert_eq!(factory.unwraps(), 4);
+    assert_eq!(factory.unwraps(), bounded_records().len());
     assert_eq!(factory.wraps(), 1);
+}
+
+/// Bounded, deterministic application payloads with varied lengths and bytes.
+fn bounded_records() -> Vec<Vec<u8>> {
+    [
+        0usize, 1, 2, 3, 7, 8, 15, 16, 31, 32, 63, 64, 255, 256, 1023, 1024, 4096,
+    ]
+    .into_iter()
+    .map(|len| {
+        (0..len)
+            .map(|index| (index.wrapping_mul(37).wrapping_add(len)) as u8)
+            .collect()
+    })
+    .collect()
 }

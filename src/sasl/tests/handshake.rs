@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 use tokio::time::timeout;
 
 use super::support::*;
-use crate::error::{AuthErrorKind, ConfigError, Error, ProtocolErrorKind};
+use crate::error::{AuthErrorKind, ConfigError, ProtocolErrorKind};
 use crate::sasl::{LinkSecurity, Qop, QopPolicy, SaslConfig, SaslLimits, SaslTransport};
 
 #[tokio::test]
@@ -199,9 +199,8 @@ async fn invalid_status_byte_is_a_protocol_error() {
     .await
     .expect_err("an unknown status byte must fail the handshake");
     assert!(matches!(
-        err,
-        Error::Protocol(ref protocol)
-            if protocol.kind() == ProtocolErrorKind::Malformed
+        err.protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::Malformed
     ));
     server_task.await.unwrap();
 }
@@ -234,9 +233,8 @@ async fn negative_handshake_length_is_a_protocol_error() {
     .await
     .expect_err("a negative handshake length must fail");
     assert!(matches!(
-        err,
-        Error::Protocol(ref protocol)
-            if protocol.kind() == ProtocolErrorKind::Malformed
+        err.protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::Malformed
     ));
     server_task.await.unwrap();
 }
@@ -267,9 +265,8 @@ async fn oversized_handshake_payload_is_a_resource_limit() {
     .await
     .expect_err("an oversized handshake payload must fail");
     assert!(matches!(
-        err,
-        Error::Protocol(ref protocol)
-            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+        err.protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
     server_task.await.unwrap();
 }
@@ -300,7 +297,7 @@ async fn truncated_handshake_is_a_transport_read_error() {
     )
     .await
     .expect_err("a truncated handshake must fail");
-    assert!(matches!(err, Error::Transport(_)));
+    assert!(err.is_transport());
     server_task.await.unwrap();
 }
 
@@ -398,8 +395,8 @@ async fn connect_rejects_a_noauth_transport_config() {
         .await
         .expect_err("NoAuth must not silently become SASL");
     assert!(matches!(
-        err,
-        Error::Config(ConfigError::SaslAuthModeRequired)
+        err.config_error(),
+        Some(ConfigError::SaslAuthModeRequired)
     ));
 }
 
@@ -419,7 +416,10 @@ async fn connect_rejects_a_zero_frame_limit_before_dialing() {
     let err = SaslTransport::connect(&transport, "127.0.0.1", 1, &config)
         .await
         .expect_err("a zero frame limit must be rejected");
-    assert!(matches!(err, Error::Config(ConfigError::ZeroMaxFrameSize)));
+    assert!(matches!(
+        err.config_error(),
+        Some(ConfigError::ZeroMaxFrameSize)
+    ));
 }
 
 #[tokio::test]
@@ -471,7 +471,10 @@ async fn mechanism_that_requires_tls_rejects_plaintext_custom_io() {
     )
     .await
     .expect_err("a mechanism that requires TLS must reject plaintext IO");
-    assert!(matches!(err, Error::Config(ConfigError::SaslRequiresTls)));
+    assert!(matches!(
+        err.config_error(),
+        Some(ConfigError::SaslRequiresTls)
+    ));
 
     let mut byte = [0u8; 1];
     assert_eq!(server.read(&mut byte).await.unwrap(), 0);
@@ -509,9 +512,8 @@ async fn oversized_initial_response_fails_before_it_is_written() {
     .await
     .expect_err("an oversized initial response must fail");
     assert!(matches!(
-        err,
-        Error::Protocol(ref protocol)
-            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+        err.protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
     drop(err);
     server_task.await.unwrap();
@@ -607,9 +609,8 @@ async fn handshake_cap_is_independent_of_data_limits() {
     .await
     .expect_err("the independent handshake cap must be enforced");
     assert!(matches!(
-        err,
-        Error::Protocol(ref protocol)
-            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+        err.protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
     server_task.await.unwrap();
 }
@@ -644,9 +645,8 @@ async fn oversized_handshake_length_is_rejected_before_reading_the_body() {
     .await
     .expect_err("the oversized handshake length must fail before the body");
     assert!(matches!(
-        err,
-        Error::Protocol(ref protocol)
-            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+        err.protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
     server_task.await.unwrap();
 }

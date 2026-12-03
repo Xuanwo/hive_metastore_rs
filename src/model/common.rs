@@ -1,6 +1,7 @@
 //! Shared HMS schema and privilege models.
 
-use crate::model::Map;
+use std::collections::BTreeMap;
+
 use crate::wire::{thrift_enum, thrift_struct};
 
 thrift_enum! {
@@ -59,7 +60,7 @@ thrift_struct! {
     pub struct SerDeInfo {
         1: default name: String,
         2: default serialization_lib: String,
-        3: default parameters: Map<String, String>,
+        3: default parameters: BTreeMap<String, String>,
     }
 }
 
@@ -69,7 +70,7 @@ impl SerDeInfo {
         Self {
             name: name.into(),
             serialization_lib: serialization_lib.into(),
-            parameters: Map::new(),
+            parameters: BTreeMap::new(),
             unknown_fields: Default::default(),
         }
     }
@@ -104,7 +105,7 @@ thrift_struct! {
     pub struct SkewedInfo {
         1: default skewed_col_names: Vec<String>,
         2: default skewed_col_values: Vec<Vec<String>>,
-        3: default skewed_col_value_location_maps: Map<Vec<String>, String>,
+        3: default skewed_col_value_location_maps: BTreeMap<Vec<String>, String>,
     }
 }
 
@@ -136,8 +137,8 @@ thrift_struct! {
     #[non_exhaustive]
     #[derive(Default)]
     pub struct PrincipalPrivilegeSet {
-        1: default user_privileges: Map<String, Vec<PrivilegeGrantInfo>>,
-        2: default group_privileges: Map<String, Vec<PrivilegeGrantInfo>>,
-        3: default role_privileges: Map<String, Vec<PrivilegeGrantInfo>>,
+        1: default user_privileges: BTreeMap<String, Vec<PrivilegeGrantInfo>>,
+        2: default group_privileges: BTreeMap<String, Vec<PrivilegeGrantInfo>>,
+        3: default role_privileges: BTreeMap<String, Vec<PrivilegeGrantInfo>>,
     }
 }

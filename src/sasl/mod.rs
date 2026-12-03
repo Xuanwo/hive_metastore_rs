@@ -159,7 +159,7 @@ impl QopPolicy {
         match self {
             Self::AllowNegotiated => Ok(()),
             Self::AtLeast(required) if negotiated >= required => Ok(()),
-            Self::AtLeast(required) => Err(Error::Auth(AuthError::new(
+            Self::AtLeast(required) => Err(Error::from(AuthError::new(
                 AuthErrorKind::QualityOfProtection,
                 format!(
                     "the SASL mechanism negotiated `{negotiated}`, but the connection requires \
@@ -373,7 +373,7 @@ pub trait SaslMechanismFactory: Send + Sync {
 /// The transport creates a new session through
 /// [`SaslMechanismFactory::create_session`] for every connection, so a
 /// session never observes the state of another connection. Methods return
-/// [`Error::Auth`] for negotiation, challenge, QOP, and message-protection
+/// [`AuthError`] for negotiation, challenge, QOP, and message-protection
 /// failures.
 ///
 /// The directional limits below are consulted for `auth-int` and `auth-conf`,
@@ -466,7 +466,7 @@ pub trait SaslSession: Send {
 }
 
 pub(crate) fn message_protection_error(message: impl Into<String>) -> Error {
-    Error::Auth(AuthError::new(AuthErrorKind::MessageProtection, message))
+    Error::from(AuthError::new(AuthErrorKind::MessageProtection, message))
 }
 
 /// A validated SASL configuration shared by every connection of a client.
@@ -614,7 +614,7 @@ impl SaslConfig {
 
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if self.limits.has_zero_limit() || self.max_handshake_payload == 0 {
-            return Err(Error::Config(ConfigError::ZeroMaxFrameSize));
+            return Err(Error::from(ConfigError::ZeroMaxFrameSize));
         }
         Ok(())
     }

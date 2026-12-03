@@ -113,7 +113,7 @@ that IDL-required fields are plain values and IDL-optional fields are `Option`.
 | --- | --- |
 | `Database.name: Option<FastStr>` | `Database.name: String` |
 | `Database.location_uri: Option<FastStr>` | `Database.location_uri: String` |
-| `Database.parameters: Option<AHashMap<FastStr, FastStr>>` | `Database.parameters: Map<String, String>` |
+| `Database.parameters: Option<AHashMap<FastStr, FastStr>>` | `Database.parameters: BTreeMap<String, String>` |
 | `Table.table_name: Option<FastStr>` | `Table.table_name: String` |
 | `FieldSchema.r#type: Option<FastStr>` | `FieldSchema.field_type: String` |
 | `StorageDescriptor.cols` | `StorageDescriptor.columns` |
@@ -178,15 +178,15 @@ handled declared Thrift exceptions themselves.
 
 0.4 methods return `Result<T, hive_metastore::Error>`:
 
-- A declared HMS exception becomes `Error::Server(ServerError::...)`. Variant
-  names match the IDL exception names, for example
-  `ServerError::NoSuchObjectException` and
+- A declared HMS exception maps to `ServerError` and is available through
+  `Error::server_error()`. Variant names match the IDL exception names, for
+  example `ServerError::NoSuchObjectException` and
   `ServerError::AlreadyExistsException`. An exception this client does not model
   is `ServerError::Unknown { name, message }`.
-- A version-gated RPC that the connected server does not implement becomes
-  `Error::Unsupported`.
-- Transport, protocol, timeout, and authentication failures use their own
-  `Error` variants instead of `volo_thrift::ClientError`.
+- A version-gated RPC that the connected server does not implement returns an
+  `Unsupported` error (`Error::is_unsupported()`).
+- Transport, protocol, timeout, and authentication failures are available
+  through their typed accessors instead of `volo_thrift::ClientError`.
 
 String and list arguments use `&str` and slices rather than `FastStr` and
 `Vec<FastStr>`:
@@ -221,7 +221,7 @@ directly. 0.4 keeps those fields and adds explicit routing methods:
   catalog.
 
 Catalog RPCs and explicit routing require Hive 3.1.3 or later. Hive 2.3 returns
-`Error::Unsupported` before a database or table request is sent. Do not pass an
+an `Unsupported` error before a database or table request is sent. Do not pass an
 already encoded `@catalog#database` string to an `*_in` method: the client owns
 that encoding and rejects empty or delimiter-containing values.
 
@@ -278,12 +278,25 @@ Applications should review any retry loop that wrapped 0.3 calls:
   over even for mutating RPCs.
 - Read-only RPCs may fail over after any failure before a complete reply.
 - Mutating RPCs are never retried after request bytes may have reached the
-  server. The failure is returned as `Error::UncertainOutcome`; the operation
+  server. The failure is returned as an `UncertainOutcome` error; the operation
   may or may not have been executed.
 
 `Error::is_uncertain()` reports the last case. Retryability is intentionally
 not encoded as a single flag because it also depends on the RPC semantics and
 the remaining request deadline.
+
+`Error` is opaque and owns one boxed payload, so `Result` stays compact. Use
+the category predicates (`is_config`, `is_transport`, `is_timeout`, `is_protocol`,
+`is_auth`, `is_tls`, `is_server`, `is_unsupported`, `is_uncertain`) and the typed
+accessors (`config_error`, `transport_error`, `timeout_error`, `protocol_error`,
+`auth_error`, `tls_error`, `server_error`, `unsupported`, `uncertain_outcome`)
+instead of matching an enum representation. `is_not_found` and
+`is_already_exists` classify the typed server exceptions for common caller
+branches. Predicates never inspect message text. A timeout after a mutating
+request may have written bytes is an uncertain outcome rather than a plain
+timeout, with the timeout as its source; read-only timeouts and mutating
+timeouts before the first possible write remain typed timeouts. `Display` and
+`source()` still expose the category and the underlying error.
 
 ## RPC coverage
 
@@ -338,12 +351,14 @@ evidence; no third-party remote was written.
 - Remove direct `volo`, `volo-thrift`, and `pilota` usage from the HMS
   integration.
 - Replace `ThriftHiveMetastoreClientBuilder` with `Client::builder()`.
-- Replace `MaybeException` matching with `Result` and `Error::Server`.
+- Replace `MaybeException` matching with `Result`, then inspect failures through
+  the `Error` predicates and typed accessors such as `Error::server_error()`.
 - Replace struct literals with `builder()` calls and update renamed fields.
 - Replace `FastStr` / `AHashMap` arguments and fields with `&str`, `String`, and
-  `Map`.
+  `BTreeMap`.
+- Thrift `binary` fields are `Vec<u8>`; a Thrift `list<byte>` remains `Vec<i8>`.
 - Change `get_table_req` lookups to `get_table`. `GetTableRequest` is internal;
   request-specific fields such as `capabilities` have no direct entry point.
-- Review retry loops for `Error::UncertainOutcome` on mutating RPCs.
+- Review retry loops for `Error::is_uncertain()` on mutating RPCs.
 - Check that any RPC outside the implemented domains is either unused or still
   served by `0.3`.

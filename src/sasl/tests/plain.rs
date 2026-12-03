@@ -7,7 +7,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 use super::support::*;
-use crate::error::{AuthErrorKind, ConfigError, Error};
+use crate::error::{AuthErrorKind, ConfigError};
 use crate::sasl::{LinkSecurity, PlainMechanism, Qop, SaslConfig, SaslTransport};
 use crate::transport::{AuthMode, TransportConfig};
 
@@ -86,7 +86,10 @@ async fn plain_rejects_plaintext_io_by_default() {
     )
     .await
     .expect_err("PLAIN must reject a plaintext link by default");
-    assert!(matches!(err, Error::Config(ConfigError::SaslRequiresTls)));
+    assert!(matches!(
+        err.config_error(),
+        Some(ConfigError::SaslRequiresTls)
+    ));
 
     let mut byte = [0u8; 1];
     assert_eq!(server.read(&mut byte).await.unwrap(), 0);
@@ -105,7 +108,10 @@ async fn plain_rejects_plaintext_before_dialing_a_socket() {
     let err = SaslTransport::connect(&transport, "127.0.0.1", address.port(), &config)
         .await
         .expect_err("PLAIN must reject a plaintext transport config");
-    assert!(matches!(err, Error::Config(ConfigError::SaslRequiresTls)));
+    assert!(matches!(
+        err.config_error(),
+        Some(ConfigError::SaslRequiresTls)
+    ));
     assert!(
         timeout(Duration::from_millis(100), listener.accept())
             .await

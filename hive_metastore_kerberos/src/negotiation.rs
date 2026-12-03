@@ -44,7 +44,7 @@ impl ServerOffer {
         }
         let layers = challenge[0];
         if layers & (LAYER_AUTH | LAYER_AUTH_INT | LAYER_AUTH_CONF) == 0 {
-            return Err(Error::Auth(AuthError::new(
+            return Err(Error::from(AuthError::new(
                 AuthErrorKind::UnsupportedMechanism,
                 format!(
                     "the server offered no SASL security layer this client supports (mask 0x{layers:02x})"
@@ -84,7 +84,7 @@ impl ServerOffer {
         } else if available & LAYER_AUTH != 0 {
             Qop::Auth
         } else {
-            return Err(Error::Auth(AuthError::new(
+            return Err(Error::from(AuthError::new(
                 AuthErrorKind::Negotiation,
                 format!(
                     "the server offered no security layer usable by this GSSAPI context \
@@ -96,7 +96,7 @@ impl ServerOffer {
 
         match policy {
             QopPolicy::AtLeast(required) if selected < required => {
-                Err(Error::Auth(AuthError::new(
+                Err(Error::from(AuthError::new(
                     AuthErrorKind::QualityOfProtection,
                     format!(
                         "the server offered at most `{selected}`, but the connection requires at \
@@ -129,7 +129,7 @@ pub(crate) fn build_reply(
         Qop::AuthInt => LAYER_AUTH_INT,
         Qop::AuthConf => LAYER_AUTH_CONF,
         _ => {
-            return Err(Error::Auth(AuthError::new(
+            return Err(Error::from(AuthError::new(
                 AuthErrorKind::QualityOfProtection,
                 "the selected SASL quality of protection has no RFC 4752 layer",
             )));
@@ -156,13 +156,12 @@ pub(crate) fn build_reply(
 }
 
 pub(crate) fn challenge_error(message: impl Into<String>) -> Error {
-    Error::Auth(AuthError::new(AuthErrorKind::Challenge, message))
+    Error::from(AuthError::new(AuthErrorKind::Challenge, message))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hive_metastore::error::Error;
 
     const ALL_FLAGS: GssUint = GSS_C_CONF_FLAG | GSS_C_INTEG_FLAG;
 
@@ -185,8 +184,8 @@ mod tests {
         for length in [0, 3, 5] {
             let error = ServerOffer::parse(&vec![0x01; length]).unwrap_err();
             assert!(matches!(
-                error,
-                Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Challenge
+                error.auth_error(),
+                Some(auth) if auth.kind() == AuthErrorKind::Challenge
             ));
         }
     }
@@ -195,8 +194,8 @@ mod tests {
     fn rejects_an_offer_without_a_known_layer() {
         let error = ServerOffer::parse(&[0x08, 0, 0, 1]).unwrap_err();
         assert!(matches!(
-            error,
-            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::UnsupportedMechanism
+            error.auth_error(),
+            Some(auth) if auth.kind() == AuthErrorKind::UnsupportedMechanism
         ));
     }
 
@@ -215,8 +214,8 @@ mod tests {
         for layers in [0x02, 0x04, 0x06, 0x07] {
             let error = ServerOffer::parse(&[layers, 0, 0, 0]).unwrap_err();
             assert!(matches!(
-                error,
-                Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Challenge
+                error.auth_error(),
+                Some(auth) if auth.kind() == AuthErrorKind::Challenge
             ));
         }
     }
@@ -249,8 +248,8 @@ mod tests {
             .select(QopPolicy::AtLeast(Qop::AuthInt), ALL_FLAGS)
             .unwrap_err();
         assert!(matches!(
-            error,
-            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::QualityOfProtection
+            error.auth_error(),
+            Some(auth) if auth.kind() == AuthErrorKind::QualityOfProtection
         ));
     }
 
@@ -273,8 +272,8 @@ mod tests {
             .select(QopPolicy::AllowNegotiated, GSS_C_INTEG_FLAG)
             .unwrap_err();
         assert!(matches!(
-            error,
-            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Negotiation
+            error.auth_error(),
+            Some(auth) if auth.kind() == AuthErrorKind::Negotiation
         ));
         // With integrity available the weaker layer is still selectable.
         assert_eq!(
@@ -298,8 +297,8 @@ mod tests {
             .select(QopPolicy::AllowNegotiated, 0)
             .unwrap_err();
         assert!(matches!(
-            error,
-            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Negotiation
+            error.auth_error(),
+            Some(auth) if auth.kind() == AuthErrorKind::Negotiation
         ));
     }
 
@@ -331,8 +330,8 @@ mod tests {
             for max in [0, MAX_NEGOTIATED_BUFFER + 1] {
                 let error = build_reply(qop, max, b"").unwrap_err();
                 assert!(matches!(
-                    error,
-                    Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Challenge
+                    error.auth_error(),
+                    Some(auth) if auth.kind() == AuthErrorKind::Challenge
                 ));
             }
         }

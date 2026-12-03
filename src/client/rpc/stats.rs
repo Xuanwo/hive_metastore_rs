@@ -196,7 +196,7 @@ impl Client {
     ///
     /// Hive 4 uses `engine` and `valid_write_id_list` to select the engine row
     /// and enforce snapshot visibility. Hive 3.1.3 has no equivalent fields,
-    /// so a request that sets either one returns [`Error::Unsupported`]
+    /// so a request that sets either one returns [`Unsupported`]
     /// without being sent. A request with neither field is supported on Hive
     /// 3.1.3.
     pub async fn get_table_statistics(
@@ -244,7 +244,7 @@ impl Client {
     /// Hive 4 uses `engine` and `valid_write_id_list` to select the engine
     /// rows and enforce snapshot visibility. Hive 3.1.3 has no equivalent
     /// fields, so a request that sets either one returns
-    /// [`Error::Unsupported`] without being sent. A request with neither field
+    /// [`Unsupported`] without being sent. A request with neither field
     /// is supported on Hive 3.1.3.
     pub async fn get_partitions_statistics(
         &self,
@@ -293,7 +293,7 @@ impl Client {
     /// [`ColumnStatistics::engine`](crate::model::ColumnStatistics::engine)
     /// selects the stored row and defaults to `hive` when absent, so setting
     /// `engine` explicitly can write a non-default engine. Hive 3 has no
-    /// engine dimension; an explicit engine returns [`Error::Unsupported`]
+    /// engine dimension; an explicit engine returns [`Unsupported`]
     /// instead of being silently ignored.
     ///
     /// This RPC has no write id. On Hive 4, a transactional table's outcome
@@ -354,7 +354,7 @@ impl Client {
     /// [`ColumnStatistics::engine`](crate::model::ColumnStatistics::engine)
     /// selects the stored row and defaults to `hive` when absent, so setting
     /// `engine` explicitly can write a non-default engine. Hive 3 has no
-    /// engine dimension; an explicit engine returns [`Error::Unsupported`]
+    /// engine dimension; an explicit engine returns [`Unsupported`]
     /// instead of being silently ignored.
     ///
     /// This RPC has no write id. On Hive 4, a transactional table's outcome
@@ -425,14 +425,14 @@ impl Client {
     /// silently overwriting the `hive` row.
     ///
     /// The `update_table_column_statistics_req` RPC was added in Hive 4. On
-    /// Hive 3 this method returns [`Error::Unsupported`] and never falls back
+    /// Hive 3 this method returns [`Unsupported`] and never falls back
     /// to the legacy `update_table_column_statistics` RPC, which cannot carry
     /// the write id or engine.
     pub async fn update_table_column_statistics_req(
         &self,
         request: &SetPartitionsStatsRequest,
     ) -> Result<bool> {
-        let request = normalize_stats_update_engine(request).map_err(Error::Config)?;
+        let request = normalize_stats_update_engine(request).map_err(Error::from)?;
         let catalog_name = request.col_stats[0].stats_desc.cat_name.clone();
         let route = CatalogRoute::from_object(catalog_name.as_deref());
         let args = UpdateTableColumnStatisticsReqArgs {
@@ -462,7 +462,7 @@ impl Client {
             Ok(Reply::Declared(UpdateTableColumnStatisticsReqError::InvalidInput(exception))) => {
                 Err(server_error(exception))
             }
-            Err(error) if is_unknown_method(&error) => Err(Error::Unsupported(Unsupported::new(
+            Err(error) if is_unknown_method(&error) => Err(Error::from(Unsupported::new(
                 "transactional table column statistics update",
                 format!(
                     "the connected Hive Metastore does not implement \
@@ -489,14 +489,14 @@ impl Client {
     /// silently overwriting the `hive` row.
     ///
     /// The `update_partition_column_statistics_req` RPC was added in Hive 4.
-    /// On Hive 3 this method returns [`Error::Unsupported`] and never falls
+    /// On Hive 3 this method returns [`Unsupported`] and never falls
     /// back to the legacy `update_partition_column_statistics` RPC, which
     /// cannot carry the write id or engine.
     pub async fn update_partition_column_statistics_req(
         &self,
         request: &SetPartitionsStatsRequest,
     ) -> Result<bool> {
-        let request = normalize_stats_update_engine(request).map_err(Error::Config)?;
+        let request = normalize_stats_update_engine(request).map_err(Error::from)?;
         let catalog_name = request.col_stats[0].stats_desc.cat_name.clone();
         let route = CatalogRoute::from_object(catalog_name.as_deref());
         let args = UpdatePartitionColumnStatisticsReqArgs {
@@ -526,7 +526,7 @@ impl Client {
             Ok(Reply::Declared(UpdatePartitionColumnStatisticsReqError::InvalidInput(
                 exception,
             ))) => Err(server_error(exception)),
-            Err(error) if is_unknown_method(&error) => Err(Error::Unsupported(Unsupported::new(
+            Err(error) if is_unknown_method(&error) => Err(Error::from(Unsupported::new(
                 "transactional partition column statistics update",
                 format!(
                     "the connected Hive Metastore does not implement \
@@ -544,7 +544,7 @@ impl Client {
     /// the argument. On Hive 4 that means "no engine predicate"; it is only
     /// unambiguous when the column has one engine row, because HMS rejects an
     /// ambiguous multi-row delete. Hive 3 stores one row per column, so `None`
-    /// deletes that row. An explicit engine returns [`Error::Unsupported`] on
+    /// deletes that row. An explicit engine returns [`Unsupported`] on
     /// Hive 3 instead of being silently ignored. The 4th argument is the Hive
     /// 4 position.
     ///
@@ -646,7 +646,7 @@ impl Client {
     /// unambiguous when the partition has one engine row, because HMS rejects
     /// an ambiguous multi-row delete. Hive 3 stores one row per partition, so
     /// `None` deletes that row. An explicit engine returns
-    /// [`Error::Unsupported`] on Hive 3 instead of being silently ignored. The
+    /// [`Unsupported`] on Hive 3 instead of being silently ignored. The
     /// 5th argument is the Hive 4 position.
     ///
     /// Hive 4 rejects this RPC for a transactional table because a plain
@@ -753,10 +753,10 @@ impl Client {
 /// expose it as a typed server error instead of a protocol violation.
 fn missing_column_statistics(error: Error) -> Error {
     if matches!(
-        &error,
-        Error::Protocol(protocol) if protocol.kind() == ProtocolErrorKind::MissingResult
+        error.protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::MissingResult
     ) {
-        return Error::Server(ServerError::NoSuchObjectException {
+        return Error::from(ServerError::NoSuchObjectException {
             message: "column statistics do not exist".to_owned(),
         });
     }

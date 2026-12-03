@@ -220,8 +220,8 @@ async fn client_connect_timeout_returns_while_blocking_setup_runs() {
     let error = client.get_all_databases().await.expect_err("timeout");
     assert!(
         matches!(
-            error,
-            Error::Timeout(ref timeout) if timeout.stage() == TimeoutStage::Connect
+            error.timeout_error(),
+            Some(timeout) if timeout.stage() == TimeoutStage::Connect
         ),
         "expected a connect timeout, got {error}"
     );

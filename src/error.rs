@@ -1,20 +1,29 @@
 //! Strongly-typed errors for the `hive_metastore` client.
 //!
-//! The error model keeps the failure categories that callers must handle
+//! [`Error`] is an opaque error value that owns exactly one typed payload. The
+//! payload is boxed, so an `Error` stays pointer-sized and does not inflate
+//! every `Result` and async state machine in the crate.
+//!
+//! The typed payloads keep the failure categories that callers must handle
 //! differently apart:
 //!
-//! - [`Error::Config`]: an invalid client, transport, or caller-supplied
+//! - [`Error::config_error`]: an invalid client, transport, or caller-supplied
 //!   request that was rejected before any connection was attempted.
-//! - [`Error::Transport`]: byte-level I/O failures on a connection.
-//! - [`Error::Timeout`]: a deadline expired while an operation was in flight.
-//! - [`Error::Protocol`]: a wire or RPC envelope violation.
-//! - [`Error::Auth`]: authentication or SASL negotiation failure.
-//! - [`Error::Tls`]: TLS configuration, handshake or certificate failure.
-//! - [`Error::Server`]: a typed exception returned by the HMS server.
-//! - [`Error::Unsupported`]: the requested behavior is not available on the
+//! - [`Error::transport_error`]: byte-level I/O failures on a connection.
+//! - [`Error::timeout_error`]: a deadline expired while an operation was in
+//!   flight.
+//! - [`Error::protocol_error`]: a wire or RPC envelope violation.
+//! - [`Error::auth_error`]: authentication or SASL negotiation failure.
+//! - [`Error::tls_error`]: TLS configuration, handshake or certificate failure.
+//! - [`Error::server_error`]: a typed exception returned by the HMS server.
+//! - [`Error::unsupported`]: the requested behavior is not available on the
 //!   connected HMS version or flavor.
-//! - [`Error::UncertainOutcome`]: the connection failed after a request may
+//! - [`Error::uncertain_outcome`]: the connection failed after a request may
 //!   have reached the server, so the server may or may not have executed it.
+//!
+//! The `is_*` predicates cover the categories that callers branch on most
+//! often, including [`Error::is_not_found`] and [`Error::is_already_exists`].
+//! They classify the typed payload only; they never inspect message text.
 //!
 //! Retryability is deliberately not encoded here. Whether an operation can be
 //! retried depends on the RPC semantics, the stage at which it failed and the
@@ -28,68 +37,307 @@ use std::io;
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// The error type returned by this crate.
+///
+/// An `Error` owns one typed payload and exposes it through the matching
+/// accessor, for example [`Error::server_error`]. The payload is boxed, so the
+/// value stays compact; use the accessors or predicates instead of matching on
+/// a public enum representation.
+///
+/// `Display` renders the category and payload. `source()` returns the typed
+/// payload, which may itself wrap an underlying I/O, TLS, or authentication
+/// failure.
+pub struct Error {
+    inner: Box<ErrorInner>,
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.inner, f)
+    }
+}
+
+/// The private representation behind [`Error`].
 #[derive(Debug)]
-#[non_exhaustive]
-pub enum Error {
-    /// The client, transport, or caller-supplied request is invalid.
+enum ErrorInner {
     Config(ConfigError),
-    /// A byte-level transport operation failed.
     Transport(TransportError),
-    /// A timeout or deadline expired.
     Timeout(TimeoutError),
-    /// The peer sent data that violates the wire or RPC protocol.
     Protocol(ProtocolError),
-    /// Authentication or SASL negotiation failed.
     Auth(AuthError),
-    /// TLS configuration or handshake failed.
     Tls(TlsError),
-    /// The HMS server returned a typed exception.
     Server(ServerError),
-    /// The requested behavior is not supported by the connected HMS.
     Unsupported(Unsupported),
-    /// A request may have reached the server before the failure.
     UncertainOutcome(UncertainOutcome),
 }
 
 impl Error {
+    fn new(inner: ErrorInner) -> Self {
+        Self {
+            inner: Box::new(inner),
+        }
+    }
+
+    /// Returns `true` when the client rejected the configuration or request
+    /// before attempting a connection.
+    ///
+    /// A zero timeout or an unparsable endpoint is a configuration error, not
+    /// a timeout or transport failure.
+    pub fn is_config(&self) -> bool {
+        matches!(self.inner.as_ref(), ErrorInner::Config(_))
+    }
+
+    /// Returns `true` when a byte-level transport operation failed.
+    pub fn is_transport(&self) -> bool {
+        matches!(self.inner.as_ref(), ErrorInner::Transport(_))
+    }
+
+    /// Returns `true` when a deadline expired while an operation was in
+    /// flight.
+    ///
+    /// A timeout after a mutating request may have written bytes is reported
+    /// as an [`Error::is_uncertain`] outcome instead, with the timeout as its
+    /// source. Read-only timeouts, and mutating timeouts before the first
+    /// possible business write, remain top-level timeouts.
+    pub fn is_timeout(&self) -> bool {
+        matches!(self.inner.as_ref(), ErrorInner::Timeout(_))
+    }
+
+    /// Returns `true` when the peer sent data that violates the wire or RPC
+    /// protocol.
+    pub fn is_protocol(&self) -> bool {
+        matches!(self.inner.as_ref(), ErrorInner::Protocol(_))
+    }
+
+    /// Returns `true` when authentication or SASL negotiation failed.
+    pub fn is_auth(&self) -> bool {
+        matches!(self.inner.as_ref(), ErrorInner::Auth(_))
+    }
+
+    /// Returns `true` when TLS configuration or the TLS handshake failed.
+    pub fn is_tls(&self) -> bool {
+        matches!(self.inner.as_ref(), ErrorInner::Tls(_))
+    }
+
+    /// Returns `true` when the HMS server returned a typed exception.
+    pub fn is_server(&self) -> bool {
+        matches!(self.inner.as_ref(), ErrorInner::Server(_))
+    }
+
+    /// Returns `true` when the requested behavior is not available on the
+    /// connected HMS.
+    ///
+    /// This only matches an explicit [`Error::unsupported`] result. A protocol
+    /// `UNKNOWN_METHOD` reply is reported as a protocol error until the
+    /// capability layer maps it to this category.
+    pub fn is_unsupported(&self) -> bool {
+        matches!(self.inner.as_ref(), ErrorInner::Unsupported(_))
+    }
+
     /// Returns `true` when the failure happened after a write may have
     /// started, so the request outcome is unknown.
     ///
     /// This is a description of what happened, not a retry decision: callers
     /// must combine it with the RPC semantics and the remaining deadline.
     pub fn is_uncertain(&self) -> bool {
-        matches!(self, Self::UncertainOutcome(_))
+        matches!(self.inner.as_ref(), ErrorInner::UncertainOutcome(_))
+    }
+
+    /// Returns `true` when the server reported that the requested object does
+    /// not exist.
+    ///
+    /// This matches the typed `NoSuchObjectException`,
+    /// `UnknownTableException`, `UnknownDbException`,
+    /// `UnknownPartitionException`, and `NoSuchLockException` payloads.
+    /// Message text is never inspected: a `MetaException` whose message says
+    /// "not found", an [`Error::is_uncertain`] outcome, and a
+    /// [`ServerError::Unknown`] payload all return `false`.
+    pub fn is_not_found(&self) -> bool {
+        matches!(
+            self.inner.as_ref(),
+            ErrorInner::Server(
+                ServerError::NoSuchObjectException { .. }
+                    | ServerError::UnknownTableException { .. }
+                    | ServerError::UnknownDbException { .. }
+                    | ServerError::UnknownPartitionException { .. }
+                    | ServerError::NoSuchLockException { .. }
+            )
+        )
+    }
+
+    /// Returns `true` when the server reported that the object already
+    /// exists.
+    ///
+    /// This matches `AlreadyExistsException` and
+    /// `IndexAlreadyExistsException`. Message text is never inspected, and a
+    /// [`ServerError::Unknown`] payload always returns `false`.
+    pub fn is_already_exists(&self) -> bool {
+        matches!(
+            self.inner.as_ref(),
+            ErrorInner::Server(
+                ServerError::AlreadyExistsException { .. }
+                    | ServerError::IndexAlreadyExistsException { .. }
+            )
+        )
+    }
+
+    /// Returns the configuration payload, when this is a configuration error.
+    pub fn config_error(&self) -> Option<&ConfigError> {
+        match self.inner.as_ref() {
+            ErrorInner::Config(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// Returns the transport payload, when this is a transport error.
+    pub fn transport_error(&self) -> Option<&TransportError> {
+        match self.inner.as_ref() {
+            ErrorInner::Transport(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// Returns the timeout payload, when this is a top-level timeout.
+    pub fn timeout_error(&self) -> Option<&TimeoutError> {
+        match self.inner.as_ref() {
+            ErrorInner::Timeout(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// Returns the protocol payload, when this is a protocol error.
+    pub fn protocol_error(&self) -> Option<&ProtocolError> {
+        match self.inner.as_ref() {
+            ErrorInner::Protocol(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// Returns the authentication payload, when this is an authentication
+    /// error.
+    pub fn auth_error(&self) -> Option<&AuthError> {
+        match self.inner.as_ref() {
+            ErrorInner::Auth(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// Returns the TLS payload, when this is a TLS error.
+    pub fn tls_error(&self) -> Option<&TlsError> {
+        match self.inner.as_ref() {
+            ErrorInner::Tls(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// Returns the typed server exception, when the HMS server returned one.
+    pub fn server_error(&self) -> Option<&ServerError> {
+        match self.inner.as_ref() {
+            ErrorInner::Server(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// Returns the unsupported-feature payload, when this is an unsupported
+    /// result.
+    pub fn unsupported(&self) -> Option<&Unsupported> {
+        match self.inner.as_ref() {
+            ErrorInner::Unsupported(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// Returns the uncertain-outcome payload, when the operation may or may
+    /// not have been executed by the server.
+    pub fn uncertain_outcome(&self) -> Option<&UncertainOutcome> {
+        match self.inner.as_ref() {
+            ErrorInner::UncertainOutcome(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<ConfigError> for Error {
+    fn from(error: ConfigError) -> Self {
+        Self::new(ErrorInner::Config(error))
+    }
+}
+
+impl From<TransportError> for Error {
+    fn from(error: TransportError) -> Self {
+        Self::new(ErrorInner::Transport(error))
+    }
+}
+
+impl From<TimeoutError> for Error {
+    fn from(error: TimeoutError) -> Self {
+        Self::new(ErrorInner::Timeout(error))
+    }
+}
+
+impl From<ProtocolError> for Error {
+    fn from(error: ProtocolError) -> Self {
+        Self::new(ErrorInner::Protocol(error))
+    }
+}
+
+impl From<AuthError> for Error {
+    fn from(error: AuthError) -> Self {
+        Self::new(ErrorInner::Auth(error))
+    }
+}
+
+impl From<TlsError> for Error {
+    fn from(error: TlsError) -> Self {
+        Self::new(ErrorInner::Tls(error))
+    }
+}
+
+impl From<ServerError> for Error {
+    fn from(error: ServerError) -> Self {
+        Self::new(ErrorInner::Server(error))
+    }
+}
+
+impl From<Unsupported> for Error {
+    fn from(error: Unsupported) -> Self {
+        Self::new(ErrorInner::Unsupported(error))
+    }
+}
+
+impl From<UncertainOutcome> for Error {
+    fn from(error: UncertainOutcome) -> Self {
+        Self::new(ErrorInner::UncertainOutcome(error))
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Config(err) => write!(f, "invalid configuration: {err}"),
-            Self::Transport(err) => write!(f, "transport error: {err}"),
-            Self::Timeout(err) => write!(f, "operation timed out: {err}"),
-            Self::Protocol(err) => write!(f, "protocol error: {err}"),
-            Self::Auth(err) => write!(f, "authentication error: {err}"),
-            Self::Tls(err) => write!(f, "TLS error: {err}"),
-            Self::Server(err) => write!(f, "HMS server error: {err}"),
-            Self::Unsupported(err) => write!(f, "unsupported: {err}"),
-            Self::UncertainOutcome(err) => write!(f, "uncertain outcome: {err}"),
+        match self.inner.as_ref() {
+            ErrorInner::Config(err) => write!(f, "invalid configuration: {err}"),
+            ErrorInner::Transport(err) => write!(f, "transport error: {err}"),
+            ErrorInner::Timeout(err) => write!(f, "operation timed out: {err}"),
+            ErrorInner::Protocol(err) => write!(f, "protocol error: {err}"),
+            ErrorInner::Auth(err) => write!(f, "authentication error: {err}"),
+            ErrorInner::Tls(err) => write!(f, "TLS error: {err}"),
+            ErrorInner::Server(err) => write!(f, "HMS server error: {err}"),
+            ErrorInner::Unsupported(err) => write!(f, "unsupported: {err}"),
+            ErrorInner::UncertainOutcome(err) => write!(f, "uncertain outcome: {err}"),
         }
     }
 }
 
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        match self {
-            Self::Config(err) => Some(err),
-            Self::Transport(err) => Some(err),
-            Self::Timeout(err) => Some(err),
-            Self::Protocol(err) => Some(err),
-            Self::Auth(err) => Some(err),
-            Self::Tls(err) => Some(err),
-            Self::Server(err) => Some(err),
-            Self::Unsupported(err) => Some(err),
-            Self::UncertainOutcome(err) => Some(err),
+        match self.inner.as_ref() {
+            ErrorInner::Config(err) => Some(err),
+            ErrorInner::Transport(err) => Some(err),
+            ErrorInner::Timeout(err) => Some(err),
+            ErrorInner::Protocol(err) => Some(err),
+            ErrorInner::Auth(err) => Some(err),
+            ErrorInner::Tls(err) => Some(err),
+            ErrorInner::Server(err) => Some(err),
+            ErrorInner::Unsupported(err) => Some(err),
+            ErrorInner::UncertainOutcome(err) => Some(err),
         }
     }
 }
@@ -797,5 +1045,307 @@ impl fmt::Display for UncertainOutcome {
 impl StdError for UncertainOutcome {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         Some(self.source.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    fn server(error: ServerError) -> Error {
+        Error::from(error)
+    }
+
+    #[test]
+    fn error_stays_compact() {
+        // The error is one allocation wide, so `Result` does not inflate the
+        // async state machines that carry it across await points.
+        assert!(
+            std::mem::size_of::<Error>() <= 16,
+            "Error grew to {} bytes",
+            std::mem::size_of::<Error>()
+        );
+        assert!(
+            std::mem::size_of::<Result<(), Error>>() <= 16,
+            "Result grew to {} bytes",
+            std::mem::size_of::<Result<(), Error>>()
+        );
+    }
+
+    #[test]
+    fn error_is_send_sync() {
+        fn assert_send_sync<T: Send + Sync + 'static>() {}
+        assert_send_sync::<Error>();
+    }
+
+    #[test]
+    fn debug_keeps_the_category_visible() {
+        let error = Error::from(ConfigError::NoEndpoints);
+        assert_eq!(format!("{error:?}"), "Config(NoEndpoints)");
+    }
+
+    #[test]
+    fn display_and_source_cover_every_category() {
+        let cases = [
+            (
+                Error::from(ConfigError::NoEndpoints),
+                "invalid configuration: ",
+            ),
+            (
+                Error::from(TransportError::new(
+                    TransportStage::Read,
+                    io::Error::new(io::ErrorKind::ConnectionReset, "connection reset"),
+                )),
+                "transport error: ",
+            ),
+            (
+                Error::from(TimeoutError::new(TimeoutStage::ReadReply, "reading")),
+                "operation timed out: ",
+            ),
+            (
+                Error::from(ProtocolError::new(
+                    ProtocolErrorKind::Malformed,
+                    "truncated message",
+                )),
+                "protocol error: ",
+            ),
+            (
+                Error::from(AuthError::new(AuthErrorKind::Negotiation, "denied")),
+                "authentication error: ",
+            ),
+            (
+                Error::from(TlsError::new(TlsErrorKind::Handshake, "handshake failed")),
+                "TLS error: ",
+            ),
+            (
+                server(ServerError::MetaException {
+                    message: "failed".to_owned(),
+                }),
+                "HMS server error: ",
+            ),
+            (
+                Error::from(Unsupported::new("catalog", "requires Hive 3.1.3")),
+                "unsupported: ",
+            ),
+            (
+                Error::from(UncertainOutcome::new(
+                    "lock",
+                    TimeoutError::new(TimeoutStage::Write, "sending the request"),
+                )),
+                "uncertain outcome: ",
+            ),
+        ];
+
+        for (error, prefix) in cases {
+            assert!(error.to_string().starts_with(prefix), "{error}");
+            assert!(std::error::Error::source(&error).is_some(), "{error}");
+        }
+    }
+
+    #[test]
+    fn source_chain_reaches_the_underlying_failure() {
+        let auth = Error::from(
+            AuthError::new(AuthErrorKind::Negotiation, "denied")
+                .with_source(io::Error::other("socket closed")),
+        );
+        let auth_source = std::error::Error::source(auth.auth_error().expect("auth payload"))
+            .expect("auth source");
+        assert_eq!(auth_source.to_string(), "socket closed");
+
+        let uncertain = Error::from(UncertainOutcome::new(
+            "lock",
+            TimeoutError::new(TimeoutStage::Write, "sending the request"),
+        ));
+        let payload = uncertain.uncertain_outcome().expect("uncertain payload");
+        assert_eq!(payload.operation(), "lock");
+        let inner = std::error::Error::source(payload).expect("uncertain source");
+        assert!(
+            inner.to_string().contains("write timed out"),
+            "unexpected source: {inner}"
+        );
+    }
+
+    #[test]
+    fn every_category_has_a_typed_accessor() {
+        assert!(
+            Error::from(ConfigError::NoEndpoints)
+                .config_error()
+                .is_some()
+        );
+        assert!(
+            Error::from(TransportError::new(
+                TransportStage::Connect,
+                io::Error::other("connection refused"),
+            ))
+            .transport_error()
+            .is_some()
+        );
+        assert!(
+            Error::from(TimeoutError::new(TimeoutStage::Connect, "connect"))
+                .timeout_error()
+                .is_some()
+        );
+        assert!(
+            Error::from(ProtocolError::new(
+                ProtocolErrorKind::Malformed,
+                "truncated message",
+            ))
+            .protocol_error()
+            .is_some()
+        );
+        let auth = Error::from(AuthError::new(AuthErrorKind::Negotiation, "denied"));
+        assert!(auth.is_auth());
+        assert!(auth.auth_error().is_some());
+        let tls = Error::from(TlsError::new(TlsErrorKind::Handshake, "handshake failed"));
+        assert!(tls.is_tls());
+        assert!(tls.tls_error().is_some());
+        assert!(
+            server(ServerError::MetaException {
+                message: "failed".to_owned(),
+            })
+            .server_error()
+            .is_some()
+        );
+        assert!(
+            Error::from(Unsupported::new("catalog", "requires Hive 3.1.3"))
+                .unsupported()
+                .is_some()
+        );
+        assert!(
+            Error::from(UncertainOutcome::new(
+                "lock",
+                TimeoutError::new(TimeoutStage::Write, "sending the request"),
+            ))
+            .uncertain_outcome()
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn typed_accessors_expose_only_the_active_payload() {
+        let config = Error::from(ConfigError::NoEndpoints);
+        assert!(config.is_config());
+        assert!(matches!(
+            config.config_error(),
+            Some(ConfigError::NoEndpoints)
+        ));
+        assert!(config.server_error().is_none());
+        assert!(config.timeout_error().is_none());
+
+        let server_error = server(ServerError::UnknownTableException {
+            message: "missing".to_owned(),
+        });
+        assert!(server_error.is_server());
+        assert!(matches!(
+            server_error.server_error(),
+            Some(ServerError::UnknownTableException { message }) if message == "missing"
+        ));
+        assert!(server_error.config_error().is_none());
+    }
+
+    #[test]
+    fn not_found_covers_the_typed_missing_object_exceptions() {
+        for error in [
+            ServerError::NoSuchObjectException {
+                message: String::new(),
+            },
+            ServerError::UnknownTableException {
+                message: String::new(),
+            },
+            ServerError::UnknownDbException {
+                message: String::new(),
+            },
+            ServerError::UnknownPartitionException {
+                message: String::new(),
+            },
+            ServerError::NoSuchLockException {
+                message: String::new(),
+            },
+        ] {
+            assert!(server(error).is_not_found());
+        }
+
+        // Message text, uncertainty, and an unclassified exception must not
+        // change the typed classification.
+        let textual = server(ServerError::MetaException {
+            message: "table not found".to_owned(),
+        });
+        assert!(!textual.is_not_found());
+
+        let unclassified = server(ServerError::Unknown {
+            name: "NoSuchObjectException".to_owned(),
+            message: "missing".to_owned(),
+        });
+        assert!(!unclassified.is_not_found());
+
+        let uncertain = Error::from(UncertainOutcome::new(
+            "get_table",
+            server(ServerError::NoSuchObjectException {
+                message: "missing".to_owned(),
+            }),
+        ));
+        assert!(uncertain.is_uncertain());
+        assert!(!uncertain.is_not_found());
+    }
+
+    #[test]
+    fn already_exists_matches_only_the_typed_conflict_exceptions() {
+        for error in [
+            ServerError::AlreadyExistsException {
+                message: String::new(),
+            },
+            ServerError::IndexAlreadyExistsException {
+                message: String::new(),
+            },
+        ] {
+            assert!(server(error).is_already_exists());
+        }
+
+        let textual = server(ServerError::MetaException {
+            message: "already exists".to_owned(),
+        });
+        assert!(!textual.is_already_exists());
+
+        let unclassified = server(ServerError::Unknown {
+            name: "AlreadyExistsException".to_owned(),
+            message: "already exists".to_owned(),
+        });
+        assert!(!unclassified.is_already_exists());
+    }
+
+    #[test]
+    fn timeout_excludes_uncertain_and_configuration_failures() {
+        let timeout = Error::from(TimeoutError::new(TimeoutStage::Connect, "connect"));
+        assert!(timeout.is_timeout());
+        assert!(!timeout.is_uncertain());
+
+        let uncertain = Error::from(UncertainOutcome::new(
+            "lock",
+            TimeoutError::new(TimeoutStage::Write, "sending the request"),
+        ));
+        assert!(uncertain.is_uncertain());
+        assert!(!uncertain.is_timeout());
+
+        let config = Error::from(ConfigError::ZeroTimeout {
+            field: "request_timeout",
+        });
+        assert!(config.is_config());
+        assert!(!config.is_timeout());
+        assert!(!config.is_uncertain());
+    }
+
+    #[test]
+    fn unsupported_excludes_unknown_method_protocol_errors() {
+        let unsupported = Error::from(Unsupported::new("catalog", "requires Hive 3.1.3"));
+        assert!(unsupported.is_unsupported());
+        assert_eq!(
+            unsupported.unsupported().expect("payload").feature(),
+            "catalog"
+        );
+
+        let unknown_method = Error::from(ProtocolError::application_exception(1, "unknown method"));
+        assert!(unknown_method.is_protocol());
+        assert!(!unknown_method.is_unsupported());
     }
 }

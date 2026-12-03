@@ -162,7 +162,7 @@ impl SaslSession for MockSession {
 
     fn evaluate_challenge(&mut self, _challenge: &[u8]) -> Result<Vec<u8>, Error> {
         let response = self.responses.pop_front().ok_or_else(|| {
-            Error::Auth(AuthError::new(
+            Error::from(AuthError::new(
                 AuthErrorKind::Challenge,
                 "the mock session has no response left",
             ))
@@ -199,7 +199,7 @@ impl SaslSession for MockSession {
 
     fn wrap(&mut self, message: &[u8]) -> Result<Vec<u8>, Error> {
         if self.wrap_fails {
-            return Err(Error::Auth(AuthError::new(
+            return Err(Error::from(AuthError::new(
                 AuthErrorKind::MessageProtection,
                 "the mock session failed to wrap a message",
             )));
@@ -223,7 +223,7 @@ impl SaslSession for MockSession {
         };
         match message.split_first() {
             Some((marker, payload)) if *marker == expected => Ok(payload.to_vec()),
-            _ => Err(Error::Auth(AuthError::new(
+            _ => Err(Error::from(AuthError::new(
                 AuthErrorKind::MessageProtection,
                 "the mock session could not unwrap the message",
             ))),
@@ -310,10 +310,10 @@ pub(crate) async fn one_round_handshake<S>(
 }
 
 pub(crate) fn auth_error_kind(error: &Error) -> AuthErrorKind {
-    match error {
-        Error::Auth(auth) => auth.kind(),
-        other => panic!("expected an authentication error, got {other}"),
-    }
+    error
+        .auth_error()
+        .unwrap_or_else(|| panic!("expected an authentication error, got {error}"))
+        .kind()
 }
 
 /// An IO wrapper that can fail a selected write or flush after the handshake.

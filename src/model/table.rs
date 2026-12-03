@@ -1,6 +1,8 @@
 //! Table model.
 
-use crate::model::{FieldSchema, Map, PrincipalPrivilegeSet, PrincipalType, StorageDescriptor};
+use std::collections::BTreeMap;
+
+use crate::model::{FieldSchema, PrincipalPrivilegeSet, PrincipalType, StorageDescriptor};
 use crate::wire::thrift_struct;
 
 thrift_struct! {
@@ -29,7 +31,7 @@ thrift_struct! {
         6: default retention: i32,
         7: default sd: StorageDescriptor,
         8: default partition_keys: Vec<FieldSchema>,
-        9: default parameters: Map<String, String>,
+        9: default parameters: BTreeMap<String, String>,
         10: optional view_original_text: String,
         11: optional view_expanded_text: String,
         12: default table_type: String,
@@ -123,7 +125,7 @@ impl TableBuilder {
     }
 
     /// Replaces all table parameters.
-    pub fn parameters(mut self, value: impl Into<Map<String, String>>) -> Self {
+    pub fn parameters(mut self, value: impl Into<BTreeMap<String, String>>) -> Self {
         self.value.parameters = value.into();
         self
     }

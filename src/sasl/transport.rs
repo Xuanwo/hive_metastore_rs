@@ -70,10 +70,10 @@ impl SaslTransport {
     ) -> Result<Self, Error> {
         sasl.validate()?;
         if config.auth() != AuthMode::Sasl {
-            return Err(Error::Config(ConfigError::SaslAuthModeRequired));
+            return Err(Error::from(ConfigError::SaslAuthModeRequired));
         }
         if sasl.requires_confidential_transport() && !transport_config_is_confidential(config) {
-            return Err(Error::Config(ConfigError::SaslRequiresTls));
+            return Err(Error::from(ConfigError::SaslRequiresTls));
         }
         // `Transport::connect_for_sasl` validates SASL + framed, TLS roots, and
         // frame limits before dialing.
@@ -90,7 +90,7 @@ impl SaslTransport {
     /// [`ConfigError::SaslRequiresTls`] before any handshake byte is written.
     pub async fn handshake(io: Transport, host: &str, sasl: &SaslConfig) -> Result<Self, Error> {
         if io.framing() != Framing::Buffered {
-            return Err(Error::Config(ConfigError::SaslWithFramedTransport));
+            return Err(Error::from(ConfigError::SaslWithFramedTransport));
         }
         let confidential = io.is_tls();
         Self::establish(Box::new(io), host, confidential, sasl).await
@@ -124,7 +124,7 @@ impl SaslTransport {
     ) -> Result<Self, Error> {
         sasl.validate()?;
         if sasl.requires_confidential_transport() && !confidential {
-            return Err(Error::Config(ConfigError::SaslRequiresTls));
+            return Err(Error::from(ConfigError::SaslRequiresTls));
         }
 
         let mechanism_name = sasl.mechanism_name().to_owned();
@@ -518,7 +518,7 @@ impl SessionRunner {
 
 async fn acquire_blocking_permit(limit: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, Error> {
     limit.clone().acquire_owned().await.map_err(|_| {
-        Error::Auth(AuthError::new(
+        Error::from(AuthError::new(
             AuthErrorKind::Negotiation,
             "the SASL blocking task pool was closed",
         ))
@@ -526,7 +526,7 @@ async fn acquire_blocking_permit(limit: &Arc<Semaphore>) -> Result<OwnedSemaphor
 }
 
 fn blocking_task_error(error: JoinError) -> Error {
-    Error::Auth(AuthError::new(
+    Error::from(AuthError::new(
         AuthErrorKind::Negotiation,
         format!("a blocking SASL task failed: {error}"),
     ))
@@ -609,7 +609,7 @@ fn check_negotiation_status(status: SaslStatus, payload: &[u8]) -> Result<(), Er
     match status {
         SaslStatus::Bad | SaslStatus::Error => {
             let message = String::from_utf8_lossy(payload);
-            Err(Error::Auth(AuthError::new(
+            Err(Error::from(AuthError::new(
                 AuthErrorKind::Negotiation,
                 format!("the server rejected SASL negotiation with {status}: {message}"),
             )))
@@ -732,13 +732,13 @@ fn effective_limits(
 
 fn validate_mechanism_name(name: &str) -> Result<(), Error> {
     if name.is_empty() {
-        return Err(Error::Auth(AuthError::new(
+        return Err(Error::from(AuthError::new(
             AuthErrorKind::UnsupportedMechanism,
             "the SASL mechanism name is empty",
         )));
     }
     if name.len() > 255 || !name.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Err(Error::Auth(AuthError::new(
+        return Err(Error::from(AuthError::new(
             AuthErrorKind::UnsupportedMechanism,
             format!("`{name}` is not a valid SASL mechanism name"),
         )));
@@ -756,19 +756,19 @@ fn allocate(length: usize, what: &str) -> Result<Vec<u8>, Error> {
 }
 
 fn transport_error(stage: TransportStage, source: io::Error) -> Error {
-    Error::Transport(TransportError::new(stage, source))
+    Error::from(TransportError::new(stage, source))
 }
 
 fn auth_negotiation(message: impl Into<String>) -> Error {
-    Error::Auth(AuthError::new(AuthErrorKind::Negotiation, message))
+    Error::from(AuthError::new(AuthErrorKind::Negotiation, message))
 }
 
 fn malformed(message: impl Into<String>) -> Error {
-    Error::Protocol(ProtocolError::new(ProtocolErrorKind::Malformed, message))
+    Error::from(ProtocolError::new(ProtocolErrorKind::Malformed, message))
 }
 
 fn resource_limit(message: impl Into<String>) -> Error {
-    Error::Protocol(ProtocolError::new(
+    Error::from(ProtocolError::new(
         ProtocolErrorKind::ResourceLimit,
         message,
     ))

@@ -162,11 +162,11 @@ impl TlsConfig {
 
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if self.roots.is_empty() {
-            return Err(Error::Config(ConfigError::MissingTlsRoots));
+            return Err(Error::from(ConfigError::MissingTlsRoots));
         }
         if let Some(identity) = &self.client_identity {
             if identity.cert_chain.is_empty() {
-                return Err(Error::Config(ConfigError::MissingClientCertificate));
+                return Err(Error::from(ConfigError::MissingClientCertificate));
             }
         }
         Ok(())
@@ -178,7 +178,7 @@ impl TlsConfig {
         let mut roots = RootCertStore::empty();
         for certificate in &self.roots {
             roots.add(certificate.clone()).map_err(|err| {
-                Error::Tls(
+                Error::from(
                     TlsError::new(
                         TlsErrorKind::Configuration,
                         "a root certificate was rejected by rustls",
@@ -191,7 +191,7 @@ impl TlsConfig {
         let builder = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|err| {
-                Error::Tls(
+                Error::from(
                     TlsError::new(
                         TlsErrorKind::Configuration,
                         "the crypto provider supports no enabled TLS protocol version",
@@ -204,7 +204,7 @@ impl TlsConfig {
             Some(identity) => builder
                 .with_client_auth_cert(identity.cert_chain.clone(), identity.key.clone_key())
                 .map_err(|err| {
-                    Error::Tls(
+                    Error::from(
                         TlsError::new(
                             TlsErrorKind::Configuration,
                             "the client certificate and key were rejected by rustls",
@@ -222,7 +222,7 @@ impl TlsConfig {
             return Ok(server_name.clone());
         }
         ServerName::try_from(host.to_owned()).map_err(|err| {
-            Error::Tls(
+            Error::from(
                 TlsError::new(
                     TlsErrorKind::InvalidServerName,
                     format!("`{host}` cannot be used as a TLS server name"),
@@ -239,7 +239,7 @@ impl TlsConfig {
         if let Some(provider) = CryptoProvider::get_default() {
             return Ok(provider.clone());
         }
-        Err(Error::Tls(TlsError::new(
+        Err(Error::from(TlsError::new(
             TlsErrorKind::NoCryptoProvider,
             "no rustls CryptoProvider is configured; set one with \
              TlsConfig::with_crypto_provider or install a process default with \
@@ -294,7 +294,7 @@ pub(crate) async fn connect_tls(
     tokio_rustls::TlsConnector::from(config)
         .connect(server_name, tcp)
         .await
-        .map_err(|err| Error::Tls(handshake_error(err)))
+        .map_err(|err| Error::from(handshake_error(err)))
 }
 
 pub(crate) fn handshake_error(err: io::Error) -> TlsError {

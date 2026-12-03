@@ -37,7 +37,7 @@
 //!
 //! Hive 3 leaves the Hive 4-only optional fields unset. The RPC methods
 //! document which Hive 4 features have a safe Hive 3 equivalent and which
-//! return [`Error::Unsupported`](crate::Error::Unsupported) instead of
+//! return [`Unsupported`] instead of
 //! silently dropping a precondition.
 //!
 //! Unknown fields and unknown [`ColumnStatisticsData`] branches are retained
@@ -50,10 +50,10 @@
 //! | RPC family | Hive 2.3 / 3.x | Hive 4.x |
 //! | --- | --- | --- |
 //! | Legacy single-column reads | Supported. | Supported, but always reads the `hive` engine. |
-//! | `get_table_statistics_req` / `get_partitions_statistics_req` | Supported without `engine` or `validWriteIdList`; a scoped request returns [`Error::Unsupported`](crate::Error::Unsupported) instead of being sent. | Supported, including `engine` and `validWriteIdList`. |
-//! | Legacy updates | Supported without an engine; an explicit engine returns [`Error::Unsupported`](crate::Error::Unsupported). | The inner [`ColumnStatistics::engine`] selects the row, defaulting to Hive's `hive` engine when absent. The RPC carries no write id; for a transactional table the server's outcome depends on `HIVE_TXN_STATS_ENABLED` and the current `COLUMN_STATS_ACCURATE` state. |
-//! | `update_*_column_statistics_req` | Not implemented, so the client returns [`Error::Unsupported`](crate::Error::Unsupported); it never falls back to a legacy update that would drop the precondition. | Supported with `writeId`, `validWriteIdList`, and an engine selected by the inner statistics object or the request builder. |
-//! | Deletes | Supported without an engine; an explicit engine returns [`Error::Unsupported`](crate::Error::Unsupported). | The `engine` argument selects a row. `None` omits the predicate, which is only unambiguous when the column has one engine row; multiple rows make Hive reject the delete. Transactional tables are rejected by HMS because the RPC has no write id. |
+//! | `get_table_statistics_req` / `get_partitions_statistics_req` | Supported without `engine` or `validWriteIdList`; a scoped request returns [`Unsupported`] instead of being sent. | Supported, including `engine` and `validWriteIdList`. |
+//! | Legacy updates | Supported without an engine; an explicit engine returns [`Unsupported`]. | The inner [`ColumnStatistics::engine`] selects the row, defaulting to Hive's `hive` engine when absent. The RPC carries no write id; for a transactional table the server's outcome depends on `HIVE_TXN_STATS_ENABLED` and the current `COLUMN_STATS_ACCURATE` state. |
+//! | `update_*_column_statistics_req` | Not implemented, so the client returns [`Unsupported`]; it never falls back to a legacy update that would drop the precondition. | Supported with `writeId`, `validWriteIdList`, and an engine selected by the inner statistics object or the request builder. |
+//! | Deletes | Supported without an engine; an explicit engine returns [`Unsupported`]. | The `engine` argument selects a row. `None` omits the predicate, which is only unambiguous when the column has one engine row; multiple rows make Hive reject the delete. Transactional tables are rejected by HMS because the RPC has no write id. |
 //!
 //! The Hive 4 `writeId`/`validWriteIdList` fields are modelled and validated,
 //! but the real-server behavior suite covers them only on non-transactional
@@ -62,7 +62,8 @@
 //! while invalidating basic statistics, or reject it once transactional
 //! verification requires the missing write state.
 
-use crate::model::{Binary, Map};
+use std::collections::BTreeMap;
+
 use crate::wire::{thrift_struct, thrift_union};
 
 thrift_struct! {
@@ -73,7 +74,7 @@ thrift_struct! {
         1: required num_trues: i64,
         2: required num_falses: i64,
         3: required num_nulls: i64,
-        4: optional bit_vectors: Binary,
+        4: optional_binary bit_vectors: Vec<u8>,
     }
 }
 
@@ -102,8 +103,8 @@ thrift_struct! {
         2: optional high_value: f64,
         3: required num_nulls: i64,
         4: required num_dvs: i64,
-        5: optional bit_vectors: Binary,
-        6: optional histogram: Binary,
+        5: optional_binary bit_vectors: Vec<u8>,
+        6: optional_binary histogram: Vec<u8>,
     }
 }
 
@@ -130,8 +131,8 @@ thrift_struct! {
         2: optional high_value: i64,
         3: required num_nulls: i64,
         4: required num_dvs: i64,
-        5: optional bit_vectors: Binary,
-        6: optional histogram: Binary,
+        5: optional_binary bit_vectors: Vec<u8>,
+        6: optional_binary histogram: Vec<u8>,
     }
 }
 
@@ -155,7 +156,7 @@ thrift_struct! {
         2: required avg_col_len: f64,
         3: required num_nulls: i64,
         4: required num_dvs: i64,
-        5: optional bit_vectors: Binary,
+        5: optional_binary bit_vectors: Vec<u8>,
     }
 }
 
@@ -181,7 +182,7 @@ thrift_struct! {
         1: required max_col_len: i64,
         2: required avg_col_len: f64,
         3: required num_nulls: i64,
-        4: optional bit_vectors: Binary,
+        4: optional_binary bit_vectors: Vec<u8>,
     }
 }
 
@@ -207,7 +208,7 @@ thrift_struct! {
     #[non_exhaustive]
     #[derive(Default)]
     pub struct Decimal {
-        1: required unscaled: Binary,
+        1: required_binary unscaled: Vec<u8>,
         3: required scale: i16,
     }
 }
@@ -216,7 +217,7 @@ impl Decimal {
     /// Creates a decimal value from its unscaled big-endian bytes and scale.
     pub fn new(scale: i16, unscaled: impl Into<Vec<u8>>) -> Self {
         Self {
-            unscaled: Binary::new(unscaled),
+            unscaled: unscaled.into(),
             scale,
             unknown_fields: Default::default(),
         }
@@ -235,8 +236,8 @@ thrift_struct! {
         2: optional high_value: Decimal,
         3: required num_nulls: i64,
         4: required num_dvs: i64,
-        5: optional bit_vectors: Binary,
-        6: optional histogram: Binary,
+        5: optional_binary bit_vectors: Vec<u8>,
+        6: optional_binary histogram: Vec<u8>,
     }
 }
 
@@ -282,8 +283,8 @@ thrift_struct! {
         2: optional high_value: Date,
         3: required num_nulls: i64,
         4: required num_dvs: i64,
-        5: optional bit_vectors: Binary,
-        6: optional histogram: Binary,
+        5: optional_binary bit_vectors: Vec<u8>,
+        6: optional_binary histogram: Vec<u8>,
     }
 }
 
@@ -328,8 +329,8 @@ thrift_struct! {
         2: optional high_value: Timestamp,
         3: required num_nulls: i64,
         4: required num_dvs: i64,
-        5: optional bit_vectors: Binary,
-        6: optional histogram: Binary,
+        5: optional_binary bit_vectors: Vec<u8>,
+        6: optional_binary histogram: Vec<u8>,
     }
 }
 
@@ -731,14 +732,14 @@ thrift_struct! {
     #[non_exhaustive]
     #[derive(Default)]
     pub struct PartitionsStatsResult {
-        1: required part_stats: Map<String, Vec<ColumnStatisticsObj>>,
+        1: required part_stats: BTreeMap<String, Vec<ColumnStatisticsObj>>,
         2: optional is_stats_compliant: bool,
     }
 }
 
 impl PartitionsStatsResult {
     /// Creates a result containing `part_stats`.
-    pub fn new(part_stats: impl Into<Map<String, Vec<ColumnStatisticsObj>>>) -> Self {
+    pub fn new(part_stats: impl Into<BTreeMap<String, Vec<ColumnStatisticsObj>>>) -> Self {
         Self {
             part_stats: part_stats.into(),
             ..Self::default()

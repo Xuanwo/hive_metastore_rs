@@ -261,7 +261,7 @@ impl SaslMechanismFactory for KerberosMechanism {
 
     fn create_session(&self, host: &str) -> Result<Box<dyn SaslSession>, Error> {
         if self.max_buffer_size == 0 {
-            return Err(Error::Auth(AuthError::new(
+            return Err(Error::from(AuthError::new(
                 AuthErrorKind::Negotiation,
                 "the GSSAPI receive buffer must be greater than zero",
             )));
@@ -277,7 +277,7 @@ impl SaslMechanismFactory for KerberosMechanism {
                 Some(crate::gss::default_realm().map_err(|error| {
                     let message =
                         format!("could not determine the default Kerberos realm: {error}");
-                    Error::Auth(AuthError::new(error.auth_kind(), message).with_source(error))
+                    Error::from(AuthError::new(error.auth_kind(), message).with_source(error))
                 })?)
             };
             let target = resolve_service(&self.service_principal, host, default_realm.as_deref())?;
@@ -398,12 +398,12 @@ pub(crate) fn resolve_service(
 }
 
 fn identity_error(message: impl Into<String>) -> Error {
-    Error::Auth(AuthError::new(AuthErrorKind::Identity, message))
+    Error::from(AuthError::new(AuthErrorKind::Identity, message))
 }
 
 #[cfg(not(target_os = "linux"))]
 fn unsupported_platform() -> Error {
-    Error::Auth(AuthError::new(
+    Error::from(AuthError::new(
         AuthErrorKind::UnsupportedMechanism,
         "GSSAPI is only implemented for the system MIT Kerberos library on Linux; \
          macOS GSS.framework and Windows SSPI are not supported by \
@@ -455,8 +455,8 @@ mod tests {
     fn a_realm_less_principal_requires_a_default_realm() {
         let error = resolve_service("hive/_HOST", "hms1", None).unwrap_err();
         assert!(matches!(
-            error,
-            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Identity
+            error.auth_error(),
+            Some(auth) if auth.kind() == AuthErrorKind::Identity
         ));
     }
 
@@ -510,8 +510,8 @@ mod tests {
             let error = resolve_service(template, "hms1", None).unwrap_err();
             assert!(
                 matches!(
-                    error,
-                    Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Identity
+                    error.auth_error(),
+                    Some(auth) if auth.kind() == AuthErrorKind::Identity
                 ),
                 "{template:?} must be rejected"
             );
@@ -522,8 +522,8 @@ mod tests {
     fn rejects_an_empty_host() {
         let error = resolve_service("hive/_HOST@EXAMPLE.COM", "", None).unwrap_err();
         assert!(matches!(
-            error,
-            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Identity
+            error.auth_error(),
+            Some(auth) if auth.kind() == AuthErrorKind::Identity
         ));
     }
 
@@ -531,8 +531,8 @@ mod tests {
     fn rejects_a_principal_with_more_than_one_service_component() {
         let error = resolve_service("hive/_HOST/_HOST@EXAMPLE.COM", "hms1", None).unwrap_err();
         assert!(matches!(
-            error,
-            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Identity
+            error.auth_error(),
+            Some(auth) if auth.kind() == AuthErrorKind::Identity
         ));
     }
 
@@ -595,8 +595,8 @@ mod tests {
             Err(error) => error,
         };
         assert!(matches!(
-            error,
-            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Negotiation
+            error.auth_error(),
+            Some(auth) if auth.kind() == AuthErrorKind::Negotiation
         ));
     }
 

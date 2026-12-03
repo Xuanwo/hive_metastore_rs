@@ -42,10 +42,15 @@
 //! `Default` or the `builder()` helpers on [`Catalog`], [`Database`], [`Table`],
 //! [`StorageDescriptor`], [`Partition`], and [`AlterTableRequest`], then mutates
 //! public fields.
+//!
+//! Map and set fields use [`std::collections::BTreeMap`] and
+//! [`std::collections::BTreeSet`], so iteration and encoding are deterministic.
+//! Thrift `binary` fields expose `Vec<u8>`; a Thrift `list<byte>` remains
+//! `Vec<i8>` and uses the list wire type. This keeps the two wire shapes
+//! distinct while leaving the public API on standard library types.
 
 mod alter;
 mod catalog;
-mod collections;
 mod common;
 mod database;
 mod exceptions;
@@ -57,10 +62,8 @@ mod table;
 #[cfg(test)]
 mod tests;
 
-pub use crate::wire::Binary;
 pub use alter::{AlterTableRequest, AlterTableRequestBuilder, EnvironmentContext};
 pub use catalog::{Catalog, CatalogBuilder, DEFAULT_CATALOG_NAME};
-pub use collections::{Map, Set};
 pub use common::{
     DatabaseType, FieldSchema, Order, PrincipalPrivilegeSet, PrincipalType, PrivilegeGrantInfo,
     SerDeInfo, SkewedInfo,

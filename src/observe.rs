@@ -9,7 +9,38 @@
 //! handshake outcomes. Request payloads, user/group identities and SASL
 //! credentials are never recorded.
 
-#[cfg(feature = "tracing")]
+// Unit tests install their process-wide capture subscriber before an event
+// callsite can register. `tracing` caches callsite interest process-wide and
+// computes it before a new dispatcher is published, so a lazy install from a
+// test would race with the first registration on another thread. Installing
+// inside the event macro makes every instrumentation callsite observe a
+// published subscriber; `Once` also makes other event threads wait until
+// publication and the follow-up interest rebuild are complete.
+#[cfg(all(feature = "tracing", test))]
+macro_rules! trace_event {
+    (trace, $($arg:tt)*) => {{
+        $crate::observe::test_support::install();
+        ::tracing::trace!($($arg)*)
+    }};
+    (debug, $($arg:tt)*) => {{
+        $crate::observe::test_support::install();
+        ::tracing::debug!($($arg)*)
+    }};
+    (info, $($arg:tt)*) => {{
+        $crate::observe::test_support::install();
+        ::tracing::info!($($arg)*)
+    }};
+    (warn, $($arg:tt)*) => {{
+        $crate::observe::test_support::install();
+        ::tracing::warn!($($arg)*)
+    }};
+    (error, $($arg:tt)*) => {{
+        $crate::observe::test_support::install();
+        ::tracing::error!($($arg)*)
+    }};
+}
+
+#[cfg(all(feature = "tracing", not(test)))]
 macro_rules! trace_event {
     (trace, $($arg:tt)*) => {
         ::tracing::trace!($($arg)*)
@@ -75,24 +106,34 @@ pub(crate) fn error_category(error: &crate::error::Error) -> &'static str {
 pub(crate) mod test_support {
     use std::cell::RefCell;
     use std::fmt;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, Once};
 
     use tracing::field::{Field, Visit};
+    use tracing::level_filters::LevelFilter;
     use tracing::span;
     use tracing::subscriber::Interest;
     use tracing::{Event, Metadata, Subscriber};
 
-    /// `tracing` caches callsite interest process-wide. A scoped dispatcher
-    /// (`set_default`) is installed only on the capturing test thread, so when
-    /// a callsite is first reached by another test thread while exactly one
-    /// scoped dispatcher exists, `tracing-core` asks that other thread's
-    /// dispatcher and caches `never`. Every later event at that callsite is
-    /// then skipped, including events on the capturing thread.
+    /// Installs the process-wide capture subscriber.
     ///
-    /// Installing one process-wide subscriber avoids that global cache being
-    /// decided by an unrelated thread. Events are still stored per thread, so
-    /// only the capturing test observes them.
+    /// `tracing` caches callsite interest process-wide, and computes it before
+    /// a newly constructed dispatcher is published. The test build's
+    /// `trace_event!` macro calls this before its tracing macro, so no
+    /// instrumentation callsite can register while the subscriber is
+    /// unpublished; `Once` also makes every other event thread wait for
+    /// publication and the follow-up interest rebuild.
     static INSTALL: Once = Once::new();
+
+    /// Whether the dispatcher is published and the interest cache was rebuilt.
+    ///
+    /// While this is false, `max_level_hint` reports `OFF`. `Dispatch::new`
+    /// applies that hint before `set_global_default` publishes the dispatcher,
+    /// which keeps tracing calls that do not go through `trace_event!` out of
+    /// the interest cache during the publication window. The rebuild after the
+    /// store raises the level to `TRACE` last, once the subscriber is visible
+    /// to every thread.
+    static PUBLISHED: AtomicBool = AtomicBool::new(false);
 
     thread_local! {
         static CAPTURED: RefCell<Option<CapturedEvents>> = const { RefCell::new(None) };
@@ -110,6 +151,14 @@ pub(crate) mod test_support {
     struct CaptureSubscriber;
 
     impl Subscriber for CaptureSubscriber {
+        fn max_level_hint(&self) -> Option<LevelFilter> {
+            if PUBLISHED.load(Ordering::Acquire) {
+                Some(LevelFilter::TRACE)
+            } else {
+                Some(LevelFilter::OFF)
+            }
+        }
+
         fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
             CAPTURED
                 .try_with(|slot| slot.borrow().is_some())
@@ -171,18 +220,25 @@ pub(crate) mod test_support {
         }
     }
 
+    /// Publishes the process-wide subscriber and enables capture.
+    ///
+    /// Every test-build event calls this before entering `tracing`, so the
+    /// event's callsite can only register after the dispatcher is visible.
+    pub(crate) fn install() {
+        INSTALL.call_once(|| {
+            tracing::subscriber::set_global_default(CaptureSubscriber)
+                .expect("tests must not install another global tracing subscriber");
+            PUBLISHED.store(true, Ordering::Release);
+            tracing::callsite::rebuild_interest_cache();
+        });
+    }
+
     /// Starts capturing events emitted on the current thread.
     ///
     /// The guard restores the previous thread-local capture when dropped, so
     /// callers stop observing events before reading [`CapturedEvents`].
     pub(crate) fn capture() -> (CapturedEvents, CaptureGuard) {
-        INSTALL.call_once(|| {
-            tracing::subscriber::set_global_default(CaptureSubscriber)
-                .expect("tests must not install another global tracing subscriber");
-            // Callsites reached before this point cached `never` under the
-            // empty dispatcher. Re-evaluate them against the test subscriber.
-            tracing::callsite::rebuild_interest_cache();
-        });
+        install();
 
         let events = CapturedEvents::default();
         let previous = CAPTURED.with(|slot| slot.replace(Some(events.clone())));

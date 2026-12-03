@@ -1073,6 +1073,12 @@ mod tests {
     }
 
     #[test]
+    fn error_is_send_sync() {
+        fn assert_send_sync<T: Send + Sync + 'static>() {}
+        assert_send_sync::<Error>();
+    }
+
+    #[test]
     fn debug_keeps_the_category_visible() {
         let error = Error::from(ConfigError::NoEndpoints);
         assert_eq!(format!("{error:?}"), "Config(NoEndpoints)");

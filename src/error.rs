@@ -355,6 +355,17 @@ pub enum ConfigError {
     SaslWithFramedTransport,
     /// The framed transport was configured with a zero maximum frame size.
     ZeroMaxFrameSize,
+    /// The client was configured with a zero concurrent connection limit.
+    ///
+    /// Zero would prevent every request from obtaining a connection, so the
+    /// limit must be positive or left unset.
+    ZeroMaxConnectionsPerEndpoint,
+    /// The concurrent connection limit exceeds Tokio's semaphore capacity.
+    ///
+    /// The limit is represented by a `tokio::sync::Semaphore`, which cannot
+    /// hold more than [`Semaphore::MAX_PERMITS`](tokio::sync::Semaphore::MAX_PERMITS)
+    /// permits.
+    MaxConnectionsPerEndpointTooLarge { max: usize },
     /// TLS was enabled without a trusted root certificate.
     MissingTlsRoots,
     /// A client identity was configured without a certificate chain.
@@ -449,6 +460,14 @@ impl fmt::Display for ConfigError {
                  transport with SASL"
             ),
             Self::ZeroMaxFrameSize => write!(f, "maximum frame size must be greater than zero"),
+            Self::ZeroMaxConnectionsPerEndpoint => write!(
+                f,
+                "max_connections_per_endpoint must be greater than zero when set"
+            ),
+            Self::MaxConnectionsPerEndpointTooLarge { max } => write!(
+                f,
+                "max_connections_per_endpoint exceeds the maximum semaphore capacity of {max}"
+            ),
             Self::MissingTlsRoots => {
                 write!(f, "TLS requires at least one trusted root certificate")
             }

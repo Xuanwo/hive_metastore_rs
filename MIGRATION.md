@@ -96,7 +96,9 @@ println!("found {}.{}", table.db_name, table.table_name);
 `Client::builder()` owns the endpoint list, connection pool, deadlines, and
 retry policy. `uri` accepts one `thrift://host:port` URI or a comma-separated
 list. Endpoints are tried in the order supplied; a clone shares the same
-endpoints and pool.
+endpoints and pool. `max_idle_connections_per_endpoint`, `idle_timeout`,
+`max_lifetime`, and `max_connections_per_endpoint` bound idle reuse and
+concurrent connection use.
 
 The 0.3 builder took a `SocketAddr`, so configuration often stored a bare
 `host:port`. Prefix the scheme while normalizing, keep the configured order,

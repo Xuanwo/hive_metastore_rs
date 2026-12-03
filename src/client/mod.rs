@@ -17,6 +17,17 @@
 //! connection instead of returning a possibly desynchronized stream to the
 //! pool.
 //!
+//! # Connection lifecycle
+//!
+//! Pooled connections are retired by age. [`ClientBuilder::idle_timeout`]
+//! evicts a connection that has been idle too long, and
+//! [`ClientBuilder::max_lifetime`] retires a connection after the request that
+//! is in flight when the limit is reached. Before an idle connection is handed
+//! to a new request, the client performs a non-blocking check for a
+//! peer-initiated close; a dead socket is discarded and a fresh connection is
+//! dialed before the request is encoded. [`ClientBuilder::max_connections_per_endpoint`]
+//! bounds concurrent requests and connection setup per endpoint.
+//!
 //! # Retry safety
 //!
 //! Retryability is decided from RPC semantics, the stage at which the failure
@@ -58,12 +69,19 @@ pub use catalog_client::CatalogClient;
 pub use endpoint::Endpoint;
 pub use limits::WireLimits;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
-use std::sync::Arc;
+use std::io;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::error::{ConfigError, Error, TimeoutError, TimeoutStage, UncertainOutcome, Unsupported};
+use tokio::sync::Semaphore;
+
+use crate::error::{
+    ConfigError, Error, TimeoutError, TimeoutStage, TransportError, TransportStage,
+    UncertainOutcome, Unsupported,
+};
 use crate::observe::trace_event;
 use crate::sasl::SaslConfig;
 use crate::transport::{AuthMode, TransportConfig};
@@ -215,6 +233,9 @@ pub struct ClientBuilder {
     attempt_timeout: Duration,
     request_timeout: Duration,
     max_idle_per_endpoint: usize,
+    idle_timeout: Option<Duration>,
+    max_lifetime: Option<Duration>,
+    max_connections_per_endpoint: Option<usize>,
     ugi: Option<Ugi>,
     sasl: Option<SaslConfig>,
     connector: Option<Arc<dyn Connector>>,
@@ -231,6 +252,9 @@ impl Default for ClientBuilder {
             attempt_timeout: DEFAULT_ATTEMPT_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             max_idle_per_endpoint: DEFAULT_MAX_IDLE_PER_ENDPOINT,
+            idle_timeout: None,
+            max_lifetime: None,
+            max_connections_per_endpoint: None,
             ugi: None,
             sasl: None,
             connector: None,
@@ -249,6 +273,12 @@ impl fmt::Debug for ClientBuilder {
             .field("attempt_timeout", &self.attempt_timeout)
             .field("request_timeout", &self.request_timeout)
             .field("max_idle_per_endpoint", &self.max_idle_per_endpoint)
+            .field("idle_timeout", &self.idle_timeout)
+            .field("max_lifetime", &self.max_lifetime)
+            .field(
+                "max_connections_per_endpoint",
+                &self.max_connections_per_endpoint,
+            )
             .field("ugi", &self.ugi)
             .field("sasl", &self.sasl)
             .field("wire_limits", &self.wire_limits)
@@ -364,6 +394,40 @@ impl ClientBuilder {
         self
     }
 
+    /// Sets how long a pooled connection may remain unused before it is
+    /// discarded instead of being reused.
+    ///
+    /// `None` disables idle-timeout eviction. A zero duration evicts a
+    /// connection as soon as it becomes idle. Expiration uses the same clock
+    /// as request deadlines, so tests can advance it without sleeping.
+    pub fn idle_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.idle_timeout = timeout;
+        self
+    }
+
+    /// Sets the maximum age of a connection.
+    ///
+    /// A connection older than this is retired after the request that is in
+    /// flight when it reaches the limit. It is never handed to another
+    /// request. `None` disables lifetime eviction.
+    pub fn max_lifetime(mut self, lifetime: Option<Duration>) -> Self {
+        self.max_lifetime = lifetime;
+        self
+    }
+
+    /// Bounds how many requests may concurrently use or establish a
+    /// connection to one endpoint.
+    ///
+    /// Idle pooled connections do not hold a slot, so a waiter can check one
+    /// out as soon as it is returned. This prevents a burst of concurrent
+    /// requests from opening an unbounded number of sockets. The default is
+    /// unlimited; zero and values above `tokio::sync::Semaphore::MAX_PERMITS`
+    /// are rejected by [`ClientBuilder::build`].
+    pub fn max_connections_per_endpoint(mut self, max_connections: usize) -> Self {
+        self.max_connections_per_endpoint = Some(max_connections);
+        self
+    }
+
     /// Initializes each new non-secure connection with `set_ugi`.
     ///
     /// This is rejected when [`ClientBuilder::sasl`] configures an
@@ -454,6 +518,9 @@ impl ClientBuilder {
             attempt_timeout,
             request_timeout,
             max_idle_per_endpoint,
+            idle_timeout,
+            max_lifetime,
+            max_connections_per_endpoint,
             ugi,
             sasl,
             connector,
@@ -465,6 +532,18 @@ impl ClientBuilder {
         validate_timeout("connect_timeout", connect_timeout)?;
         validate_timeout("attempt_timeout", attempt_timeout)?;
         validate_timeout("request_timeout", request_timeout)?;
+        if let Some(limit) = max_connections_per_endpoint {
+            if limit == 0 {
+                return Err(Error::from(ConfigError::ZeroMaxConnectionsPerEndpoint));
+            }
+            if limit > Semaphore::MAX_PERMITS {
+                return Err(Error::from(
+                    ConfigError::MaxConnectionsPerEndpointTooLarge {
+                        max: Semaphore::MAX_PERMITS,
+                    },
+                ));
+            }
+        }
 
         if let Some(ugi) = &ugi {
             if ugi.user.is_empty() {
@@ -492,7 +571,14 @@ impl ClientBuilder {
                 connector,
                 identity,
                 ugi,
-                pool: Pool::new(max_idle_per_endpoint),
+                pool: Pool::new(
+                    max_idle_per_endpoint,
+                    idle_timeout,
+                    max_lifetime,
+                    clock.clone(),
+                ),
+                max_connections_per_endpoint,
+                connection_semaphores: Mutex::new(HashMap::new()),
                 clock,
                 connect_timeout,
                 attempt_timeout,
@@ -591,6 +677,8 @@ struct ClientInner {
     identity: ConnectionIdentity,
     ugi: Option<Ugi>,
     pool: Pool,
+    max_connections_per_endpoint: Option<usize>,
+    connection_semaphores: Mutex<HashMap<Endpoint, Arc<Semaphore>>>,
     clock: Arc<dyn Clock>,
     connect_timeout: Duration,
     attempt_timeout: Duration,
@@ -610,6 +698,21 @@ impl fmt::Debug for Client {
 impl ClientInner {
     fn now(&self) -> Instant {
         self.clock.now()
+    }
+
+    /// Returns the shared concurrent-request semaphore for `endpoint`.
+    fn connection_semaphore(&self, endpoint: &Endpoint) -> Option<Arc<Semaphore>> {
+        let limit = self.max_connections_per_endpoint?;
+        let mut semaphores = self
+            .connection_semaphores
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        Some(
+            semaphores
+                .entry(endpoint.clone())
+                .or_insert_with(|| Arc::new(Semaphore::new(limit)))
+                .clone(),
+        )
     }
 }
 
@@ -1545,13 +1648,90 @@ impl Client {
         setup_deadline: Option<Instant>,
     ) -> Result<Connection, Error> {
         let key = PoolKey::new(endpoint.clone(), self.inner.identity.clone());
-        if let Some(connection) = self.inner.pool.take(&key) {
+        let mut permit = match self.inner.connection_semaphore(endpoint) {
+            Some(semaphore) => {
+                match within_deadline(setup_deadline, semaphore.acquire_owned()).await {
+                    Err(()) => {
+                        return Err(Error::from(TimeoutError::new(
+                            TimeoutStage::Connect,
+                            format!("waiting for a connection slot to {endpoint}"),
+                        )));
+                    }
+                    Ok(Err(_)) => {
+                        return Err(Error::from(TransportError::new(
+                            TransportStage::Connect,
+                            io::Error::other("the connection limit was closed"),
+                        )));
+                    }
+                    Ok(Ok(permit)) => Some(permit),
+                }
+            }
+            None => None,
+        };
+
+        // Waiting for a permit is part of connection setup. Tokio's deadline
+        // may race with a permit becoming available, so check the setup
+        // deadline again before taking a pooled connection or dialing. This
+        // keeps an expired connect phase from ever reaching a request send.
+        if deadline_expired(setup_deadline, self.inner.now()) {
+            return Err(Error::from(TimeoutError::new(
+                TimeoutStage::Connect,
+                format!("the connect deadline expired before connecting to {endpoint}"),
+            )));
+        }
+
+        // A pooled connection may have been closed by the server or by a load
+        // balancer while it was idle. Discard every stale socket before the
+        // request is encoded, so a mutating RPC is still sent (if at all) on a
+        // fresh connection and no request bytes reach a dead peer.
+        while let Some(mut connection) = self.inner.pool.take(&key) {
+            if connection.is_reusable() {
+                // The liveness probe is part of checkout setup. A probe that
+                // consumed the remaining setup budget must not proceed to a
+                // request write.
+                if deadline_expired(setup_deadline, self.inner.now()) {
+                    return Err(Error::from(TimeoutError::new(
+                        TimeoutStage::Connect,
+                        format!(
+                            "the connect deadline expired while checking the idle connection to \
+                             {endpoint}"
+                        ),
+                    )));
+                }
+                trace_event!(
+                    debug,
+                    endpoint = %endpoint,
+                    "hms.connection.reused"
+                );
+                if let Some(permit) = permit.take() {
+                    connection.attach_permit(permit);
+                }
+                return Ok(connection);
+            }
             trace_event!(
                 debug,
                 endpoint = %endpoint,
-                "hms.connection.reused"
+                reason = "stale",
+                "hms.pool.evicted"
             );
-            return Ok(connection);
+            // A probe can spend setup budget even when it decides to discard.
+            // Stop before another checkout candidate or before dialing.
+            if deadline_expired(setup_deadline, self.inner.now()) {
+                return Err(Error::from(TimeoutError::new(
+                    TimeoutStage::Connect,
+                    format!(
+                        "the connect deadline expired while checking idle connections to \
+                         {endpoint}"
+                    ),
+                )));
+            }
+        }
+
+        if deadline_expired(setup_deadline, self.inner.now()) {
+            return Err(Error::from(TimeoutError::new(
+                TimeoutStage::Connect,
+                format!("the connect deadline expired before dialing {endpoint}"),
+            )));
         }
 
         let kind =
@@ -1581,7 +1761,10 @@ impl Client {
             };
         trace_event!(debug, endpoint = %endpoint, "hms.connection.dialed");
 
-        let mut connection = Connection::new(key, kind);
+        let mut connection = Connection::new(key, kind, self.inner.now());
+        if let Some(permit) = permit.take() {
+            connection.attach_permit(permit);
+        }
         if let Some(ugi) = &self.inner.ugi {
             set_ugi::initialize(
                 &mut connection,

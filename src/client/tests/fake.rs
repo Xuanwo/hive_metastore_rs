@@ -43,6 +43,11 @@ pub(crate) struct FakeHms {
     drop_echo: Arc<AtomicBool>,
     catalog_support: Arc<AtomicBool>,
     drop_catalogs: Arc<AtomicBool>,
+    close_after_reply: Arc<AtomicBool>,
+    closed_connections: Arc<AtomicUsize>,
+    closed: Arc<Notify>,
+    active_connections: Arc<AtomicUsize>,
+    max_active_connections: Arc<AtomicUsize>,
     supervisor: Option<JoinHandle<()>>,
 }
 
@@ -64,6 +69,11 @@ impl FakeHms {
         let drop_echo = Arc::new(AtomicBool::new(false));
         let catalog_support = Arc::new(AtomicBool::new(true));
         let drop_catalogs = Arc::new(AtomicBool::new(false));
+        let close_after_reply = Arc::new(AtomicBool::new(false));
+        let closed_connections = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(Notify::new());
+        let active_connections = Arc::new(AtomicUsize::new(0));
+        let max_active_connections = Arc::new(AtomicUsize::new(0));
 
         let state = ServerState {
             framing,
@@ -78,8 +88,13 @@ impl FakeHms {
             drop_echo: drop_echo.clone(),
             catalog_support: catalog_support.clone(),
             drop_catalogs: drop_catalogs.clone(),
+            close_after_reply: close_after_reply.clone(),
+            closed_connections: closed_connections.clone(),
+            closed: closed.clone(),
         };
         let accept_count = accepts.clone();
+        let active_count = active_connections.clone();
+        let max_active_count = max_active_connections.clone();
         let supervisor = tokio::spawn(async move {
             let mut tasks = JoinSet::new();
             loop {
@@ -88,9 +103,13 @@ impl FakeHms {
                         match accepted {
                             Ok((stream, _)) => {
                                 accept_count.fetch_add(1, Ordering::SeqCst);
+                                let active = active_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                max_active_count.fetch_max(active, Ordering::SeqCst);
+                                let active_count = active_count.clone();
                                 let state = state.clone();
                                 tasks.spawn(async move {
                                     handle_connection(stream, state).await;
+                                    active_count.fetch_sub(1, Ordering::SeqCst);
                                 });
                             }
                             Err(_) => break,
@@ -115,6 +134,11 @@ impl FakeHms {
             drop_echo,
             catalog_support,
             drop_catalogs,
+            close_after_reply,
+            closed_connections,
+            closed,
+            active_connections,
+            max_active_connections,
             supervisor: Some(supervisor),
         }
     }
@@ -176,6 +200,27 @@ impl FakeHms {
         self.drop_echo.store(drop_reply, Ordering::SeqCst);
     }
 
+    pub(crate) fn close_after_reply(&self, close: bool) {
+        self.close_after_reply.store(close, Ordering::SeqCst);
+    }
+
+    pub(crate) async fn wait_for_closed_connection(&self) {
+        loop {
+            if self.closed_connections.load(Ordering::SeqCst) > 0 {
+                return;
+            }
+            self.closed.notified().await;
+        }
+    }
+
+    pub(crate) fn active_connections(&self) -> usize {
+        self.active_connections.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn max_active_connections(&self) -> usize {
+        self.max_active_connections.load(Ordering::SeqCst)
+    }
+
     pub(crate) fn hang_notified(&self) -> impl Future<Output = ()> + '_ {
         self.hang_seen.notified()
     }
@@ -203,6 +248,9 @@ struct ServerState {
     drop_echo: Arc<AtomicBool>,
     catalog_support: Arc<AtomicBool>,
     drop_catalogs: Arc<AtomicBool>,
+    close_after_reply: Arc<AtomicBool>,
+    closed_connections: Arc<AtomicUsize>,
+    closed: Arc<Notify>,
 }
 
 enum Action {
@@ -319,6 +367,10 @@ async fn serve_buffered(stream: TcpStream, state: ServerState) {
             Action::Drop => break,
             Action::Hang => std::future::pending::<()>().await,
         }
+
+        if close_after_reply(reader.get_mut(), &state).await {
+            break;
+        }
     }
 }
 
@@ -410,6 +462,10 @@ async fn serve_framed(mut stream: TcpStream, state: ServerState) {
             Action::Drop => break,
             Action::Hang => std::future::pending::<()>().await,
         }
+
+        if close_after_reply(&mut stream, &state).await {
+            break;
+        }
     }
 }
 
@@ -471,6 +527,18 @@ async fn dispatch(method: &str, args: &TestArgs, state: &ServerState) -> Action 
         }
         _ => Action::Unknown,
     }
+}
+
+/// Closes the connection after a reply when the test configured it, then
+/// reports the close so the test can wait for the peer to see the FIN.
+async fn close_after_reply(stream: &mut TcpStream, state: &ServerState) -> bool {
+    if !state.close_after_reply.load(Ordering::SeqCst) {
+        return false;
+    }
+    let _ = stream.shutdown().await;
+    state.closed_connections.fetch_add(1, Ordering::SeqCst);
+    state.closed.notify_one();
+    true
 }
 
 async fn sleep_millis(millis: u64) {

@@ -102,6 +102,141 @@ async fn expired_deadline_before_business_io_is_an_ordinary_timeout() {
     assert_eq!(writes.load(Ordering::SeqCst), 0);
 }
 
+struct DeadlineExpiringIdleTransport(Arc<TestClock>, NoWriteTransport);
+
+impl AuthenticatedMessageTransport for DeadlineExpiringIdleTransport {
+    fn send_message<'a>(&'a mut self, payload: &'a [u8]) -> BoxFuture<'a, Result<(), SendError>> {
+        self.1.send_message(payload)
+    }
+
+    fn receive_message<'a>(&'a mut self) -> BoxFuture<'a, Result<Vec<u8>, Error>> {
+        self.1.receive_message()
+    }
+
+    fn is_reusable(&mut self) -> bool {
+        self.0.advance(Duration::from_secs(2));
+        true
+    }
+}
+
+#[tokio::test]
+async fn expiry_during_checkout_liveness_stops_business_io() {
+    use crate::client::{Connection, PoolKey};
+
+    let clock = Arc::new(TestClock::new());
+    let writes = Arc::new(AtomicUsize::new(0));
+    let client = builder(&["thrift://127.0.0.1:19083"])
+        .clock(clock.clone())
+        .max_connections_per_endpoint(1)
+        .connect_timeout(Duration::from_secs(1))
+        .build()
+        .unwrap();
+    let endpoint = &client.endpoints()[0];
+    let key = PoolKey::new(endpoint.clone(), client.inner.identity.clone());
+    client.inner.pool.put(Connection::new(
+        key,
+        ConnectionKind::Authenticated(Box::new(DeadlineExpiringIdleTransport(
+            clock.clone(),
+            NoWriteTransport {
+                writes: writes.clone(),
+            },
+        ))),
+        crate::client::Clock::now(clock.as_ref()),
+    ));
+    let error = client
+        .execute::<TestArgs, VoidResult>("write", &args("x"), RpcSemantics::Mutating)
+        .await
+        .unwrap_err();
+    assert_eq!(writes.load(Ordering::SeqCst), 0, "got {error:?}");
+    assert_eq!(
+        error.timeout_error().unwrap().stage(),
+        TimeoutStage::Connect
+    );
+}
+
+struct ExpiredStaleTransport(Arc<TestClock>);
+
+impl AuthenticatedMessageTransport for ExpiredStaleTransport {
+    fn send_message<'a>(&'a mut self, _payload: &'a [u8]) -> BoxFuture<'a, Result<(), SendError>> {
+        panic!("stale connection must not be used");
+    }
+
+    fn receive_message<'a>(&'a mut self) -> BoxFuture<'a, Result<Vec<u8>, Error>> {
+        panic!("stale connection must not be used");
+    }
+
+    fn is_reusable(&mut self) -> bool {
+        self.0.advance(Duration::from_secs(2));
+        false
+    }
+}
+
+struct CountingClockConnector {
+    clock: Arc<TestClock>,
+    calls: Arc<AtomicUsize>,
+    writes: Arc<AtomicUsize>,
+}
+
+impl Connector for CountingClockConnector {
+    fn auth_mode(&self) -> AuthMode {
+        AuthMode::NoAuth
+    }
+
+    fn identity(&self) -> Arc<str> {
+        Arc::from("counting-deadline-test")
+    }
+
+    fn connect<'a>(
+        &'a self,
+        _endpoint: &'a Endpoint,
+    ) -> BoxFuture<'a, Result<ConnectionKind, Error>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            Ok(ConnectionKind::Authenticated(Box::new(NoWriteTransport {
+                writes: self.writes.clone(),
+            })))
+        })
+    }
+}
+
+#[tokio::test]
+async fn stale_probe_spending_setup_budget_stops_before_dialing() {
+    use crate::client::{Connection, PoolKey};
+
+    let clock = Arc::new(TestClock::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let writes = Arc::new(AtomicUsize::new(0));
+    let client = builder(&["thrift://127.0.0.1:19083"])
+        .connector(Arc::new(CountingClockConnector {
+            clock: clock.clone(),
+            calls: calls.clone(),
+            writes: writes.clone(),
+        }))
+        .clock(clock.clone())
+        .connect_timeout(Duration::from_secs(1))
+        .request_timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let endpoint = &client.endpoints()[0];
+    let key = PoolKey::new(endpoint.clone(), client.inner.identity.clone());
+    client.inner.pool.put(Connection::new(
+        key,
+        ConnectionKind::Authenticated(Box::new(ExpiredStaleTransport(clock.clone()))),
+        crate::client::Clock::now(clock.as_ref()),
+    ));
+
+    let error = client
+        .execute::<TestArgs, VoidResult>("write", &args("x"), RpcSemantics::Mutating)
+        .await
+        .unwrap_err();
+    assert_eq!(writes.load(Ordering::SeqCst), 0, "got {error:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "got {error:?}");
+    assert_eq!(
+        error.timeout_error().unwrap().stage(),
+        TimeoutStage::Connect
+    );
+}
+
 #[tokio::test]
 async fn unexpired_deadline_still_starts_business_io() {
     let (client, writes) = clocked_client(Duration::ZERO);

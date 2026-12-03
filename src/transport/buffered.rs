@@ -6,6 +6,8 @@ use std::task::{Context, Poll};
 
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader, ReadBuf};
 
+use super::Stream;
+
 /// An unframed byte transport with buffered reads.
 ///
 /// This is the wire shape Hive calls `TBufferedTransport`. Reads are buffered
@@ -44,6 +46,17 @@ impl<S: AsyncRead> Buffered<S> {
     /// Consumes this transport and returns the underlying stream.
     pub fn into_inner(self) -> S {
         self.inner.into_inner()
+    }
+}
+
+impl Buffered<Stream> {
+    /// Returns whether this idle buffered transport can serve another request.
+    ///
+    /// Bytes already buffered above the socket mean the next request cannot
+    /// start at a clean message boundary, and the underlying socket check
+    /// rejects a peer that has already closed the connection.
+    pub(crate) fn is_idle_reusable(&mut self) -> bool {
+        self.inner.buffer().is_empty() && self.inner.get_mut().is_idle_reusable()
     }
 }
 

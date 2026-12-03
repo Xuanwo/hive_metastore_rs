@@ -118,6 +118,9 @@ pub mod internals;
 
 pub(crate) mod wire;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
 // Run the README examples as doctests so the published quick start cannot
 // drift from the API. The cfg keeps this helper out of the rendered docs.
 #[cfg(doctest)]

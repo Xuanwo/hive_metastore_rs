@@ -5,6 +5,7 @@ use std::fmt;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -15,6 +16,8 @@ use crate::error::{
     AuthError, AuthErrorKind, ConfigError, Error, ProtocolError, ProtocolErrorKind, TransportError,
     TransportStage,
 };
+#[cfg(feature = "tracing")]
+use crate::observe::trace_event;
 use crate::transport::{AuthMode, Framing, Transport, TransportConfig};
 
 /// Bound on challenge/response rounds so a hostile peer cannot keep a
@@ -43,11 +46,78 @@ const MAX_HANDSHAKE_ROUNDS: usize = 32;
 /// [`receive_message`](Self::receive_message) leaves the reply boundary
 /// unknown. Every send or receive error requires discarding the connection.
 pub struct SaslTransport {
-    io: Box<dyn MessageIo>,
+    io: SaslIo,
     session: Box<dyn SaslSession>,
     mechanism_name: String,
     qop: Qop,
     limits: SaslLimits,
+}
+
+/// The underlying I/O of an authenticated transport.
+///
+/// Connections created from [`Transport`] can participate in the pool's
+/// non-consuming idle check. Arbitrary [`SaslTransport::over_io`] streams do
+/// not expose a peek primitive, so they are treated as reusable rather than
+/// consuming their application bytes during the probe.
+enum SaslIo {
+    Transport(Transport),
+    Custom(Box<dyn MessageIo>),
+}
+
+impl SaslIo {
+    fn as_message_io(&mut self) -> &mut dyn MessageIo {
+        match self {
+            Self::Transport(transport) => transport,
+            Self::Custom(io) => io.as_mut(),
+        }
+    }
+
+    fn is_idle_reusable(&mut self) -> bool {
+        match self {
+            Self::Transport(transport) => transport.is_idle_reusable(),
+            Self::Custom(_) => true,
+        }
+    }
+}
+
+impl AsyncRead for SaslIo {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Transport(transport) => Pin::new(transport).poll_read(cx, buf),
+            Self::Custom(io) => Pin::new(io.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for SaslIo {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Transport(transport) => Pin::new(transport).poll_write(cx, buf),
+            Self::Custom(io) => Pin::new(io.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Transport(transport) => Pin::new(transport).poll_flush(cx),
+            Self::Custom(io) => Pin::new(io.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Transport(transport) => Pin::new(transport).poll_shutdown(cx),
+            Self::Custom(io) => Pin::new(io.as_mut()).poll_shutdown(cx),
+        }
+    }
 }
 
 impl SaslTransport {
@@ -91,7 +161,7 @@ impl SaslTransport {
             return Err(Error::from(ConfigError::SaslWithFramedTransport));
         }
         let confidential = io.is_tls();
-        Self::establish(Box::new(io), host, confidential, sasl).await
+        Self::establish(SaslIo::Transport(io), host, confidential, sasl).await
     }
 
     /// Performs TSASL negotiation over arbitrary connected I/O.
@@ -111,11 +181,46 @@ impl SaslTransport {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        Self::establish(Box::new(io), host, security.is_confidential(), sasl).await
+        Self::establish(
+            SaslIo::Custom(Box::new(io)),
+            host,
+            security.is_confidential(),
+            sasl,
+        )
+        .await
     }
 
     async fn establish(
-        mut io: Box<dyn MessageIo>,
+        io: SaslIo,
+        host: &str,
+        confidential: bool,
+        sasl: &SaslConfig,
+    ) -> Result<Self, Error> {
+        let outcome = Self::establish_inner(io, host, confidential, sasl).await;
+        #[cfg(feature = "tracing")]
+        match &outcome {
+            Ok(transport) => trace_event!(
+                debug,
+                mechanism = sasl.mechanism_name(),
+                host = host,
+                outcome = "ok",
+                qop = %transport.qop,
+                confidential = confidential,
+                "hms.sasl.handshake"
+            ),
+            Err(error) => trace_event!(
+                warn,
+                host = host,
+                outcome = "failed",
+                category = crate::observe::error_category(error),
+                "hms.sasl.handshake"
+            ),
+        }
+        outcome
+    }
+
+    async fn establish_inner(
+        mut io: SaslIo,
         host: &str,
         confidential: bool,
         sasl: &SaslConfig,
@@ -132,7 +237,7 @@ impl SaslTransport {
         let mut runner = SessionRunner::start(sasl, host).await?;
         let config_limits = sasl.limits();
         perform_handshake(
-            io.as_mut(),
+            io.as_message_io(),
             &mut runner,
             &mechanism_name,
             sasl.max_handshake_payload(),
@@ -282,17 +387,13 @@ impl SaslTransport {
     /// Returns whether this idle authenticated transport can serve another
     /// request.
     ///
-    /// A single non-blocking read distinguishes a live socket from EOF, an
-    /// I/O error, or bytes that do not belong to an idle connection. The read
-    /// never consumes a business request; any ready result means the whole
-    /// connection is discarded.
+    /// A connection created from [`Transport`] delegates to its non-consuming
+    /// socket probe. That preserves pending TLS/SASL application bytes and
+    /// still observes EOF. Arbitrary [`SaslTransport::over_io`] streams have
+    /// no peek primitive, so they are treated as reusable instead of reading
+    /// and consuming bytes.
     pub(crate) fn is_idle_reusable(&mut self) -> bool {
-        let mut byte = [0u8; 1];
-        let mut buf = ReadBuf::new(&mut byte);
-        crate::transport::poll_once_unconstrained(std::future::poll_fn(|cx| {
-            Pin::new(self.io.as_mut()).poll_read(cx, &mut buf)
-        }))
-        .is_pending()
+        self.io.is_idle_reusable()
     }
 
     /// Shuts down the underlying connection.

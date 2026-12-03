@@ -301,3 +301,144 @@ async fn permit_survives_cancelling_waiter_and_holder() {
     assert_eq!(echo(&client, "fresh").await.expect("fresh echo"), "fresh");
     assert_eq!(server.accepts(), 2);
 }
+
+#[cfg(feature = "tracing")]
+mod observability {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use crate::client::TestClock;
+    use crate::observe::test_support::capture;
+    use crate::transport::Framing;
+
+    use super::super::fake::FakeHms;
+    use super::super::{builder, echo, write_once};
+
+    fn events_with<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+        text.lines().filter(|line| line.contains(name)).collect()
+    }
+
+    #[tokio::test]
+    async fn reuse_and_dial_events_match_the_actual_pool_lifecycle() {
+        let server = FakeHms::start(Framing::Buffered).await;
+        let client = builder(&[&server.uri()]).build().expect("client");
+
+        let (events, guard) = capture();
+        assert_eq!(echo(&client, "one").await.expect("first echo"), "one");
+        assert_eq!(echo(&client, "two").await.expect("second echo"), "two");
+        drop(guard);
+
+        let text = events.text();
+        assert_eq!(server.accepts(), 1);
+        assert_eq!(
+            events_with(&text, "hms.connection.dialed").len(),
+            1,
+            "{text}"
+        );
+        assert_eq!(
+            events_with(&text, "hms.connection.reused").len(),
+            1,
+            "{text}"
+        );
+        assert!(events_with(&text, "hms.pool.evicted").is_empty(), "{text}");
+    }
+
+    #[tokio::test]
+    async fn idle_timeout_eviction_is_reported_before_the_next_dial() {
+        let server = FakeHms::start(Framing::Buffered).await;
+        let clock = Arc::new(TestClock::new());
+        let client = builder(&[&server.uri()])
+            .idle_timeout(Some(Duration::from_secs(10)))
+            .clock(clock.clone())
+            .build()
+            .expect("client");
+
+        let (events, guard) = capture();
+        assert_eq!(echo(&client, "one").await.expect("first echo"), "one");
+        clock.advance(Duration::from_secs(11));
+        assert_eq!(echo(&client, "two").await.expect("second echo"), "two");
+        drop(guard);
+
+        let text = events.text();
+        assert_eq!(server.accepts(), 2);
+        assert_eq!(
+            events_with(&text, "hms.connection.dialed").len(),
+            2,
+            "{text}"
+        );
+        assert_eq!(
+            events_with(&text, "hms.connection.reused").len(),
+            0,
+            "{text}"
+        );
+        let evicted = events_with(&text, "hms.pool.evicted");
+        assert_eq!(evicted.len(), 1, "{text}");
+        assert!(evicted[0].contains("reason=idle_timeout"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn max_lifetime_eviction_is_reported_before_the_next_dial() {
+        let server = FakeHms::start(Framing::Buffered).await;
+        let clock = Arc::new(TestClock::new());
+        let client = builder(&[&server.uri()])
+            .max_lifetime(Some(Duration::from_secs(10)))
+            .clock(clock.clone())
+            .build()
+            .expect("client");
+
+        let (events, guard) = capture();
+        assert_eq!(echo(&client, "one").await.expect("first echo"), "one");
+        clock.advance(Duration::from_secs(11));
+        assert_eq!(echo(&client, "two").await.expect("second echo"), "two");
+        drop(guard);
+
+        let text = events.text();
+        assert_eq!(server.accepts(), 2);
+        assert_eq!(
+            events_with(&text, "hms.connection.dialed").len(),
+            2,
+            "{text}"
+        );
+        assert_eq!(
+            events_with(&text, "hms.connection.reused").len(),
+            0,
+            "{text}"
+        );
+        let evicted = events_with(&text, "hms.pool.evicted");
+        assert_eq!(evicted.len(), 1, "{text}");
+        assert!(evicted[0].contains("reason=max_lifetime"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn stale_eviction_is_reported_before_a_mutating_dial() {
+        let server = FakeHms::start(Framing::Buffered).await;
+        server.close_after_reply(true);
+        let client = builder(&[&server.uri()]).build().expect("client");
+
+        let (events, guard) = capture();
+        assert_eq!(echo(&client, "read").await.expect("read echo"), "read");
+        server.wait_for_closed_connection().await;
+        tokio::task::yield_now().await;
+        write_once(&client, "mutation")
+            .await
+            .expect("mutating RPC must use a fresh connection");
+        drop(guard);
+
+        let text = events.text();
+        assert_eq!(server.accepts(), 2);
+        assert_eq!(server.write_calls(), 1);
+        assert_eq!(
+            events_with(&text, "hms.connection.dialed").len(),
+            2,
+            "{text}"
+        );
+        assert_eq!(
+            events_with(&text, "hms.connection.reused").len(),
+            0,
+            "{text}"
+        );
+        let evicted = events_with(&text, "hms.pool.evicted");
+        assert_eq!(evicted.len(), 1, "{text}");
+        assert!(evicted[0].contains("reason=stale"), "{text}");
+    }
+}

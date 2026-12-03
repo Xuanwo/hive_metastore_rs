@@ -65,11 +65,20 @@
 //!
 //! # Features
 //!
-//! The default feature set is empty. The `tls` feature adds TLS and mTLS via
-//! rustls without selecting a crypto provider or pulling C and assembly
-//! dependencies. An application selects a provider and passes it to
-//! `transport::TlsConfig::with_crypto_provider`, or installs a rustls process
-//! default.
+//! The default feature set is empty. Every optional feature is opt-in:
+//!
+//! - `tls` adds TLS and mTLS via rustls without selecting a crypto provider or
+//!   pulling C and assembly dependencies. An application selects a provider
+//!   and passes it to `transport::TlsConfig::with_crypto_provider`, or
+//!   installs a rustls process default.
+//! - `serde` implements `Serialize` and `Deserialize` for the public models,
+//!   [`lock`] models, [`Endpoint`] and [`Ugi`]. See [`model`] for what the
+//!   representation covers and how its absent-field defaults differ from
+//!   Thrift required-field decoding.
+//! - `tracing` emits structured spans and events for connection, failover,
+//!   capability-probe and handshake transitions. Failures carry stable
+//!   diagnostic categories, not free-form or server-supplied text. It never
+//!   records request payloads, identities or credentials.
 //!
 //! # Kerberos
 //!
@@ -96,6 +105,7 @@ pub use client::{CatalogClient, Client, ClientBuilder, Endpoint, Ugi, WireLimits
 pub use error::Error;
 pub use model::DEFAULT_CATALOG_NAME;
 
+pub(crate) mod observe;
 pub(crate) mod wire;
 
 #[cfg(test)]

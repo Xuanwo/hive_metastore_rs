@@ -31,6 +31,8 @@ mod buffered;
 mod framed;
 #[cfg(feature = "tls")]
 mod tls;
+#[cfg(all(test, feature = "tls"))]
+mod tls_liveness;
 
 pub use buffered::Buffered;
 pub use framed::{FrameReader, Framed};
@@ -46,6 +48,8 @@ use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
 use crate::error::{ConfigError, Error, TransportError, TransportStage};
+#[cfg(feature = "tls")]
+use crate::observe::trace_event;
 
 /// How the transport frames Thrift messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -258,25 +262,98 @@ impl Stream {
     /// open.
     ///
     /// Plain TCP uses `peek`, so application bytes are never consumed. TLS
-    /// has no peek primitive; a one-byte read is used only to distinguish a
-    /// pending/open connection from EOF, an error, or buffered TLS records.
-    /// Any ready result for an idle connection means it cannot be reused, so
-    /// consuming that byte is safe: the whole connection is being discarded.
+    /// feeds locally available encrypted records to rustls in bounded chunks
+    /// and inspects its buffered plaintext state; application plaintext is
+    /// never consumed by the probe.
     fn is_idle_reusable(&mut self) -> bool {
-        let mut byte = [0u8; 1];
-        let mut buf = ReadBuf::new(&mut byte);
         match self {
             Stream::Plain(stream) => {
+                let mut byte = [0u8; 1];
+                let mut buf = ReadBuf::new(&mut byte);
+                // `poll_peek` clears a stale readiness event and retries the
+                // kernel peek, so a Ready result reflects locally available
+                // bytes or EOF. It never consumes application bytes.
                 poll_once_unconstrained(std::future::poll_fn(|cx| stream.poll_peek(cx, &mut buf)))
                     .is_pending()
             }
             #[cfg(feature = "tls")]
-            Stream::Tls(stream) => poll_once_unconstrained(std::future::poll_fn(|cx| {
-                Pin::new(stream.as_mut()).poll_read(cx, &mut buf)
-            }))
-            .is_pending(),
+            Stream::Tls(stream) => tls_idle_reusable(stream),
         }
     }
+}
+
+/// Upper bound for encrypted TLS bytes examined by one idle probe.
+///
+/// The bound keeps a malicious or noisy peer from making checkout process an
+/// unbounded stream of control records. Reaching it is not evidence of a
+/// closed connection, so the connection remains reusable.
+#[cfg(feature = "tls")]
+const MAX_IDLE_TLS_PROBE_BYTES: usize = 1024 * 1024;
+
+/// Checks TLS state without consuming application plaintext.
+///
+/// The underlying TCP stream is read into an encrypted-only buffer and fed to
+/// rustls directly. Control records such as `NewSessionTicket` are processed,
+/// while application bytes stay in rustls' plaintext buffer and are reported
+/// as not reusable. The loop is bounded and only inspects locally available
+/// bytes; it never waits for a readiness event.
+#[cfg(feature = "tls")]
+fn tls_idle_reusable(stream: &mut tokio_rustls::client::TlsStream<TcpStream>) -> bool {
+    let (tcp, session) = stream.get_mut();
+
+    // A previous request may already have left plaintext or close_notify in
+    // rustls. Inspect it before touching the socket.
+    match session.reader().into_first_chunk() {
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
+        Ok([]) => return false,
+        Ok(_) | Err(_) => return false,
+    }
+
+    let mut inspected = 0;
+    let mut encrypted = [0u8; 4096];
+    let mut filled = 0;
+    let mut consumed = 0;
+    while inspected < MAX_IDLE_TLS_PROBE_BYTES {
+        if consumed == filled {
+            let mut buf = ReadBuf::new(&mut encrypted);
+            match poll_once_unconstrained(std::future::poll_fn(|cx| {
+                Pin::new(&mut *tcp).poll_read(cx, &mut buf)
+            })) {
+                Poll::Pending => return true,
+                Poll::Ready(Err(_)) => return false,
+                Poll::Ready(Ok(())) => {
+                    let read = buf.filled().len();
+                    if read == 0 {
+                        return false;
+                    }
+                    inspected += read;
+                    filled = read;
+                    consumed = 0;
+                }
+            }
+        }
+
+        let mut cursor = std::io::Cursor::new(&encrypted[consumed..filled]);
+        let read_tls = match session.read_tls(&mut cursor) {
+            Ok(read) => read,
+            Err(_) => return false,
+        };
+        consumed += read_tls;
+        if read_tls == 0 {
+            // No progress means this connection cannot be probed safely.
+            return false;
+        }
+        if session.process_new_packets().is_err() {
+            return false;
+        }
+        match session.reader().into_first_chunk() {
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
+            Ok([]) => return false,
+            Ok(_) | Err(_) => return false,
+        }
+    }
+
+    true
 }
 
 /// Polls `future` exactly once without Tokio's cooperative budget.
@@ -339,8 +416,29 @@ impl Transport {
                 let client_config = tls.client_config()?;
                 let server_name = tls.server_name_for(host)?;
                 let tcp = connect_tcp(host, port).await?;
-                let tls_stream = tls::connect_tls(tcp, client_config, server_name).await?;
-                Stream::Tls(Box::new(tls_stream))
+                match tls::connect_tls(tcp, client_config, server_name).await {
+                    Ok(tls_stream) => {
+                        trace_event!(
+                            debug,
+                            host = host,
+                            port = port,
+                            outcome = "ok",
+                            "hms.tls.handshake"
+                        );
+                        Stream::Tls(Box::new(tls_stream))
+                    }
+                    Err(error) => {
+                        trace_event!(
+                            warn,
+                            host = host,
+                            port = port,
+                            outcome = "failed",
+                            category = crate::observe::error_category(&error),
+                            "hms.tls.handshake"
+                        );
+                        return Err(error);
+                    }
+                }
             }
             None => Stream::Plain(connect_tcp(host, port).await?),
         };

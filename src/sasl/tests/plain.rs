@@ -200,6 +200,52 @@ async fn plain_requires_confidential_transport_for_custom_io() {
 }
 
 #[tokio::test]
+async fn plain_transport_idle_probe_preserves_pending_application_bytes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = SaslConfig::new(
+        PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+    );
+    let transport_config = TransportConfig::builder()
+        .auth(AuthMode::Sasl)
+        .build()
+        .unwrap();
+    let (close_tx, close_rx) = tokio::sync::oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        let (mut server, _) = listener.accept().await.unwrap();
+        expect_start(&mut server, "PLAIN").await;
+        let (status, payload) = read_handshake_message(&mut server).await;
+        assert_eq!(status, COMPLETE);
+        assert_eq!(payload, b"\0alice\0secret");
+        write_handshake_message(&mut server, COMPLETE, b"").await;
+        write_frame(&mut server, b"pending").await;
+        let _ = close_rx.await;
+    });
+
+    let mut transport =
+        SaslTransport::connect(&transport_config, "127.0.0.1", address.port(), &config)
+            .await
+            .unwrap();
+
+    assert!(
+        !transport.is_idle_reusable(),
+        "pending application bytes make the idle connection unusable"
+    );
+    assert_eq!(transport.receive_message().await.unwrap(), b"pending");
+    assert!(transport.is_idle_reusable());
+
+    close_tx.send(()).unwrap();
+    server_task.await.unwrap();
+    timeout(Duration::from_secs(2), async {
+        while transport.is_idle_reusable() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the idle probe must observe the peer close");
+}
+
+#[tokio::test]
 async fn plain_identity_does_not_leak_the_credential() {
     let config =
         SaslConfig::new(PlainMechanism::new("alice", "top-secret").with_authorization_id("admin"));

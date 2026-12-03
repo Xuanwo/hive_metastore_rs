@@ -9,6 +9,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::error::{Error, ProtocolError, ProtocolErrorKind, TransportError, TransportStage};
+#[cfg(feature = "tracing")]
+use crate::observe::trace_event;
 use crate::transport::Transport;
 use crate::wire::{
     ApplicationExceptionKind, MessageType, Reply, ThriftResult, WireConfig, WireError,
@@ -115,6 +117,23 @@ pub(crate) struct Connection {
     /// starts a new `Connection` with `None`, so a failover to a Hive 3
     /// endpoint cannot reuse a capability learned from another endpoint.
     hive4_stats_support: Option<bool>,
+}
+
+// This impl exists only to report dirty drops. Keep it out of builds without
+// the tracing feature so a default build carries no instrumentation-only drop
+// glue.
+#[cfg(feature = "tracing")]
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if self.dirty {
+            trace_event!(
+                warn,
+                endpoint = %self.key.endpoint(),
+                reason = "dirty",
+                "hms.connection.dropped"
+            );
+        }
+    }
 }
 
 impl Connection {

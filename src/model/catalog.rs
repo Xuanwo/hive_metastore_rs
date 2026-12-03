@@ -11,6 +11,7 @@ use crate::wire::thrift_struct;
 pub const DEFAULT_CATALOG_NAME: &str = "hive";
 
 thrift_struct! {
+    serde
     /// `struct Catalog` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]

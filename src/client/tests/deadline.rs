@@ -102,6 +102,58 @@ async fn expired_deadline_before_business_io_is_an_ordinary_timeout() {
     assert_eq!(writes.load(Ordering::SeqCst), 0);
 }
 
+struct DeadlineExpiringIdleTransport(Arc<TestClock>, NoWriteTransport);
+
+impl AuthenticatedMessageTransport for DeadlineExpiringIdleTransport {
+    fn send_message<'a>(&'a mut self, payload: &'a [u8]) -> BoxFuture<'a, Result<(), SendError>> {
+        self.1.send_message(payload)
+    }
+
+    fn receive_message<'a>(&'a mut self) -> BoxFuture<'a, Result<Vec<u8>, Error>> {
+        self.1.receive_message()
+    }
+
+    fn is_reusable(&mut self) -> bool {
+        self.0.advance(Duration::from_secs(2));
+        true
+    }
+}
+
+#[tokio::test]
+async fn expiry_during_checkout_liveness_stops_business_io() {
+    use crate::client::{Connection, PoolKey};
+
+    let clock = Arc::new(TestClock::new());
+    let writes = Arc::new(AtomicUsize::new(0));
+    let client = builder(&["thrift://127.0.0.1:19083"])
+        .clock(clock.clone())
+        .max_connections_per_endpoint(1)
+        .connect_timeout(Duration::from_secs(1))
+        .build()
+        .unwrap();
+    let endpoint = &client.endpoints()[0];
+    let key = PoolKey::new(endpoint.clone(), client.inner.identity.clone());
+    client.inner.pool.put(Connection::new(
+        key,
+        ConnectionKind::Authenticated(Box::new(DeadlineExpiringIdleTransport(
+            clock.clone(),
+            NoWriteTransport {
+                writes: writes.clone(),
+            },
+        ))),
+        crate::client::Clock::now(clock.as_ref()),
+    ));
+    let error = client
+        .execute::<TestArgs, VoidResult>("write", &args("x"), RpcSemantics::Mutating)
+        .await
+        .unwrap_err();
+    assert_eq!(writes.load(Ordering::SeqCst), 0, "got {error:?}");
+    assert_eq!(
+        error.timeout_error().unwrap().stage(),
+        TimeoutStage::Connect
+    );
+}
+
 #[tokio::test]
 async fn unexpired_deadline_still_starts_business_io() {
     let (client, writes) = clocked_client(Duration::ZERO);

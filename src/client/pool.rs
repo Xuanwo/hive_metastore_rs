@@ -9,6 +9,7 @@ use super::Clock;
 use super::Ugi;
 use super::connection::Connection;
 use super::endpoint::Endpoint;
+use crate::observe::trace_event;
 
 /// The authentication identity a connection belongs to.
 ///
@@ -48,6 +49,15 @@ pub(crate) struct PoolKey {
 impl PoolKey {
     pub(crate) fn new(endpoint: Endpoint, identity: ConnectionIdentity) -> Self {
         Self { endpoint, identity }
+    }
+
+    /// Returns the endpoint this key belongs to.
+    ///
+    /// Only read by observability events, so it is unused in a build without
+    /// the `tracing` feature.
+    #[allow(dead_code)]
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
     }
 }
 
@@ -123,6 +133,12 @@ impl Pool {
     /// lifetime. A dirty connection is never pooled.
     pub(crate) fn put(&self, connection: Connection) {
         if self.max_idle == 0 {
+            trace_event!(
+                debug,
+                endpoint = %connection.key().endpoint(),
+                reason = "pool_disabled",
+                "hms.pool.evicted"
+            );
             return;
         }
         if !connection.is_clean() {
@@ -135,11 +151,23 @@ impl Pool {
             .max_lifetime
             .is_some_and(|lifetime| expired(connection.created_at(), lifetime, now))
         {
+            trace_event!(
+                debug,
+                endpoint = %connection.key().endpoint(),
+                reason = "max_lifetime",
+                "hms.pool.evicted"
+            );
             return;
         }
         // A zero idle TTL means the connection must be closed immediately, not
         // stored and pruned on the next checkout.
         if self.idle_timeout.is_some_and(|timeout| timeout.is_zero()) {
+            trace_event!(
+                debug,
+                endpoint = %connection.key().endpoint(),
+                reason = "idle_timeout",
+                "hms.pool.evicted"
+            );
             return;
         }
 
@@ -158,21 +186,45 @@ impl Pool {
             if let Some(entry) = idle.last_mut() {
                 drop(entry.connection.take_permit());
             }
+        } else {
+            trace_event!(
+                debug,
+                endpoint = %connection.key().endpoint(),
+                reason = "idle_limit",
+                "hms.pool.evicted"
+            );
         }
     }
 
-    fn is_expired(&self, entry: &IdleConnection, now: Instant) -> bool {
-        let idle_expired = self
+    fn expiry_reason(&self, entry: &IdleConnection, now: Instant) -> Option<&'static str> {
+        if self
             .idle_timeout
-            .is_some_and(|timeout| expired(entry.idle_since, timeout, now));
-        let lifetime_expired = self
+            .is_some_and(|timeout| expired(entry.idle_since, timeout, now))
+        {
+            return Some("idle_timeout");
+        }
+        if self
             .max_lifetime
-            .is_some_and(|lifetime| expired(entry.connection.created_at(), lifetime, now));
-        idle_expired || lifetime_expired
+            .is_some_and(|lifetime| expired(entry.connection.created_at(), lifetime, now))
+        {
+            return Some("max_lifetime");
+        }
+        None
     }
 
     fn prune_expired(&self, idle: &mut Vec<IdleConnection>, now: Instant) {
-        idle.retain(|entry| !self.is_expired(entry, now));
+        idle.retain(|entry| {
+            let Some(reason) = self.expiry_reason(entry, now) else {
+                return true;
+            };
+            trace_event!(
+                debug,
+                endpoint = %entry.connection.key().endpoint(),
+                reason = reason,
+                "hms.pool.evicted"
+            );
+            false
+        });
     }
 }
 

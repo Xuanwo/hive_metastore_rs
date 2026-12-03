@@ -384,16 +384,21 @@ check_tag() {
     printf '%s\n' "$version"
 }
 
-# Stops before any core upload when the companion has no crates.io record.
-# The first publication is a separate maintainer decision; this script does
-# not implement a token path or prescribe a bootstrap procedure.
+# Controlled stop before companion OIDC when the companion has no crates.io
+# record. The core version is already published and visible in the index at
+# this point. The first companion publication runs from the same tag outside
+# this workflow; this script does not implement a token path.
 preflight_companion() {
-    local status=0
+    local version="${1:-}" status=0
     require_crate hive_metastore_kerberos || status=$?
     if [ "$status" -eq 1 ]; then
-        die "hive_metastore_kerberos is not bootstrapped on crates.io; stopping before any core upload. First publication is a separate maintainer decision and must preserve dependency order: hive_metastore before hive_metastore_kerberos. See RELEASING.md."
+        if [ -n "$version" ]; then
+            die "hive_metastore ${version} is published, but hive_metastore_kerberos has no crates.io record; stopping before companion OIDC. Publish the first hive_metastore_kerberos version from this tag outside this workflow, configure its trusted publisher, and re-run this tag workflow. See RELEASING.md."
+        else
+            die "hive_metastore_kerberos has no crates.io record; stopping before companion OIDC. Publish the first hive_metastore_kerberos version from this tag outside this workflow, configure its trusted publisher, and re-run this tag workflow. See RELEASING.md."
+        fi
     elif [ "$status" -ne 0 ]; then
-        die "could not determine whether hive_metastore_kerberos exists; refusing to publish the core crate"
+        die "could not determine whether hive_metastore_kerberos exists; refusing to continue to companion OIDC"
     fi
 }
 
@@ -455,7 +460,7 @@ main() {
             check_tag
             ;;
         preflight-companion)
-            preflight_companion
+            preflight_companion "${1:-}"
             ;;
         state)
             version_state "${1:?crate name}" "${2:?version}"

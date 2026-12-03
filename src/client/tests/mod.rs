@@ -12,6 +12,8 @@ mod fake;
 mod lifecycle;
 mod models;
 mod partition_rpc;
+#[cfg(not(miri))]
+mod property;
 mod rpc;
 mod sasl_combined;
 mod sasl_stub;

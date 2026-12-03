@@ -76,6 +76,8 @@ mod plain;
 #[cfg(test)]
 mod tests;
 mod transport;
+#[cfg(feature = "__internal")]
+pub(crate) use transport::fuzz_handshake_stream;
 
 pub use plain::PlainMechanism;
 pub use transport::{SaslSendError, SaslTransport};

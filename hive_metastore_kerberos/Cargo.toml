@@ -21,6 +21,13 @@ include = [
 [lints]
 workspace = true
 
+[features]
+default = []
+
+# Unstable hooks for the in-repository fuzz targets. This is not part of the
+# public API and must not be enabled by applications.
+__internal = []
+
 [dependencies]
 hive_metastore = { version = "0.4.0", path = ".." }
 

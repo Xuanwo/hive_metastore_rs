@@ -96,6 +96,10 @@ pub use client::{CatalogClient, Client, ClientBuilder, Endpoint, Ugi, WireLimits
 pub use error::Error;
 pub use model::DEFAULT_CATALOG_NAME;
 
+#[cfg(feature = "__internal")]
+#[doc(hidden)]
+pub mod internals;
+
 pub(crate) mod wire;
 
 // Run the README examples as doctests so the published quick start cannot

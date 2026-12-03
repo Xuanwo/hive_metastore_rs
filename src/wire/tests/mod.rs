@@ -11,6 +11,8 @@ mod fidelity;
 mod framed;
 mod golden;
 mod models;
+#[cfg(not(miri))]
+mod property;
 mod roundtrip;
 mod streaming;
 mod support;

@@ -657,6 +657,65 @@ async fn write_sasl_message(
         .map_err(|err| transport_error(TransportStage::Flush, err))
 }
 
+#[cfg(feature = "__internal")]
+pub(crate) async fn fuzz_handshake_stream(input: &[u8]) -> usize {
+    struct ReadOnlyIo<'a> {
+        input: &'a [u8],
+    }
+
+    impl AsyncRead for ReadOnlyIo<'_> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            let len = self.input.len().min(buf.remaining());
+            if len != 0 {
+                buf.put_slice(&self.input[..len]);
+                self.input = &self.input[len..];
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for ReadOnlyIo<'_> {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            std::task::Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the fuzz handshake input is read-only",
+            )))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    let mut io = ReadOnlyIo { input };
+    let mut messages = 0;
+    while !io.input.is_empty() && messages < 64 {
+        if read_sasl_message(&mut io, 64 * 1024).await.is_err() {
+            break;
+        }
+        messages += 1;
+    }
+    messages
+}
+
 async fn read_sasl_message(
     io: &mut dyn MessageIo,
     max_payload: usize,

@@ -84,6 +84,18 @@ impl UnknownFields {
             .map(|index| &self.fields[index])
     }
 
+    /// The single retained field as `(field id, wire type, value bytes)`.
+    ///
+    /// Unions retain at most one unknown branch, so `None` means there is no
+    /// retained unknown branch to present.
+    #[cfg_attr(not(feature = "serde"), allow(dead_code))]
+    pub(crate) fn single(&self) -> Option<(i16, WireType, &[u8])> {
+        let [field] = self.fields.as_slice() else {
+            return None;
+        };
+        Some((field.id, field.ty, &field.bytes))
+    }
+
     /// Charged storage for the entry with `id`, if present.
     pub(crate) fn charge_for(&self, id: i16) -> usize {
         self.get(id).map_or(0, |field| {

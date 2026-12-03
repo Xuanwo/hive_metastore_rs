@@ -36,9 +36,14 @@ hive_metastore = { version = "0.4.0", features = ["tls"] }
 `serde` adds `Serialize` and `Deserialize` for the public models, including the
 lock and transaction models, `Endpoint`, and `Ugi`. It covers modelled fields
 only; unknown Thrift fields retained by the typed client are not part of the
-serde representation. For the Thrift-derived models, serde defaults every
-absent field, including fields the IDL marks required, whereas the Thrift
-decoder rejects a missing required field.
+serde representation. The one exception is `ColumnStatisticsData`, whose
+value *is* a single union branch: a retained unknown branch is part of its
+serde representation (see [Column statistics are a single-branch
+union](#column-statistics-are-a-single-branch-union)), so an unknown value is
+never mistaken for an empty one. For the Thrift-derived models, serde defaults
+every absent field, including fields the IDL marks required, whereas the
+Thrift decoder rejects a missing required field; `ColumnStatisticsObj` is the
+corresponding exception and requires `stats_data` on deserialization.
 `Endpoint` requires both `host` and `port` on deserialization, while `Ugi`
 requires `user` and defaults an absent `groups` list to empty. `tracing` emits
 structured connection, failover, capability-probe, and handshake events without
@@ -184,6 +189,56 @@ that needs its own layout can still set `location_uri`; the migrated
 `iceberg-catalog-hms` no longer has to synthesize
 `<configured object-store URI>/<namespace>.db` when its configuration has no
 namespace location.
+
+### Column statistics are a single-branch union
+
+`ColumnStatisticsData` models the Thrift `union ColumnStatisticsData` and
+enforces the union invariant through its API instead of public fields.
+
+- The eight branch fields (`boolean_stats`, `long_stats`, ...) are private.
+- The constructors (`boolean`, `long`, `double`, `string`, `binary`,
+  `decimal`, `date`, `timestamp`) still create each branch.
+- Read accessors (`as_boolean`, `as_long`, ...) return the set branch as
+  `Option<&T>`; `view()` returns the borrowed `ColumnStatisticsDataRef` enum
+  instead, where `ColumnStatisticsDataRef::Unknown` reports a branch this
+  client does not know.
+- Write accessors (`set_boolean`, `set_long`, ...) replace the current branch
+  and drop any retained unknown wire branch, so a value always holds exactly
+  one branch.
+- `ColumnStatisticsData` no longer implements `Default`; an empty union is
+  unencodable, so there is no default value. `ColumnStatisticsObj` loses
+  `Default` with it.
+
+A read-only call that matches on the old public fields migrates to the typed
+accessors:
+
+```rust
+// 0.3
+if let Some(long) = &stat.stats_data.long_stats { ... }
+
+// 0.4
+if let Some(long) = stat.stats_data.as_long() { ... }
+// or, to also see the unknown branch:
+match stat.stats_data.view() {
+    hive_metastore::model::ColumnStatisticsDataRef::Long(long) => { ... }
+    _ => { ... }
+}
+```
+
+The `serde` representation changed from eight optional keys to exactly one
+branch key:
+
+- a known branch serializes as `{"boolean_stats": { ... }}` (the branch
+  name), as before;
+- an unknown branch retained from the wire serializes as
+  `{"unknown": {"id": 99, "type": "struct", "value": [ ... ]}}`, where
+  `value` is the exact captured wire payload;
+- `{}` and maps with more than one branch key are rejected on deserialization,
+  and `ColumnStatisticsObj` requires `stats_data` because no default union
+  value exists.
+
+Unknown branches continue to survive a Thrift read/modify/write cycle as
+re-emitted exact wire bytes.
 
 ## RPC signatures and return values
 

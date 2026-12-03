@@ -132,7 +132,7 @@ fn assert_missing_partition_stats(
 
 fn long_branch(stats: &ColumnStatistics) -> &LongColumnStatsData {
     let branch = &stats.stats_obj[0].stats_data;
-    branch.long_stats.as_ref().expect("long statistics branch")
+    branch.as_long().expect("long statistics branch")
 }
 
 async fn create_partition(config: &Config, db: &str, table: &str) -> Option<String> {
@@ -197,11 +197,7 @@ async fn table_column_statistics_against_real_hms() {
     assert_eq!(result.table_stats.len(), 1);
     assert_eq!(result.table_stats[0].col_name, "id");
     assert_eq!(
-        result.table_stats[0]
-            .stats_data
-            .long_stats
-            .as_ref()
-            .unwrap(),
+        result.table_stats[0].stats_data.as_long().unwrap(),
         long_branch(&stats)
     );
 
@@ -296,8 +292,7 @@ async fn hive4_table_column_statistics_engine_isolation() {
         assert_eq!(result.table_stats.len(), 1);
         let stats = result.table_stats[0]
             .stats_data
-            .long_stats
-            .as_ref()
+            .as_long()
             .expect("long statistics branch");
         assert_eq!(stats.num_nulls, num_nulls);
         assert_eq!(stats.num_dvs, num_dvs);
@@ -339,8 +334,7 @@ async fn hive4_table_column_statistics_engine_isolation() {
     assert_eq!(
         spark.table_stats[0]
             .stats_data
-            .long_stats
-            .as_ref()
+            .as_long()
             .expect("long statistics branch")
             .num_nulls,
         7
@@ -575,7 +569,7 @@ async fn partition_column_statistics_against_real_hms() {
         .expect("stats for the created partition");
     assert_eq!(objects.len(), 1);
     assert_eq!(
-        objects[0].stats_data.long_stats.as_ref().unwrap(),
+        objects[0].stats_data.as_long().unwrap(),
         long_branch(&stats)
     );
 
@@ -658,8 +652,7 @@ async fn hive4_partition_column_statistics_engine_isolation() {
             .get(&partition)
             .expect("stats for the created partition")[0]
             .stats_data
-            .long_stats
-            .as_ref()
+            .as_long()
             .expect("long statistics branch");
         assert_eq!(stats.num_nulls, num_nulls);
         assert_eq!(stats.num_dvs, num_dvs);
@@ -843,8 +836,7 @@ async fn statistics_are_isolated_between_catalogs() {
             .expect("catalog-scoped statistics read");
         let stats = read.table_stats[0]
             .stats_data
-            .long_stats
-            .as_ref()
+            .as_long()
             .expect("long statistics branch");
         assert_eq!(stats.num_nulls, num_nulls);
         assert_eq!(stats.num_dvs, num_dvs);

@@ -8,7 +8,10 @@
 //!
 //! # Field preservation
 //!
-//! Every model derives `Clone`, `Debug`, `PartialEq` and `Default`. Fields are
+//! Every model derives `Clone`, `Debug`, `PartialEq` and `Default`, except
+//! [`ColumnStatisticsData`]: that Thrift union holds exactly one branch and has
+//! no valid default value, so its branch fields are private and it is built
+//! and inspected through constructors and accessors instead. Fields are
 //! public so a caller can mutate an object read from HMS in place:
 //!
 //! ```no_run
@@ -100,9 +103,9 @@ pub use database::{Database, DatabaseBuilder};
 pub use partition::{Partition, PartitionBuilder};
 pub use stats::{
     BinaryColumnStatsData, BooleanColumnStatsData, ColumnStatistics, ColumnStatisticsBuilder,
-    ColumnStatisticsData, ColumnStatisticsDesc, ColumnStatisticsObj, Date, DateColumnStatsData,
-    Decimal, DecimalColumnStatsData, DoubleColumnStatsData, LongColumnStatsData,
-    PartitionsStatsRequest, PartitionsStatsResult, SetPartitionsStatsRequest,
+    ColumnStatisticsData, ColumnStatisticsDataRef, ColumnStatisticsDesc, ColumnStatisticsObj, Date,
+    DateColumnStatsData, Decimal, DecimalColumnStatsData, DoubleColumnStatsData,
+    LongColumnStatsData, PartitionsStatsRequest, PartitionsStatsResult, SetPartitionsStatsRequest,
     SetPartitionsStatsResponse, StringColumnStatsData, TableStatsRequest, TableStatsResult,
     Timestamp, TimestampColumnStatsData,
 };

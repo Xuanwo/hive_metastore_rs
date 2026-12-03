@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
 use crate::model::{
-    BooleanColumnStatsData, ColumnStatistics, ColumnStatisticsData, ColumnStatisticsDesc,
-    ColumnStatisticsObj, Date, DateColumnStatsData, Decimal, DecimalColumnStatsData,
-    DoubleColumnStatsData, LongColumnStatsData, PartitionsStatsRequest, PartitionsStatsResult,
-    SetPartitionsStatsRequest, StringColumnStatsData, TableStatsRequest, TableStatsResult,
-    Timestamp, TimestampColumnStatsData,
+    BooleanColumnStatsData, ColumnStatistics, ColumnStatisticsData, ColumnStatisticsDataRef,
+    ColumnStatisticsDesc, ColumnStatisticsObj, Date, DateColumnStatsData, Decimal,
+    DecimalColumnStatsData, DoubleColumnStatsData, LongColumnStatsData, PartitionsStatsRequest,
+    PartitionsStatsResult, SetPartitionsStatsRequest, StringColumnStatsData, TableStatsRequest,
+    TableStatsResult, Timestamp, TimestampColumnStatsData,
 };
 use crate::wire::{
     AllocationBudget, TBinaryEncoder, ThriftValue, WireConfig, WireReader, WireType,
@@ -29,6 +29,22 @@ async fn decode<T: ThriftValue>(bytes: &[u8]) -> T {
     Box::pin(T::decode(&mut reader))
         .await
         .expect("decode model")
+}
+
+fn known_branch_count(value: &ColumnStatisticsData) -> usize {
+    [
+        value.as_boolean().is_some(),
+        value.as_long().is_some(),
+        value.as_double().is_some(),
+        value.as_string().is_some(),
+        value.as_binary().is_some(),
+        value.as_decimal().is_some(),
+        value.as_date().is_some(),
+        value.as_timestamp().is_some(),
+    ]
+    .into_iter()
+    .filter(|set| *set)
+    .count()
 }
 
 fn stats(branch: ColumnStatisticsData) -> ColumnStatistics {
@@ -90,7 +106,8 @@ async fn unknown_union_branch_survives_a_known_branch_read() {
     let bytes = body.into_bytes();
 
     let branch: ColumnStatisticsData = decode(&bytes).await;
-    assert!(branch.boolean_stats.is_none());
+    assert!(branch.as_boolean().is_none());
+    assert_eq!(branch.view(), ColumnStatisticsDataRef::Unknown);
     assert_eq!(branch.unknown_fields().len(), 1);
     assert_eq!(
         branch.unknown_fields().get(99).unwrap().ty(),
@@ -117,12 +134,13 @@ async fn known_union_branch_replaces_an_unknown_branch() {
     let bytes = body.into_bytes();
 
     let mut branch: ColumnStatisticsData = decode(&bytes).await;
+    assert_eq!(branch.view(), ColumnStatisticsDataRef::Unknown);
     assert_eq!(branch.unknown_fields().len(), 1);
-    branch.boolean_stats = Some(BooleanColumnStatsData::new(1, 2, 3));
+    branch.set_boolean(BooleanColumnStatsData::new(1, 2, 3));
 
     let decoded: ColumnStatisticsData = decode(&encode(&branch)).await;
     assert_eq!(
-        decoded.boolean_stats.as_ref().unwrap(),
+        decoded.as_boolean().unwrap(),
         &BooleanColumnStatsData::new(1, 2, 3)
     );
     assert!(decoded.unknown_fields().is_empty());
@@ -254,4 +272,220 @@ async fn decimal_encodes_fields_in_ascending_id_order() {
         first < second,
         "field ids must be written in ascending order"
     );
+}
+
+#[test]
+fn read_accessors_report_only_the_set_branch() {
+    let boolean_value = BooleanColumnStatsData::new(2, 3, 4);
+    let boolean = ColumnStatisticsData::boolean(boolean_value.clone());
+    assert_eq!(boolean.as_boolean(), Some(&boolean_value));
+    assert_eq!(
+        boolean.view(),
+        ColumnStatisticsDataRef::Boolean(&boolean_value)
+    );
+    assert_eq!(known_branch_count(&boolean), 1, "exactly one branch is set");
+
+    let long_value = LongColumnStatsData::new(5, 7);
+    let long = ColumnStatisticsData::long(long_value.clone());
+    assert_eq!(long.as_long(), Some(&long_value));
+    assert_eq!(long.view(), ColumnStatisticsDataRef::Long(&long_value));
+    assert_eq!(known_branch_count(&long), 1);
+
+    let double_value = DoubleColumnStatsData::new(2, 4);
+    let double = ColumnStatisticsData::double(double_value.clone());
+    assert_eq!(double.as_double(), Some(&double_value));
+    assert_eq!(
+        double.view(),
+        ColumnStatisticsDataRef::Double(&double_value)
+    );
+    assert_eq!(known_branch_count(&double), 1);
+
+    let string_value = StringColumnStatsData::new(32, 12.5, 1, 6);
+    let string = ColumnStatisticsData::string(string_value.clone());
+    assert_eq!(string.as_string(), Some(&string_value));
+    assert_eq!(
+        string.view(),
+        ColumnStatisticsDataRef::String(&string_value)
+    );
+    assert_eq!(known_branch_count(&string), 1);
+
+    let binary_value = crate::model::BinaryColumnStatsData::new(64, 24.5, 0);
+    let binary = ColumnStatisticsData::binary(binary_value.clone());
+    assert_eq!(binary.as_binary(), Some(&binary_value));
+    assert_eq!(
+        binary.view(),
+        ColumnStatisticsDataRef::Binary(&binary_value)
+    );
+    assert_eq!(known_branch_count(&binary), 1);
+
+    let decimal_value = DecimalColumnStatsData::new(0, 2);
+    let decimal = ColumnStatisticsData::decimal(decimal_value.clone());
+    assert_eq!(decimal.as_decimal(), Some(&decimal_value));
+    assert_eq!(
+        decimal.view(),
+        ColumnStatisticsDataRef::Decimal(&decimal_value)
+    );
+    assert_eq!(known_branch_count(&decimal), 1);
+
+    let date_value = DateColumnStatsData::new(0, 2);
+    let date = ColumnStatisticsData::date(date_value.clone());
+    assert_eq!(date.as_date(), Some(&date_value));
+    assert_eq!(date.view(), ColumnStatisticsDataRef::Date(&date_value));
+    assert_eq!(known_branch_count(&date), 1);
+
+    let timestamp_value = TimestampColumnStatsData::new(0, 2);
+    let timestamp = ColumnStatisticsData::timestamp(timestamp_value.clone());
+    assert_eq!(timestamp.as_timestamp(), Some(&timestamp_value));
+    assert_eq!(
+        timestamp.view(),
+        ColumnStatisticsDataRef::Timestamp(&timestamp_value)
+    );
+    assert_eq!(known_branch_count(&timestamp), 1);
+}
+
+#[tokio::test]
+async fn write_accessors_replace_the_current_branch_and_unknown_retention() {
+    let mut value = ColumnStatisticsData::long(LongColumnStatsData::new(5, 7));
+    value.set_string(StringColumnStatsData::new(1, 1.0, 0, 1));
+    assert!(matches!(value.view(), ColumnStatisticsDataRef::String(_)));
+    assert_eq!(known_branch_count(&value), 1);
+    let decoded: ColumnStatisticsData = decode(&encode(&value)).await;
+    assert_eq!(decoded, value);
+
+    let mut body = TBinaryEncoder::new(config());
+    body.field_begin(WireType::String, 99).unwrap();
+    body.write_string("future").unwrap();
+    body.field_stop().unwrap();
+    let bytes = body.into_bytes();
+
+    let mut branch: ColumnStatisticsData = decode(&bytes).await;
+    assert_eq!(branch.view(), ColumnStatisticsDataRef::Unknown);
+    assert_eq!(branch.unknown_fields().len(), 1);
+    branch.set_date(DateColumnStatsData::new(0, 2));
+    assert_eq!(
+        branch.view(),
+        ColumnStatisticsDataRef::Date(&DateColumnStatsData::new(0, 2))
+    );
+    assert!(branch.unknown_fields().is_empty());
+    assert_eq!(known_branch_count(&branch), 1);
+    let decoded: ColumnStatisticsData = decode(&encode(&branch)).await;
+    assert_eq!(decoded, branch);
+}
+
+#[cfg(test)]
+#[cfg(feature = "serde")]
+mod serde_representation {
+    use super::*;
+
+    #[test]
+    fn every_known_branch_round_trips_as_a_single_key_map() {
+        let branches = [
+            ColumnStatisticsData::boolean(BooleanColumnStatsData::new(2, 3, 4)),
+            ColumnStatisticsData::long(LongColumnStatsData::new(5, 7)),
+            ColumnStatisticsData::double(DoubleColumnStatsData::new(2, 4)),
+            ColumnStatisticsData::string(StringColumnStatsData::new(32, 12.5, 1, 6)),
+            ColumnStatisticsData::binary(crate::model::BinaryColumnStatsData::new(64, 24.5, 0)),
+            ColumnStatisticsData::decimal(DecimalColumnStatsData::new(0, 2)),
+            ColumnStatisticsData::date(DateColumnStatsData::new(0, 2)),
+            ColumnStatisticsData::timestamp(TimestampColumnStatsData::new(0, 2)),
+        ];
+        for value in branches {
+            let json = serde_json::to_value(&value).expect("serialize union to JSON");
+            let object = json
+                .as_object()
+                .expect("a single-branch union serializes as a map");
+            assert_eq!(object.len(), 1, "exactly one branch key: {json}");
+            let decoded: ColumnStatisticsData =
+                serde_json::from_value(json).expect("deserialize union from JSON");
+            assert_eq!(decoded, value);
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_branch_round_trips_through_the_serde_unknown_key() {
+        let mut body = TBinaryEncoder::new(config());
+        body.field_begin(WireType::Struct, 99).unwrap();
+        body.field_begin(WireType::I32, 1).unwrap();
+        body.write_i32(7).unwrap();
+        body.field_stop().unwrap();
+        body.field_stop().unwrap();
+        let bytes = body.into_bytes();
+
+        let branch: ColumnStatisticsData = decode(&bytes).await;
+        assert_eq!(branch.view(), ColumnStatisticsDataRef::Unknown);
+
+        let json = serde_json::to_value(&branch).expect("serialize union to JSON");
+        let object = json
+            .as_object()
+            .expect("a single-branch union serializes as a map");
+        assert_eq!(object.len(), 1, "exactly one branch key: {json}");
+        let unknown = object
+            .get("unknown")
+            .expect("the retained branch is presented under `unknown`");
+        assert_eq!(unknown["id"], 99);
+        assert_eq!(unknown["type"], "struct");
+        // The captured payload is the struct body: the nested field header
+        // (type 8, id 1), the i32 value, and the field stop byte.
+        assert_eq!(
+            unknown["value"],
+            serde_json::json!([8, 0, 1, 0, 0, 0, 7, 0])
+        );
+
+        let decoded: ColumnStatisticsData =
+            serde_json::from_value(json).expect("deserialize union from JSON");
+        assert_eq!(decoded, branch);
+        assert_eq!(
+            encode(&decoded),
+            bytes,
+            "the exact wire branch survives serde"
+        );
+    }
+
+    #[test]
+    fn ambiguous_or_empty_maps_are_rejected() {
+        let empty = serde_json::from_str::<ColumnStatisticsData>(r#"{}"#);
+        assert!(empty.is_err(), "an empty map has no branch");
+
+        let combined = serde_json::from_str::<ColumnStatisticsData>(
+            r#"{"boolean_stats": {}, "long_stats": {}}"#,
+        );
+        assert!(combined.is_err(), "two branches are ambiguous");
+
+        let bogus = serde_json::from_str::<ColumnStatisticsData>(r#"{"deleted_stats": {}}"#);
+        assert!(bogus.is_err(), "unknown keys are rejected");
+
+        let wire = serde_json::from_str::<ColumnStatisticsData>(
+            r#"{"unknown": {"id": 99, "type": "nope", "value": []}}"#,
+        );
+        assert!(wire.is_err(), "unknown wire type names are rejected");
+    }
+
+    #[test]
+    fn column_statistics_obj_requires_stats_data() {
+        let value = ColumnStatisticsObj::new(
+            "id",
+            "bigint",
+            ColumnStatisticsData::long(LongColumnStatsData::new(0, 1)),
+        );
+        let json = serde_json::to_string(&value).expect("serialize object to JSON");
+        let decoded: ColumnStatisticsObj =
+            serde_json::from_str(&json).expect("deserialize object from JSON");
+        assert_eq!(decoded, value);
+
+        let missing = serde_json::from_str::<ColumnStatisticsObj>(
+            r#"{"col_name": "id", "col_type": "bigint"}"#,
+        );
+        assert!(
+            missing.is_err(),
+            "a union branch cannot default, stats_data is required"
+        );
+
+        let extra = serde_json::from_str::<ColumnStatisticsObj>(
+            r#"{"col_name": "id", "col_type": "bigint", "stats_data": {"long_stats": {"num_nulls": 0, "num_dvs": 1}}, "future_field": 1}"#,
+        );
+        assert!(
+            extra.is_ok(),
+            "unknown keys stay ignored like the derived impl"
+        );
+    }
 }

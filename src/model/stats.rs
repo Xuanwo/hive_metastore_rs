@@ -64,7 +64,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::wire::{thrift_struct, thrift_union};
+use crate::wire::{UnknownFields, thrift_struct, thrift_union};
 
 thrift_struct! {
     serde
@@ -357,16 +357,27 @@ impl TimestampColumnStatsData {
 }
 
 thrift_union! {
-    serde
     /// `union ColumnStatisticsData` from the Hive 4.0.0 IDL.
     ///
-    /// Exactly one branch is encoded. A branch written by a newer Hive release
-    /// is retained as its exact wire bytes and is re-emitted when no known
-    /// branch is set, so an unknown statistics type survives a read/modify/
-    /// write cycle.
+    /// A value holds exactly one branch. The branch fields are private:
+    /// constructors ([`Self::boolean`], [`Self::long`], [`Self::double`],
+    /// [`Self::string`], [`Self::binary`], [`Self::decimal`], [`Self::date`],
+    /// [`Self::timestamp`]), read accessors ([`Self::as_boolean`] and the
+    /// other `as_*` getters, plus the borrowed view [`Self::view`]), and
+    /// branch-replacing write accessors ([`Self::set_boolean`] and the other
+    /// `set_*` methods) enforce the single-branch invariant. There is no
+    /// `Default` value: a union without a branch cannot be constructed and is
+    /// rejected by the Thrift and serde decoders.
+    ///
+    /// A branch written by a newer Hive release is retained as its exact wire
+    /// bytes and is re-emitted when no known branch is set, so an unknown
+    /// statistics type survives a read/modify/write cycle. A value carrying an
+    /// unknown branch has no known branch: every `as_*` accessor returns
+    /// `None`, [`Self::view`] returns [`ColumnStatisticsDataRef::Unknown`],
+    /// and the serde representation carries the retained branch under the
+    /// `unknown` key.
     #[non_exhaustive]
-    #[derive(Default)]
-    pub union ColumnStatisticsData {
+    pub private union ColumnStatisticsData {
         1: optional boolean_stats: BooleanColumnStatsData,
         2: optional long_stats: LongColumnStatsData,
         3: optional double_stats: DoubleColumnStatsData,
@@ -378,12 +389,44 @@ thrift_union! {
     }
 }
 
+/// One column-statistics branch borrowed from a [`ColumnStatisticsData`].
+///
+/// [`ColumnStatisticsData::view`] returns the set known branch, or
+/// [`Unknown`](Self::Unknown) when the value carries a branch this Hive 4.0.0
+/// model does not know. The enum is `#[non_exhaustive]`; match it with a
+/// wildcard arm so future branches stay non-breaking.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ColumnStatisticsDataRef<'a> {
+    /// Boolean statistics.
+    Boolean(&'a BooleanColumnStatsData),
+    /// Long (integer) statistics.
+    Long(&'a LongColumnStatsData),
+    /// Double (floating-point) statistics.
+    Double(&'a DoubleColumnStatsData),
+    /// String statistics.
+    String(&'a StringColumnStatsData),
+    /// Binary statistics.
+    Binary(&'a BinaryColumnStatsData),
+    /// Decimal statistics.
+    Decimal(&'a DecimalColumnStatsData),
+    /// Date statistics.
+    Date(&'a DateColumnStatsData),
+    /// Timestamp statistics.
+    Timestamp(&'a TimestampColumnStatsData),
+    /// A branch this Hive 4.0.0 model does not know.
+    ///
+    /// The exact wire bytes are retained and re-emitted by the Thrift codec,
+    /// and the serde representation carries them under the `unknown` key.
+    Unknown,
+}
+
 impl ColumnStatisticsData {
     /// Creates a boolean statistics branch.
     pub fn boolean(value: BooleanColumnStatsData) -> Self {
         Self {
             boolean_stats: Some(value),
-            ..Self::default()
+            ..Self::empty()
         }
     }
 
@@ -391,7 +434,7 @@ impl ColumnStatisticsData {
     pub fn long(value: LongColumnStatsData) -> Self {
         Self {
             long_stats: Some(value),
-            ..Self::default()
+            ..Self::empty()
         }
     }
 
@@ -399,7 +442,7 @@ impl ColumnStatisticsData {
     pub fn double(value: DoubleColumnStatsData) -> Self {
         Self {
             double_stats: Some(value),
-            ..Self::default()
+            ..Self::empty()
         }
     }
 
@@ -407,7 +450,7 @@ impl ColumnStatisticsData {
     pub fn string(value: StringColumnStatsData) -> Self {
         Self {
             string_stats: Some(value),
-            ..Self::default()
+            ..Self::empty()
         }
     }
 
@@ -415,7 +458,7 @@ impl ColumnStatisticsData {
     pub fn binary(value: BinaryColumnStatsData) -> Self {
         Self {
             binary_stats: Some(value),
-            ..Self::default()
+            ..Self::empty()
         }
     }
 
@@ -423,7 +466,7 @@ impl ColumnStatisticsData {
     pub fn decimal(value: DecimalColumnStatsData) -> Self {
         Self {
             decimal_stats: Some(value),
-            ..Self::default()
+            ..Self::empty()
         }
     }
 
@@ -431,7 +474,7 @@ impl ColumnStatisticsData {
     pub fn date(value: DateColumnStatsData) -> Self {
         Self {
             date_stats: Some(value),
-            ..Self::default()
+            ..Self::empty()
         }
     }
 
@@ -439,16 +482,199 @@ impl ColumnStatisticsData {
     pub fn timestamp(value: TimestampColumnStatsData) -> Self {
         Self {
             timestamp_stats: Some(value),
-            ..Self::default()
+            ..Self::empty()
+        }
+    }
+
+    /// Returns the boolean statistics branch, if this value holds one.
+    pub fn as_boolean(&self) -> Option<&BooleanColumnStatsData> {
+        self.boolean_stats.as_ref()
+    }
+
+    /// Returns the long statistics branch, if this value holds one.
+    pub fn as_long(&self) -> Option<&LongColumnStatsData> {
+        self.long_stats.as_ref()
+    }
+
+    /// Returns the double statistics branch, if this value holds one.
+    pub fn as_double(&self) -> Option<&DoubleColumnStatsData> {
+        self.double_stats.as_ref()
+    }
+
+    /// Returns the string statistics branch, if this value holds one.
+    pub fn as_string(&self) -> Option<&StringColumnStatsData> {
+        self.string_stats.as_ref()
+    }
+
+    /// Returns the binary statistics branch, if this value holds one.
+    pub fn as_binary(&self) -> Option<&BinaryColumnStatsData> {
+        self.binary_stats.as_ref()
+    }
+
+    /// Returns the decimal statistics branch, if this value holds one.
+    pub fn as_decimal(&self) -> Option<&DecimalColumnStatsData> {
+        self.decimal_stats.as_ref()
+    }
+
+    /// Returns the date statistics branch, if this value holds one.
+    pub fn as_date(&self) -> Option<&DateColumnStatsData> {
+        self.date_stats.as_ref()
+    }
+
+    /// Returns the timestamp statistics branch, if this value holds one.
+    pub fn as_timestamp(&self) -> Option<&TimestampColumnStatsData> {
+        self.timestamp_stats.as_ref()
+    }
+
+    /// Returns a borrowed view of the single branch.
+    ///
+    /// A value carrying a retained unknown wire branch views as
+    /// [`ColumnStatisticsDataRef::Unknown`].
+    pub fn view(&self) -> ColumnStatisticsDataRef<'_> {
+        if let Some(value) = &self.boolean_stats {
+            return ColumnStatisticsDataRef::Boolean(value);
+        }
+        if let Some(value) = &self.long_stats {
+            return ColumnStatisticsDataRef::Long(value);
+        }
+        if let Some(value) = &self.double_stats {
+            return ColumnStatisticsDataRef::Double(value);
+        }
+        if let Some(value) = &self.string_stats {
+            return ColumnStatisticsDataRef::String(value);
+        }
+        if let Some(value) = &self.binary_stats {
+            return ColumnStatisticsDataRef::Binary(value);
+        }
+        if let Some(value) = &self.decimal_stats {
+            return ColumnStatisticsDataRef::Decimal(value);
+        }
+        if let Some(value) = &self.date_stats {
+            return ColumnStatisticsDataRef::Date(value);
+        }
+        if let Some(value) = &self.timestamp_stats {
+            return ColumnStatisticsDataRef::Timestamp(value);
+        }
+        ColumnStatisticsDataRef::Unknown
+    }
+
+    /// Replaces the branch with boolean statistics.
+    ///
+    /// Drops any earlier known branch and any retained unknown wire branch,
+    /// so the value holds exactly one branch afterwards.
+    pub fn set_boolean(&mut self, value: BooleanColumnStatsData) {
+        self.clear_known();
+        self.boolean_stats = Some(value);
+        self.unknown_fields.clear();
+    }
+
+    /// Replaces the branch with long statistics.
+    ///
+    /// Drops any earlier known branch and any retained unknown wire branch,
+    /// so the value holds exactly one branch afterwards.
+    pub fn set_long(&mut self, value: LongColumnStatsData) {
+        self.clear_known();
+        self.long_stats = Some(value);
+        self.unknown_fields.clear();
+    }
+
+    /// Replaces the branch with double statistics.
+    ///
+    /// Drops any earlier known branch and any retained unknown wire branch,
+    /// so the value holds exactly one branch afterwards.
+    pub fn set_double(&mut self, value: DoubleColumnStatsData) {
+        self.clear_known();
+        self.double_stats = Some(value);
+        self.unknown_fields.clear();
+    }
+
+    /// Replaces the branch with string statistics.
+    ///
+    /// Drops any earlier known branch and any retained unknown wire branch,
+    /// so the value holds exactly one branch afterwards.
+    pub fn set_string(&mut self, value: StringColumnStatsData) {
+        self.clear_known();
+        self.string_stats = Some(value);
+        self.unknown_fields.clear();
+    }
+
+    /// Replaces the branch with binary statistics.
+    ///
+    /// Drops any earlier known branch and any retained unknown wire branch,
+    /// so the value holds exactly one branch afterwards.
+    pub fn set_binary(&mut self, value: BinaryColumnStatsData) {
+        self.clear_known();
+        self.binary_stats = Some(value);
+        self.unknown_fields.clear();
+    }
+
+    /// Replaces the branch with decimal statistics.
+    ///
+    /// Drops any earlier known branch and any retained unknown wire branch,
+    /// so the value holds exactly one branch afterwards.
+    pub fn set_decimal(&mut self, value: DecimalColumnStatsData) {
+        self.clear_known();
+        self.decimal_stats = Some(value);
+        self.unknown_fields.clear();
+    }
+
+    /// Replaces the branch with date statistics.
+    ///
+    /// Drops any earlier known branch and any retained unknown wire branch,
+    /// so the value holds exactly one branch afterwards.
+    pub fn set_date(&mut self, value: DateColumnStatsData) {
+        self.clear_known();
+        self.date_stats = Some(value);
+        self.unknown_fields.clear();
+    }
+
+    /// Replaces the branch with timestamp statistics.
+    ///
+    /// Drops any earlier known branch and any retained unknown wire branch,
+    /// so the value holds exactly one branch afterwards.
+    pub fn set_timestamp(&mut self, value: TimestampColumnStatsData) {
+        self.clear_known();
+        self.timestamp_stats = Some(value);
+        self.unknown_fields.clear();
+    }
+
+    fn empty() -> Self {
+        Self {
+            boolean_stats: None,
+            long_stats: None,
+            double_stats: None,
+            string_stats: None,
+            binary_stats: None,
+            decimal_stats: None,
+            date_stats: None,
+            timestamp_stats: None,
+            unknown_fields: UnknownFields::default(),
+        }
+    }
+
+    #[cfg_attr(not(feature = "serde"), allow(dead_code))]
+    fn from_unknown(unknown_fields: UnknownFields) -> Self {
+        Self {
+            boolean_stats: None,
+            long_stats: None,
+            double_stats: None,
+            string_stats: None,
+            binary_stats: None,
+            decimal_stats: None,
+            date_stats: None,
+            timestamp_stats: None,
+            unknown_fields,
         }
     }
 }
 
 thrift_struct! {
-    serde
     /// `struct ColumnStatisticsObj` from the Hive 4.0.0 IDL.
+    ///
+    /// `stats_data` is always present: the Thrift decoder requires it, and the
+    /// serde representation rejects a JSON/RON map that omits it, because no
+    /// default union value exists.
     #[non_exhaustive]
-    #[derive(Default)]
     pub struct ColumnStatisticsObj {
         1: required col_name: String,
         2: required col_type: String,
@@ -883,6 +1109,250 @@ impl SetPartitionsStatsResponse {
             result,
             unknown_fields: Default::default(),
         }
+    }
+}
+
+/// Borrowed retained unknown branch for the `serde` representation.
+///
+/// `ColumnStatisticsData` is a single-branch union, so the unknown wire
+/// branch is serialized as exactly one map entry under the `unknown` key,
+/// with the retained field id, wire type name, and value bytes. The value
+/// bytes are the payload captured by the Thrift decoder, without the field
+/// header.
+#[cfg(feature = "serde")]
+#[derive(::serde::Serialize)]
+struct UnknownUnionBranch<'a> {
+    id: i16,
+    #[serde(rename = "type")]
+    ty: &'a str,
+    value: &'a [u8],
+}
+
+/// Owned retained unknown branch read from the `serde` representation.
+#[cfg(feature = "serde")]
+#[derive(::serde::Deserialize)]
+struct UnknownUnionBranchOwned {
+    id: i16,
+    #[serde(rename = "type")]
+    ty: String,
+    value: Vec<u8>,
+}
+
+#[cfg(feature = "serde")]
+impl ::serde::Serialize for ColumnStatisticsData {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: ::serde::Serializer,
+    {
+        use ::serde::ser::SerializeMap;
+
+        match self.view() {
+            ColumnStatisticsDataRef::Boolean(value) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("boolean_stats", value)?;
+                map.end()
+            }
+            ColumnStatisticsDataRef::Long(value) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("long_stats", value)?;
+                map.end()
+            }
+            ColumnStatisticsDataRef::Double(value) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("double_stats", value)?;
+                map.end()
+            }
+            ColumnStatisticsDataRef::String(value) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("string_stats", value)?;
+                map.end()
+            }
+            ColumnStatisticsDataRef::Binary(value) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("binary_stats", value)?;
+                map.end()
+            }
+            ColumnStatisticsDataRef::Decimal(value) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("decimal_stats", value)?;
+                map.end()
+            }
+            ColumnStatisticsDataRef::Date(value) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("date_stats", value)?;
+                map.end()
+            }
+            ColumnStatisticsDataRef::Timestamp(value) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("timestamp_stats", value)?;
+                map.end()
+            }
+            ColumnStatisticsDataRef::Unknown => {
+                let Some((id, ty, bytes)) = self.unknown_fields().single() else {
+                    return Err(::serde::ser::Error::custom(
+                        "a column-statistics union without a branch has no serde representation",
+                    ));
+                };
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(
+                    "unknown",
+                    &UnknownUnionBranch {
+                        id,
+                        ty: ty.name(),
+                        value: bytes,
+                    },
+                )?;
+                map.end()
+            }
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> ::serde::Deserialize<'de> for ColumnStatisticsData {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        struct ColumnStatisticsDataVisitor;
+
+        impl<'de> ::serde::de::Visitor<'de> for ColumnStatisticsDataVisitor {
+            type Value = ColumnStatisticsData;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str(
+                    "a map with exactly one column-statistics branch (a known \
+                     branch name or `unknown`)",
+                )
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: ::serde::de::MapAccess<'de>,
+            {
+                let mut branch = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if branch.is_some() {
+                        return Err(::serde::de::Error::custom(
+                            "ColumnStatisticsData must contain exactly one branch",
+                        ));
+                    }
+                    branch = Some(match key.as_str() {
+                        "boolean_stats" => ColumnStatisticsData::boolean(map.next_value()?),
+                        "long_stats" => ColumnStatisticsData::long(map.next_value()?),
+                        "double_stats" => ColumnStatisticsData::double(map.next_value()?),
+                        "string_stats" => ColumnStatisticsData::string(map.next_value()?),
+                        "binary_stats" => ColumnStatisticsData::binary(map.next_value()?),
+                        "decimal_stats" => ColumnStatisticsData::decimal(map.next_value()?),
+                        "date_stats" => ColumnStatisticsData::date(map.next_value()?),
+                        "timestamp_stats" => ColumnStatisticsData::timestamp(map.next_value()?),
+                        "unknown" => {
+                            let wire: UnknownUnionBranchOwned = map.next_value()?;
+                            let ty =
+                                crate::wire::WireType::from_name(&wire.ty).ok_or_else(|| {
+                                    ::serde::de::Error::custom(format_args!(
+                                        "unknown column-statistics wire type {:?}",
+                                        wire.ty
+                                    ))
+                                })?;
+                            let mut unknown = UnknownFields::default();
+                            unknown
+                                .insert(wire.id, ty, wire.value)
+                                .map_err(::serde::de::Error::custom)?;
+                            ColumnStatisticsData::from_unknown(unknown)
+                        }
+                        other => {
+                            return Err(::serde::de::Error::unknown_field(
+                                other,
+                                &[
+                                    "boolean_stats",
+                                    "long_stats",
+                                    "double_stats",
+                                    "string_stats",
+                                    "binary_stats",
+                                    "decimal_stats",
+                                    "date_stats",
+                                    "timestamp_stats",
+                                    "unknown",
+                                ],
+                            ));
+                        }
+                    });
+                }
+                branch.ok_or_else(|| {
+                    ::serde::de::Error::custom(
+                        "ColumnStatisticsData must contain exactly one branch",
+                    )
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ColumnStatisticsDataVisitor)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl ::serde::Serialize for ColumnStatisticsObj {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: ::serde::Serializer,
+    {
+        use ::serde::ser::SerializeStruct;
+
+        let mut obj = serializer.serialize_struct("ColumnStatisticsObj", 3)?;
+        obj.serialize_field("col_name", &self.col_name)?;
+        obj.serialize_field("col_type", &self.col_type)?;
+        obj.serialize_field("stats_data", &self.stats_data)?;
+        obj.end()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> ::serde::Deserialize<'de> for ColumnStatisticsObj {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        struct ColumnStatisticsObjVisitor;
+
+        impl<'de> ::serde::de::Visitor<'de> for ColumnStatisticsObjVisitor {
+            type Value = ColumnStatisticsObj;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter
+                    .write_str("a column statistics object with col_name, col_type, and stats_data")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: ::serde::de::MapAccess<'de>,
+            {
+                let mut col_name = None;
+                let mut col_type = None;
+                let mut stats_data = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "col_name" => col_name = Some(map.next_value()?),
+                        "col_type" => col_type = Some(map.next_value()?),
+                        "stats_data" => stats_data = Some(map.next_value()?),
+                        // The derived representation defaults absent fields but
+                        // ignores unknown keys; keep that behavior here.
+                        _ => {
+                            map.next_value::<::serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(ColumnStatisticsObj {
+                    col_name: col_name.unwrap_or_default(),
+                    col_type: col_type.unwrap_or_default(),
+                    stats_data: stats_data
+                        .ok_or_else(|| ::serde::de::Error::missing_field("stats_data"))?,
+                    unknown_fields: UnknownFields::default(),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ColumnStatisticsObjVisitor)
     }
 }
 

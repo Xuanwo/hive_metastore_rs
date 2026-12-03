@@ -6,6 +6,7 @@ use crate::model::{FieldSchema, Order, SerDeInfo, SkewedInfo};
 use crate::wire::thrift_struct;
 
 thrift_struct! {
+    serde
     /// `struct StorageDescriptor` from the Hive 4.0.0 IDL.
     ///
     /// All twelve fields are modelled. `skewed_info` and

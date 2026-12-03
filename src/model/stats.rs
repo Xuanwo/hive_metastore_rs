@@ -67,6 +67,7 @@ use std::collections::BTreeMap;
 use crate::wire::{thrift_struct, thrift_union};
 
 thrift_struct! {
+    serde
     /// `struct BooleanColumnStatsData` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]
@@ -92,6 +93,7 @@ impl BooleanColumnStatsData {
 }
 
 thrift_struct! {
+    serde
     /// `struct DoubleColumnStatsData` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 defines fields 1 through 5; field 6 (`histogram`) is a
@@ -120,6 +122,7 @@ impl DoubleColumnStatsData {
 }
 
 thrift_struct! {
+    serde
     /// `struct LongColumnStatsData` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 defines fields 1 through 5; field 6 (`histogram`) is a
@@ -148,6 +151,7 @@ impl LongColumnStatsData {
 }
 
 thrift_struct! {
+    serde
     /// `struct StringColumnStatsData` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]
@@ -175,6 +179,7 @@ impl StringColumnStatsData {
 }
 
 thrift_struct! {
+    serde
     /// `struct BinaryColumnStatsData` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]
@@ -200,6 +205,7 @@ impl BinaryColumnStatsData {
 }
 
 thrift_struct! {
+    serde
     /// `struct Decimal` from the Hive 4.0.0 IDL.
     ///
     /// The IDL declares field 3 (`scale`) before field 1 (`unscaled`). The
@@ -225,6 +231,7 @@ impl Decimal {
 }
 
 thrift_struct! {
+    serde
     /// `struct DecimalColumnStatsData` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 defines fields 1 through 5; field 6 (`histogram`) is a
@@ -253,6 +260,7 @@ impl DecimalColumnStatsData {
 }
 
 thrift_struct! {
+    serde
     /// `struct Date` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]
@@ -272,6 +280,7 @@ impl Date {
 }
 
 thrift_struct! {
+    serde
     /// `struct DateColumnStatsData` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 defines fields 1 through 5; field 6 (`histogram`) is a
@@ -300,6 +309,7 @@ impl DateColumnStatsData {
 }
 
 thrift_struct! {
+    serde
     /// `struct Timestamp` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]
@@ -319,6 +329,7 @@ impl Timestamp {
 }
 
 thrift_struct! {
+    serde
     /// `struct TimestampColumnStatsData` from the Hive 4.0.0 IDL.
     ///
     /// This branch was added in Hive 4. Hive 3.1.3 has no union branch for it.
@@ -346,6 +357,7 @@ impl TimestampColumnStatsData {
 }
 
 thrift_union! {
+    serde
     /// `union ColumnStatisticsData` from the Hive 4.0.0 IDL.
     ///
     /// Exactly one branch is encoded. A branch written by a newer Hive release
@@ -433,6 +445,7 @@ impl ColumnStatisticsData {
 }
 
 thrift_struct! {
+    serde
     /// `struct ColumnStatisticsObj` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]
@@ -460,6 +473,7 @@ impl ColumnStatisticsObj {
 }
 
 thrift_struct! {
+    serde
     /// `struct ColumnStatisticsDesc` from the Hive 4.0.0 IDL.
     ///
     /// `part_name` is absent for table-level statistics and present for
@@ -517,6 +531,7 @@ impl ColumnStatisticsDesc {
 }
 
 thrift_struct! {
+    serde
     /// `struct ColumnStatistics` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 defines fields 1 and 2 only. `is_stats_compliant` and
@@ -598,6 +613,7 @@ impl ColumnStatisticsBuilder {
 }
 
 thrift_struct! {
+    serde
     /// `struct TableStatsRequest` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 defines fields 1 through 4. Fields 5 through 7 are Hive 4
@@ -658,6 +674,7 @@ impl TableStatsRequest {
 }
 
 thrift_struct! {
+    serde
     /// `struct TableStatsResult` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 returns only field 1. `is_stats_compliant` is a Hive 4
@@ -681,6 +698,7 @@ impl TableStatsResult {
 }
 
 thrift_struct! {
+    serde
     /// `struct PartitionsStatsRequest` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 defines fields 1 through 5. Fields 6 and 7 are Hive 4
@@ -737,6 +755,7 @@ impl PartitionsStatsRequest {
 }
 
 thrift_struct! {
+    serde
     /// `struct PartitionsStatsResult` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 returns only field 1. `is_stats_compliant` is a Hive 4
@@ -760,6 +779,7 @@ impl PartitionsStatsResult {
 }
 
 thrift_struct! {
+    serde
     /// `struct SetPartitionsStatsRequest` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 defines fields 1 and 2 only. Fields 3 through 5 carry the
@@ -830,6 +850,7 @@ impl SetPartitionsStatsRequest {
 }
 
 thrift_struct! {
+    serde
     /// `struct SetPartitionsStatsResponse` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]

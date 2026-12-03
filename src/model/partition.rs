@@ -6,6 +6,7 @@ use crate::model::{PrincipalPrivilegeSet, StorageDescriptor};
 use crate::wire::thrift_struct;
 
 thrift_struct! {
+    serde
     /// `struct Partition` from the Hive 4.0.0 IDL.
     ///
     /// The fields needed to create, read, alter, and drop a partition are

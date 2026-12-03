@@ -14,6 +14,8 @@ use crate::error::{
     AuthError, AuthErrorKind, ConfigError, Error, ProtocolError, ProtocolErrorKind, TransportError,
     TransportStage,
 };
+#[cfg(feature = "tracing")]
+use crate::observe::trace_event;
 use crate::transport::{AuthMode, Framing, Transport, TransportConfig};
 
 /// Bound on challenge/response rounds so a hostile peer cannot keep a
@@ -114,6 +116,35 @@ impl SaslTransport {
     }
 
     async fn establish(
+        io: Box<dyn MessageIo>,
+        host: &str,
+        confidential: bool,
+        sasl: &SaslConfig,
+    ) -> Result<Self, Error> {
+        let outcome = Self::establish_inner(io, host, confidential, sasl).await;
+        #[cfg(feature = "tracing")]
+        match &outcome {
+            Ok(transport) => trace_event!(
+                debug,
+                mechanism = sasl.mechanism_name(),
+                host = host,
+                outcome = "ok",
+                qop = %transport.qop,
+                confidential = confidential,
+                "hms.sasl.handshake"
+            ),
+            Err(error) => trace_event!(
+                warn,
+                host = host,
+                outcome = "failed",
+                category = crate::observe::error_category(error),
+                "hms.sasl.handshake"
+            ),
+        }
+        outcome
+    }
+
+    async fn establish_inner(
         mut io: Box<dyn MessageIo>,
         host: &str,
         confidential: bool,

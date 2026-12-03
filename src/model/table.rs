@@ -6,6 +6,7 @@ use crate::model::{FieldSchema, PrincipalPrivilegeSet, PrincipalType, StorageDes
 use crate::wire::thrift_struct;
 
 thrift_struct! {
+    serde
     /// `struct Table` from the Hive 4.0.0 IDL.
     ///
     /// The fields that the core Database/Table API needs are modelled

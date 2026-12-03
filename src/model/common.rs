@@ -6,6 +6,7 @@ use crate::wire::{thrift_enum, thrift_struct};
 
 thrift_enum! {
     /// `enum PrincipalType` from the Hive 4.0.0 IDL.
+    #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
     #[non_exhaustive]
     #[derive(Default)]
     pub enum PrincipalType {
@@ -18,6 +19,7 @@ thrift_enum! {
 
 thrift_enum! {
     /// `enum DatabaseType` from the Hive 4.0.0 IDL.
+    #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
     #[non_exhaustive]
     #[derive(Default)]
     pub enum DatabaseType {
@@ -28,6 +30,7 @@ thrift_enum! {
 }
 
 thrift_struct! {
+    serde
     /// `struct FieldSchema` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]
@@ -54,6 +57,7 @@ impl FieldSchema {
 }
 
 thrift_struct! {
+    serde
     /// `struct SerDeInfo` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]
@@ -77,6 +81,7 @@ impl SerDeInfo {
 }
 
 thrift_struct! {
+    serde
     /// `struct Order` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]
@@ -99,6 +104,7 @@ impl Order {
 }
 
 thrift_struct! {
+    serde
     /// `struct SkewedInfo` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]
@@ -110,6 +116,7 @@ thrift_struct! {
 }
 
 thrift_struct! {
+    serde
     /// `struct PrivilegeGrantInfo` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]
@@ -133,6 +140,7 @@ impl PrivilegeGrantInfo {
 }
 
 thrift_struct! {
+    serde
     /// `struct PrincipalPrivilegeSet` from the Hive 4.0.0 IDL.
     #[non_exhaustive]
     #[derive(Default)]

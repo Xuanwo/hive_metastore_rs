@@ -6,6 +6,7 @@ use crate::model::{DatabaseType, PrincipalPrivilegeSet, PrincipalType};
 use crate::wire::thrift_struct;
 
 thrift_struct! {
+    serde
     /// `struct Database` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.x only defines fields 1 through 8. Fields 9 through 13 are

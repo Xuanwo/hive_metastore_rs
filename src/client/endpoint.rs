@@ -13,7 +13,17 @@ const DEFAULT_PORT: u16 = 9083;
 /// The host is stored without IPv6 brackets. Use [`Endpoint::authority`] when a
 /// `host:port` string is needed, and [`Endpoint::host`] for TLS SNI or Kerberos
 /// `_HOST` substitution.
+///
+/// With the `serde` feature, the JSON representation is `{"host": "...",
+/// "port": 9083}`. Deserialization goes through [`Endpoint::new`], so a
+/// serialized endpoint cannot bypass host normalization or the non-zero port
+/// rule.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(
+    feature = "serde",
+    derive(::serde::Serialize, ::serde::Deserialize),
+    serde(try_from = "EndpointRepr")
+)]
 pub struct Endpoint {
     host: String,
     port: u16,
@@ -139,6 +149,24 @@ impl FromStr for Endpoint {
         };
 
         Self::new(host, port).map_err(|_| invalid_endpoint(value, "invalid host or port"))
+    }
+}
+
+/// Serde transport for [`Endpoint`] that validates through [`Endpoint::new`].
+#[cfg(feature = "serde")]
+#[derive(::serde::Deserialize)]
+#[serde(rename = "Endpoint")]
+struct EndpointRepr {
+    host: String,
+    port: u16,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<EndpointRepr> for Endpoint {
+    type Error = Error;
+
+    fn try_from(value: EndpointRepr) -> Result<Self, Self::Error> {
+        Self::new(value.host, value.port)
     }
 }
 

@@ -14,9 +14,9 @@ semantic versioning with the pre-1.0 compatibility rules described in
   lists take `IntoIterator<Item = impl Into<String>>`, and model lists take
   `IntoIterator<Item = T>`. Callers can pass a `HashMap`, `BTreeMap`, literal
   array, or iterator chain without converting to `BTreeMap` or `Vec` first.
-  Duplicate parameter keys keep the last value, and an empty
-  `processor_capabilities` iterator stores an empty list while only the clear
-  method omits the field. `Partition::name` also accepts an iterator of
+  Duplicate parameter keys keep the last value in iteration order, and an
+  empty `processor_capabilities` iterator stores an empty list while only the
+  clear method omits the field. `Partition::name` also accepts an iterator of
   `AsRef<str>` keys.
 - Scalar and concrete model setters take `bool`, `i32`, `i64`, models, and
   enums directly instead of redundant `impl Into<T>` bounds.

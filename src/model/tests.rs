@@ -503,6 +503,25 @@ fn partition_string_lists_accept_iterators() {
 }
 
 #[test]
+fn iterable_inputs_accept_typed_empty_and_borrowed_collections() {
+    let database = Database::builder("analytics")
+        .parameter("stale", "value")
+        .parameters(std::iter::empty::<(&str, &str)>())
+        .build();
+    assert!(database.parameters.is_empty());
+
+    let columns = vec![FieldSchema::new("id", "bigint")];
+    let storage = StorageDescriptor::builder()
+        .columns(columns.iter().cloned())
+        .sort_columns(Vec::<Order>::new())
+        .bucket_columns(std::iter::empty::<&str>())
+        .build();
+    assert_eq!(storage.columns, columns);
+    assert!(storage.sort_columns.is_empty());
+    assert!(storage.bucket_columns.is_empty());
+}
+
+#[test]
 fn partition_name_uses_the_table_key_order() {
     let partition = Partition::builder(
         "analytics",

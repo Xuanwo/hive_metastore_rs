@@ -788,16 +788,18 @@ thrift_struct! {
 impl PartitionsStatsResult {
     /// Creates a result containing `part_stats`.
     ///
-    /// Duplicate partition names keep the last value, matching map decoding.
-    pub fn new<K>(part_stats: impl IntoIterator<Item = (K, Vec<ColumnStatisticsObj>)>) -> Self
+    /// Duplicate partition names are inserted in iteration order, so the last
+    /// value wins, matching map decoding.
+    pub fn new<K>(entries: impl IntoIterator<Item = (K, Vec<ColumnStatisticsObj>)>) -> Self
     where
         K: Into<String>,
     {
+        let mut part_stats = BTreeMap::new();
+        for (partition, stats) in entries {
+            part_stats.insert(partition.into(), stats);
+        }
         Self {
-            part_stats: part_stats
-                .into_iter()
-                .map(|(partition, stats)| (partition.into(), stats))
-                .collect(),
+            part_stats,
             ..Self::default()
         }
     }

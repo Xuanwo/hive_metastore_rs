@@ -121,17 +121,19 @@ impl StorageDescriptorBuilder {
     /// Replaces all storage parameters.
     ///
     /// `entries` accepts any iterator of `(key, value)` pairs, including a
-    /// `HashMap`, a `BTreeMap`, or a literal array. Duplicate keys keep the
-    /// last value, matching [`Self::parameter`] and wire decoding.
+    /// `HashMap`, a `BTreeMap`, or a literal array. Entries are inserted in
+    /// iteration order, so duplicate keys keep the last value, matching
+    /// [`Self::parameter`] and wire decoding.
     pub fn parameters<K, V>(mut self, entries: impl IntoIterator<Item = (K, V)>) -> Self
     where
         K: Into<String>,
         V: Into<String>,
     {
-        self.value.parameters = entries
-            .into_iter()
-            .map(|(key, value)| (key.into(), value.into()))
-            .collect();
+        let mut parameters = BTreeMap::new();
+        for (key, value) in entries {
+            parameters.insert(key.into(), value.into());
+        }
+        self.value.parameters = parameters;
         self
     }
 

@@ -212,6 +212,14 @@ Model-list inputs accept `IntoIterator<Item = T>` on
 `TableBuilder::partition_keys`, `ColumnStatisticsBuilder::stats`,
 `TableStatsResult::new`, and `SetPartitionsStatsRequest::from_stats`.
 
+An empty iterator still needs a concrete item type: use
+`std::iter::empty::<(&str, &str)>()` for a map,
+`std::iter::empty::<&str>()` for a string list, or
+`Vec::<FieldSchema>::new()` for a model list. Avoid a bare `.into()` on a
+collection whose item type is still ambiguous; pass an explicitly typed
+iterator instead. A borrowed model slice yields `&T`, so pass
+`columns.iter().cloned()` rather than `&columns`.
+
 Scalar and concrete model setters take the concrete type: `bool`, `i32`,
 `i64`, `StorageDescriptor`, `PrincipalPrivilegeSet`, and the model enums. Pass
 an `i32` to an `i32` field and an `i64` to an `i64` field; the setter does not

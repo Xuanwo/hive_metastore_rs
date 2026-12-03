@@ -269,18 +269,16 @@ async fn unordered_map_and_set_input_is_canonicalized() {
         tags.iter().cloned().collect::<Vec<_>>(),
         vec!["a".to_owned(), "b".to_owned()]
     );
-    assert_eq!(tags, &WireSet::from(["b".to_owned(), "a".to_owned()]));
+    assert_eq!(tags, &BTreeSet::from(["b".to_owned(), "a".to_owned()]));
+    assert!(tags.contains("a"));
 
     let by_name = outer.by_name.as_ref().unwrap();
     assert_eq!(
-        by_name
-            .iter()
-            .map(|(key, _)| key.as_str())
-            .collect::<Vec<_>>(),
+        by_name.keys().map(String::as_str).collect::<Vec<_>>(),
         vec!["a", "b"]
     );
     assert_eq!(by_name.get(&"a".to_owned()).unwrap().name, "a-last");
-    let expected = WireMap::from([
+    let expected = BTreeMap::from([
         ("b".to_owned(), named_inner("b")),
         ("a".to_owned(), named_inner("a-last")),
     ]);
@@ -297,44 +295,88 @@ async fn unordered_map_and_set_input_is_canonicalized() {
 
 #[tokio::test]
 async fn map_and_set_equality_ignores_construction_order() {
-    let first = WireMap::from([("b".to_owned(), 2), ("a".to_owned(), 1)]);
-    let second = WireMap::from([("a".to_owned(), 1), ("b".to_owned(), 2)]);
+    let first = BTreeMap::from([("b".to_owned(), 2), ("a".to_owned(), 1)]);
+    let second = BTreeMap::from([("a".to_owned(), 1), ("b".to_owned(), 2)]);
     assert_eq!(first, second);
 
-    let first = WireSet::from(["b".to_owned(), "a".to_owned()]);
-    let second = WireSet::from(["a".to_owned(), "b".to_owned()]);
+    let first = BTreeSet::from(["b".to_owned(), "a".to_owned()]);
+    let second = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
     assert_eq!(first, second);
 
-    // Batch construction shares canonicalization and keeps the last map value
-    // and first equivalent set member without repeated sorted insertions.
-    let map = WireMap::from([("b", 2), ("a", 1), ("a", 3)]);
+    // The standard collections keep the last map value and first equivalent
+    // set member. Borrowed lookups work without allocating a key.
+    let map = BTreeMap::from([("b", 2), ("a", 1), ("a", 3)]);
     assert_eq!(map.len(), 2);
-    assert_eq!(map.get(&"a"), Some(&3));
-    let set = WireSet::from(["b", "a", "a"]);
+    assert_eq!(map.get("a"), Some(&3));
+    let set = BTreeSet::from(["b", "a", "a"]);
     assert_eq!(set.iter().copied().collect::<Vec<_>>(), vec!["a", "b"]);
+    assert!(set.contains("a"));
 }
 
 #[tokio::test]
-async fn map_entry_and_conversion_storage_is_charged() {
-    let mut body = TBinaryEncoder::new(config());
-    body.map_begin(WireType::I32, WireType::I32, 2).unwrap();
-    body.write_i32(2).unwrap();
-    body.write_i32(20).unwrap();
-    body.write_i32(1).unwrap();
-    body.write_i32(10).unwrap();
-    let bytes = body.into_bytes();
+async fn btree_map_and_set_storage_is_charged_before_storage() {
+    let mut map_body = TBinaryEncoder::new(config());
+    map_body.map_begin(WireType::I32, WireType::I32, 2).unwrap();
+    map_body.write_i32(2).unwrap();
+    map_body.write_i32(20).unwrap();
+    map_body.write_i32(1).unwrap();
+    map_body.write_i32(10).unwrap();
+    let map_bytes = map_body.into_bytes();
 
-    let entry_bytes = crate::wire::collections::map_entry_storage::<i32, i32>() * 2;
-    let canonical_bytes = std::mem::size_of::<(i32, i32)>() * 2;
-    let limit = entry_bytes + canonical_bytes - 1;
+    let map_limit = crate::wire::collections::map_allocation::<i32, i32>(2);
     let mut limited = config();
-    limited.max_allocated_bytes = limit;
-    let error = try_decode_with::<WireMap<i32, i32>>(&bytes, limited)
+    limited.max_allocated_bytes = map_limit - 1;
+    let error = try_decode_with::<BTreeMap<i32, i32>>(&map_bytes, limited)
         .await
         .unwrap_err();
     assert!(matches!(
         error,
-        WireError::AllocationLimitExceeded { limit: actual } if actual == limit
+        WireError::AllocationLimitExceeded { limit: actual } if actual == map_limit - 1
+    ));
+
+    let mut exact = config();
+    exact.max_allocated_bytes = map_limit;
+    let decoded: BTreeMap<i32, i32> = try_decode_with(&map_bytes, exact).await.unwrap();
+    assert_eq!(decoded.get(&1), Some(&10));
+    assert_eq!(decoded.get(&2), Some(&20));
+
+    let mut set_body = TBinaryEncoder::new(config());
+    set_body.set_begin(WireType::I32, 2).unwrap();
+    set_body.write_i32(2).unwrap();
+    set_body.write_i32(1).unwrap();
+    let set_bytes = set_body.into_bytes();
+
+    let set_limit = crate::wire::collections::set_allocation::<i32>(2);
+    let mut limited = config();
+    limited.max_allocated_bytes = set_limit - 1;
+    let error = try_decode_with::<BTreeSet<i32>>(&set_bytes, limited)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        WireError::AllocationLimitExceeded { limit: actual } if actual == set_limit - 1
+    ));
+
+    let mut exact = config();
+    exact.max_allocated_bytes = set_limit;
+    let decoded: BTreeSet<i32> = try_decode_with(&set_bytes, exact).await.unwrap();
+    assert_eq!(decoded.into_iter().collect::<Vec<_>>(), [1, 2]);
+}
+
+#[tokio::test]
+async fn btree_map_length_is_rejected_before_entries_are_read() {
+    let mut body = TBinaryEncoder::new(config());
+    body.map_begin(WireType::I32, WireType::I32, 1000).unwrap();
+    let bytes = body.into_bytes();
+
+    let mut limited = config();
+    limited.max_allocated_bytes = 512;
+    let error = try_decode_with::<BTreeMap<i32, i32>>(&bytes, limited)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        WireError::AllocationLimitExceeded { limit: 512 }
     ));
 }
 

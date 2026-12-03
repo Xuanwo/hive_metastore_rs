@@ -115,7 +115,7 @@ async fn create_partitioned_table(config: &Config, prefix: &str) -> (TestDatabas
 }
 
 fn parameter<'a>(partition: &'a Partition, key: &str) -> Option<&'a String> {
-    partition.parameters.get(&key.to_owned())
+    partition.parameters.get(key)
 }
 
 #[tokio::test]
@@ -217,11 +217,7 @@ async fn partition_single_crud_and_field_fidelity() {
     );
     assert_eq!(parameter(&altered, "hmrs.mutated"), Some(&"yes".to_owned()));
     assert_eq!(
-        altered
-            .sd
-            .serde_info
-            .parameters
-            .get(&"hmrs.serde.mutated".to_owned()),
+        altered.sd.serde_info.parameters.get("hmrs.serde.mutated"),
         Some(&"yes".to_owned())
     );
     assert_eq!(altered.sd.num_buckets, 7);

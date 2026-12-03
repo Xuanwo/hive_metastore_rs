@@ -1,6 +1,8 @@
 //! Storage descriptor models.
 
-use crate::model::{FieldSchema, Map, Order, SerDeInfo, SkewedInfo};
+use std::collections::BTreeMap;
+
+use crate::model::{FieldSchema, Order, SerDeInfo, SkewedInfo};
 use crate::wire::thrift_struct;
 
 thrift_struct! {
@@ -21,7 +23,7 @@ thrift_struct! {
         7: default serde_info: SerDeInfo,
         8: default bucket_columns: Vec<String>,
         9: default sort_columns: Vec<Order>,
-        10: default parameters: Map<String, String>,
+        10: default parameters: BTreeMap<String, String>,
         11: optional skewed_info: SkewedInfo,
         12: optional stored_as_subdirectories: bool,
     }
@@ -103,7 +105,7 @@ impl StorageDescriptorBuilder {
     }
 
     /// Replaces all storage parameters.
-    pub fn parameters(mut self, value: impl Into<Map<String, String>>) -> Self {
+    pub fn parameters(mut self, value: impl Into<BTreeMap<String, String>>) -> Self {
         self.value.parameters = value.into();
         self
     }

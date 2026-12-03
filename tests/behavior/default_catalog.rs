@@ -400,7 +400,7 @@ async fn default_catalog_workflow() {
             .await
             .expect("omitted partition lookup uses configured default")
             .parameters
-            .get(&"catalog.marker".to_owned()),
+            .get("catalog.marker"),
         Some(&"us".to_owned())
     );
     assert_eq!(
@@ -409,7 +409,7 @@ async fn default_catalog_workflow() {
             .await
             .expect("explicit hive partition lookup")
             .parameters
-            .get(&"catalog.marker".to_owned()),
+            .get("catalog.marker"),
         Some(&"us".to_owned())
     );
     assert_no_such_object(
@@ -486,7 +486,7 @@ async fn default_catalog_workflow() {
             .await
             .expect("read altered default-catalog partition")
             .parameters
-            .get(&"rmw".to_owned()),
+            .get("rmw"),
         Some(&"default".to_owned())
     );
     assert_eq!(
@@ -495,7 +495,7 @@ async fn default_catalog_workflow() {
             .await
             .expect("read hive partition")
             .parameters
-            .get(&"rmw".to_owned()),
+            .get("rmw"),
         None
     );
 
@@ -518,7 +518,7 @@ async fn default_catalog_workflow() {
             .await
             .expect("read altered hive partition")
             .parameters
-            .get(&"rmw".to_owned()),
+            .get("rmw"),
         Some(&"hive".to_owned())
     );
     assert_eq!(
@@ -527,7 +527,7 @@ async fn default_catalog_workflow() {
             .await
             .expect("read default-catalog partition after hive alter")
             .parameters
-            .get(&"rmw".to_owned()),
+            .get("rmw"),
         Some(&"default".to_owned())
     );
 

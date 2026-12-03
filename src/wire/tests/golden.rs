@@ -73,8 +73,8 @@ async fn outer_golden_roundtrip() {
     assert_eq!(numbers.get(&2).unwrap(), &vec!["two", "second"]);
 
     assert_eq!(
-        outer.payload.as_ref().unwrap().as_ref(),
-        &[0x00, 0x01, 0xfe, 0xff]
+        outer.payload.as_deref(),
+        Some(&[0x00, 0x01, 0xfe, 0xff][..])
     );
     assert_eq!(outer.ratio, Some(1.5));
     assert_eq!(outer.big, Some(1 << 40));
@@ -133,7 +133,7 @@ async fn database_golden_roundtrip() {
     assert_eq!(database.location_uri, "hdfs:///warehouse/db");
     assert_eq!(
         database.parameters,
-        WireMap::from([("owner".to_owned(), "alice".to_owned())])
+        BTreeMap::from([("owner".to_owned(), "alice".to_owned())])
     );
     assert_eq!(database.owner_name.as_deref(), Some("alice"));
     assert_eq!(database.owner_type, Some(PrincipalType::ROLE));

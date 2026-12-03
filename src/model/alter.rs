@@ -1,7 +1,9 @@
 //! Request models used by `alter_table_req`.
 
+use std::collections::BTreeMap;
+
 use crate::error::ConfigError;
-use crate::model::{Map, Table};
+use crate::model::Table;
 use crate::wire::thrift_struct;
 
 thrift_struct! {
@@ -9,7 +11,7 @@ thrift_struct! {
     #[non_exhaustive]
     #[derive(Default)]
     pub struct EnvironmentContext {
-        1: default properties: Map<String, String>,
+        1: default properties: BTreeMap<String, String>,
     }
 }
 

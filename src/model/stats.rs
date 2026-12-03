@@ -549,7 +549,7 @@ impl ColumnStatistics {
 }
 
 /// Builder for [`ColumnStatistics`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ColumnStatisticsBuilder {
     value: ColumnStatistics,
 }
@@ -578,9 +578,21 @@ impl ColumnStatisticsBuilder {
         self
     }
 
+    /// Clears the optional Hive 4 statistics-compliance flag.
+    pub fn clear_is_stats_compliant(mut self) -> Self {
+        self.value.is_stats_compliant = None;
+        self
+    }
+
     /// Sets the Hive 4 engine name, for example `hive` or `spark`.
     pub fn engine(mut self, value: impl Into<String>) -> Self {
         self.value.engine = Some(value.into());
+        self
+    }
+
+    /// Clears the optional Hive 4 engine name.
+    pub fn clear_engine(mut self) -> Self {
+        self.value.engine = None;
         self
     }
 }

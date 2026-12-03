@@ -177,6 +177,7 @@ fn encode_list<'v, T: ThriftValue + 'v>(
     for value in values {
         value.encode(encoder)?;
     }
+    encoder.list_end();
     Ok(())
 }
 

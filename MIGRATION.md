@@ -83,9 +83,9 @@ println!("found {}.{}", table.db_name, table.table_name);
 ```
 
 `Client::builder()` owns the endpoint list, connection pool, deadlines, and
-retry policy. `uri` and `uris` accept one or more comma-separated
-`thrift://host:port` endpoints; they are tried in the order supplied. A clone
-shares the same endpoints and pool.
+retry policy. `uri` accepts one `thrift://host:port` URI or a comma-separated
+list. Endpoints are tried in the order supplied; a clone shares the same
+endpoints and pool.
 
 The 0.3 builder took a `SocketAddr`, so configuration often stored a bare
 `host:port`. Prefix the scheme while normalizing, keep the configured order,
@@ -256,21 +256,48 @@ client
 ```rust
 use hive_metastore::Client;
 use hive_metastore::sasl::{PlainMechanism, SaslConfig};
-use hive_metastore::transport::{AuthMode, TransportConfig};
 
 let client = Client::builder()
     .uri("thrift://hms.example.com:9083")
-    .transport(TransportConfig::builder().auth(AuthMode::Sasl).build()?)
-    .sasl(SaslConfig::new(PlainMechanism::new("alice", "secret")))
+    // This test-only opt-in sends credentials without TLS. Production
+    // clients configure TLS on the transport instead.
+    .sasl(SaslConfig::new(
+        PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+    ))
     .build()?;
 ```
 
-Both the transport's `AuthMode::Sasl` and the `SaslConfig` are required.
-A builder that selects `AuthMode::Sasl` without calling `.sasl(...)` still
-builds, but the first RPC fails with
-`ConfigError::SaslHandshakeRequired` before dialing. SASL cannot be combined
-with `TFramedTransport`; the builder rejects that combination with
-`ConfigError::SaslWithFramedTransport`.
+`ClientBuilder::sasl` is the single source of the client's SASL mode; there is
+no second `AuthMode::Sasl` declaration to set on `TransportConfig`. Direct
+users of `Transport` and `SaslTransport` still select the mode explicitly.
+
+`ClientBuilder::build` now rejects every statically invalid combination before
+dialing instead of deferring to the first RPC: a transport that selects
+`AuthMode::Sasl` without `.sasl(...)` fails with
+`ConfigError::SaslHandshakeRequired`, SASL with `TFramedTransport` fails with
+`ConfigError::SaslWithFramedTransport`, zero SASL limits fail with
+`ConfigError::ZeroMaxFrameSize`, `set_ugi` with SASL fails with
+`ConfigError::UgiWithSasl`, and a mechanism that requires TLS without a TLS
+transport fails with `ConfigError::SaslRequiresTls`. Invalid TLS roots, an
+unusable mTLS certificate/key pair when a crypto provider is already
+determined, PLAIN credentials, SASL mechanism names, and statically known
+handshake payload sizes that do not fit the configured cap are also rejected
+before dialing instead of on the first RPC. `Transport` and `SaslTransport`
+apply the same static checks when used directly.
+
+Per-message wire resource budgets are configurable through
+`ClientBuilder::wire_limits` and `WireLimits`; the defaults are unchanged. The
+direction of each limit is:
+
+| Limit | Encode | Decode | Scope |
+| --- | --- | --- | --- |
+| `max_message_bytes` | Yes | Yes | One complete message |
+| `max_field_bytes` | Yes | Yes | One field span, including complete known composite values and preserved raw values |
+| `max_container_len` | Yes | Yes | One list, set, or map, including preserved unknown values written back |
+| `max_depth` | Yes | Yes | Struct and container nesting, including preserved unknown values written back |
+| `max_allocated_bytes` | No | Yes | Heap materialized while decoding |
+| `max_unknown_bytes` | No | Yes | Unknown-field bytes retained while decoding |
+
 
 `PLAIN` requires a trusted TLS connection by default. Plaintext credentials
 are sent only after an explicit
@@ -321,6 +348,28 @@ request may have written bytes is an uncertain outcome rather than a plain
 timeout, with the timeout as its source; read-only timeouts and mutating
 timeouts before the first possible write remain typed timeouts. `Display` and
 `source()` still expose the category and the underlying error.
+
+## Pre-release 0.4 API adjustments
+
+The native 0.4 client was developed on `main` before its first publication.
+The following changes refine the unpublished 0.4 API; they are not part of the
+`0.3` to `0.4` migration contract.
+
+- `TransportConfig::builder()` returns a `TransportConfigBuilder`. Code that
+  names the builder type explicitly uses that name.
+- Endpoint entry points are split by input shape: `uri` takes one URI or a
+  comma-separated list, `uris` takes an iterator of strings, and `endpoint` /
+  `endpoints` take already-parsed `Endpoint` values.
+- Every public builder is `Clone`. Optional fields use one convention: a setter
+  takes the value and stores it, and a matching `clear_<field>` method removes
+  it. `AlterTableRequestBuilder` follows the same rule; these setters take the
+  value directly instead of `impl Into<Option<T>>`:
+
+| Builder method | 0.4 setter | Clear with |
+| --- | --- | --- |
+| `cat_name` | `cat_name(impl Into<String>)` | `clear_cat_name()` |
+| `environment_context` | `environment_context(impl Into<EnvironmentContext>)` | `clear_environment_context()` |
+| `processor_capabilities` | `processor_capabilities(impl Into<Vec<String>>)` | `clear_processor_capabilities()` |
 
 ## RPC coverage
 

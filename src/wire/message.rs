@@ -56,11 +56,14 @@ impl ThriftValue for ApplicationException {
     const WIRE_TYPE: WireType = WireType::Struct;
 
     fn encode(&self, encoder: &mut TBinaryEncoder) -> Result<(), WireError> {
+        encoder.enter_struct()?;
         encoder.field_begin(WireType::String, 1)?;
         encoder.write_string(&self.message)?;
         encoder.field_begin(WireType::I32, 2)?;
         encoder.write_i32(self.kind.as_i32())?;
-        encoder.field_stop()
+        encoder.field_stop()?;
+        encoder.leave_struct();
+        Ok(())
     }
 
     async fn decode<R: AsyncBufRead + Send + Unpin>(

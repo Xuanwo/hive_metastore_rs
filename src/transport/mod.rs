@@ -72,13 +72,19 @@ pub enum AuthMode {
     ///
     /// Use [`SaslTransport::connect`](crate::sasl::SaslTransport::connect);
     /// the unauthenticated [`Transport::connect`] rejects this mode so a
-    /// caller cannot silently skip authentication.
+    /// caller cannot silently skip authentication. A
+    /// [`ClientBuilder`](crate::ClientBuilder) selects this mode from its
+    /// `sasl` configuration, so a client only sets it here when it also passes
+    /// a `SaslConfig`.
     Sasl,
 }
 
 /// A validated transport configuration.
 ///
-/// Create one with [`TransportConfig::builder`].
+/// Create one with [`TransportConfig::builder`]. A
+/// [`ClientBuilder`](crate::ClientBuilder) derives the authentication mode
+/// from its own `sasl` configuration; direct users of [`Transport`] and
+/// [`crate::sasl::SaslTransport`] select [`AuthMode`] here.
 #[derive(Debug, Clone)]
 pub struct TransportConfig {
     framing: Framing,
@@ -102,8 +108,8 @@ impl Default for TransportConfig {
 
 impl TransportConfig {
     /// Returns a builder for a transport configuration.
-    pub fn builder() -> TransportBuilder {
-        TransportBuilder {
+    pub fn builder() -> TransportConfigBuilder {
+        TransportConfigBuilder {
             config: TransportConfig::default(),
         }
     }
@@ -132,7 +138,7 @@ impl TransportConfig {
         self.tls.as_ref()
     }
 
-    fn validate(&self) -> Result<(), Error> {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
         if self.auth == AuthMode::Sasl && self.framing == Framing::Framed {
             return Err(Error::from(ConfigError::SaslWithFramedTransport));
         }
@@ -145,15 +151,42 @@ impl TransportConfig {
         }
         Ok(())
     }
+
+    /// Returns whether the transport will be protected by TLS.
+    ///
+    /// This reports configuration, not an established connection: a client
+    /// validates it before dialing, while a connected [`Transport`] reports the
+    /// completed handshake through [`Transport::is_tls`].
+    pub(crate) fn is_confidential(&self) -> bool {
+        #[cfg(feature = "tls")]
+        {
+            self.tls.is_some()
+        }
+        #[cfg(not(feature = "tls"))]
+        {
+            false
+        }
+    }
+
+    /// Returns a copy of this configuration with a different authentication
+    /// mode.
+    ///
+    /// [`crate::ClientBuilder::sasl`] is the single source of SASL mode for a
+    /// client, so the client derives the mode instead of asking callers to set
+    /// both places. Direct transport callers still select the mode explicitly.
+    pub(crate) fn with_auth(mut self, auth: AuthMode) -> Self {
+        self.auth = auth;
+        self
+    }
 }
 
 /// Builds and validates a [`TransportConfig`].
 #[derive(Debug, Clone)]
-pub struct TransportBuilder {
+pub struct TransportConfigBuilder {
     config: TransportConfig,
 }
 
-impl TransportBuilder {
+impl TransportConfigBuilder {
     /// Selects the message framing.
     pub fn framing(mut self, framing: Framing) -> Self {
         self.config.framing = framing;

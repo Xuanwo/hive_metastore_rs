@@ -154,5 +154,5 @@ impl UnknownFields {
 
 fn encode_field(field: &UnknownField, encoder: &mut TBinaryEncoder) -> Result<(), WireError> {
     encoder.field_begin(field.ty, field.id)?;
-    encoder.write_raw(&field.bytes)
+    encoder.write_raw(field.ty, &field.bytes)
 }

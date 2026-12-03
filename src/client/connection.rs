@@ -303,6 +303,18 @@ pub(crate) fn map_encode_error(error: WireError) -> Error {
             ProtocolErrorKind::ResourceLimit,
             format!("encoded message exceeds the {limit}-byte allocation budget"),
         )),
+        WireError::FieldBytesLimitExceeded { limit } => Error::from(ProtocolError::new(
+            ProtocolErrorKind::ResourceLimit,
+            format!("a request field exceeds the {limit}-byte budget"),
+        )),
+        WireError::ContainerLengthLimitExceeded { limit } => Error::from(ProtocolError::new(
+            ProtocolErrorKind::ResourceLimit,
+            format!("a request container exceeds the {limit}-element budget"),
+        )),
+        WireError::DepthLimitExceeded { limit } => Error::from(ProtocolError::new(
+            ProtocolErrorKind::ResourceLimit,
+            format!("the request exceeds the {limit}-level nesting budget"),
+        )),
         other => Error::from(ProtocolError::new(
             ProtocolErrorKind::Malformed,
             other.to_string(),

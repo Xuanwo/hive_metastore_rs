@@ -68,13 +68,10 @@ impl SaslTransport {
         port: u16,
         sasl: &SaslConfig,
     ) -> Result<Self, Error> {
-        sasl.validate()?;
         if config.auth() != AuthMode::Sasl {
             return Err(Error::from(ConfigError::SaslAuthModeRequired));
         }
-        if sasl.requires_confidential_transport() && !transport_config_is_confidential(config) {
-            return Err(Error::from(ConfigError::SaslRequiresTls));
-        }
+        super::validate_transport_policy(config, sasl)?;
         // `Transport::connect_for_sasl` validates SASL + framed, TLS roots, and
         // frame limits before dialing.
         let io = Transport::connect_for_sasl(config, host, port).await?;
@@ -127,8 +124,9 @@ impl SaslTransport {
             return Err(Error::from(ConfigError::SaslRequiresTls));
         }
 
+        // `SaslConfig::validate` has already checked the static limits,
+        // mechanism name, and mechanism configuration.
         let mechanism_name = sasl.mechanism_name().to_owned();
-        validate_mechanism_name(&mechanism_name)?;
 
         let mut runner = SessionRunner::start(sasl, host).await?;
         let config_limits = sasl.limits();
@@ -730,22 +728,6 @@ fn effective_limits(
     ))
 }
 
-fn validate_mechanism_name(name: &str) -> Result<(), Error> {
-    if name.is_empty() {
-        return Err(Error::from(AuthError::new(
-            AuthErrorKind::UnsupportedMechanism,
-            "the SASL mechanism name is empty",
-        )));
-    }
-    if name.len() > 255 || !name.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Err(Error::from(AuthError::new(
-            AuthErrorKind::UnsupportedMechanism,
-            format!("`{name}` is not a valid SASL mechanism name"),
-        )));
-    }
-    Ok(())
-}
-
 fn allocate(length: usize, what: &str) -> Result<Vec<u8>, Error> {
     let mut buffer = Vec::new();
     buffer
@@ -772,14 +754,4 @@ fn resource_limit(message: impl Into<String>) -> Error {
         ProtocolErrorKind::ResourceLimit,
         message,
     ))
-}
-
-#[cfg(feature = "tls")]
-fn transport_config_is_confidential(config: &TransportConfig) -> bool {
-    config.tls().is_some()
-}
-
-#[cfg(not(feature = "tls"))]
-fn transport_config_is_confidential(_config: &TransportConfig) -> bool {
-    false
 }

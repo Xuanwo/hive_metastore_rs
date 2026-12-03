@@ -361,14 +361,35 @@ pub enum ConfigError {
     MissingClientCertificate,
     /// SASL was requested on a transport configuration that does not select
     /// the SASL authentication mode.
+    ///
+    /// [`ClientBuilder::sasl`](crate::ClientBuilder::sasl) selects the mode
+    /// itself, so this is reported by direct
+    /// [`SaslTransport::connect`](crate::sasl::SaslTransport::connect) callers
+    /// that pass a NoAuth transport configuration.
     SaslAuthModeRequired,
+    /// A SASL configuration is required but missing.
+    ///
     /// A transport configuration selects SASL, but the caller used the
-    /// unauthenticated transport constructor.
+    /// unauthenticated transport constructor, or a
+    /// [`ClientBuilder`](crate::ClientBuilder) selects SASL without calling
+    /// [`ClientBuilder::sasl`](crate::ClientBuilder::sasl).
     SaslHandshakeRequired,
     /// The SASL mechanism requires a confidential transport, but the
     /// connection is not protected by trusted TLS and the mechanism did not
     /// explicitly opt in to plaintext credentials.
     SaslRequiresTls,
+    /// The configured SASL handshake payload limit is smaller than a payload
+    /// size that the static mechanism configuration already determines.
+    ///
+    /// The limit must fit the mechanism name in the TSASL `START` message and
+    /// any handshake payload the mechanism builds from configuration alone,
+    /// such as the built-in PLAIN initial response. Dynamic mechanism steps
+    /// are not invoked during this check.
+    SaslHandshakeLimitTooSmall {
+        mechanism: String,
+        required: usize,
+        limit: usize,
+    },
     /// No HMS endpoint was configured.
     NoEndpoints,
     /// An HMS URI could not be parsed.
@@ -442,13 +463,23 @@ impl fmt::Display for ConfigError {
             ),
             Self::SaslHandshakeRequired => write!(
                 f,
-                "the transport configuration selects SASL; connect through the SASL transport \
-                 instead of the unauthenticated transport"
+                "the transport configuration selects SASL, but no SASL configuration is \
+                 active; configure ClientBuilder::sasl or connect through the SASL \
+                 transport instead of the unauthenticated transport"
             ),
             Self::SaslRequiresTls => write!(
                 f,
                 "the SASL mechanism requires a confidential transport; configure trusted TLS or \
                  explicitly allow plaintext credentials"
+            ),
+            Self::SaslHandshakeLimitTooSmall {
+                mechanism,
+                required,
+                limit,
+            } => write!(
+                f,
+                "the SASL handshake payload limit of {limit} bytes is smaller than the \
+                 {required} bytes required by {mechanism}"
             ),
             Self::NoEndpoints => write!(f, "at least one HMS endpoint is required"),
             Self::InvalidEndpoint { uri, reason } => {

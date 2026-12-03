@@ -61,6 +61,32 @@ impl PlainMechanism {
         self.allow_plaintext_credentials = allow;
         self
     }
+
+    /// Returns the exact RFC 4616 initial-response size.
+    fn initial_response_len(&self) -> usize {
+        self.authorization_id.as_ref().map_or(0, String::len)
+            + self.username.len()
+            + self.credential.len()
+            + 2
+    }
+
+    /// Validates the PLAIN credentials that will be sent on the connection.
+    ///
+    /// This is the same check that session creation performs, evaluated
+    /// before a client is built or a direct [`SaslTransport`] dials.
+    ///
+    /// [`SaslTransport`]: crate::sasl::SaslTransport
+    fn validate_credentials(&self) -> Result<(), Error> {
+        if self.username.is_empty() {
+            return Err(identity_error("PLAIN requires a non-empty username"));
+        }
+        check_component("username", &self.username)?;
+        check_component("credential", &self.credential)?;
+        if let Some(authorization_id) = &self.authorization_id {
+            check_component("authorization id", authorization_id)?;
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Debug for PlainMechanism {
@@ -98,22 +124,20 @@ impl SaslMechanismFactory for PlainMechanism {
         !self.allow_plaintext_credentials
     }
 
-    fn create_session(&self, _host: &str) -> Result<Box<dyn SaslSession>, Error> {
-        if self.username.is_empty() {
-            return Err(identity_error("PLAIN requires a non-empty username"));
-        }
-        check_component("username", &self.username)?;
-        check_component("credential", &self.credential)?;
-        if let Some(authorization_id) = &self.authorization_id {
-            check_component("authorization id", authorization_id)?;
-        }
+    fn validate_config(&self) -> Result<(), Error> {
+        self.validate_credentials()
+    }
 
-        let mut response = Vec::with_capacity(
-            self.authorization_id.as_ref().map_or(0, String::len)
-                + self.username.len()
-                + self.credential.len()
-                + 2,
-        );
+    fn required_handshake_payload(&self) -> Option<usize> {
+        // `[authorization-id] NUL username NUL credential`. Only the size is
+        // exposed, never the response bytes.
+        Some(self.initial_response_len())
+    }
+
+    fn create_session(&self, _host: &str) -> Result<Box<dyn SaslSession>, Error> {
+        self.validate_credentials()?;
+
+        let mut response = Vec::with_capacity(self.initial_response_len());
         if let Some(authorization_id) = &self.authorization_id {
             response.extend_from_slice(authorization_id.as_bytes());
         }

@@ -113,7 +113,6 @@ impl Config {
     fn client(&self, mechanism: KerberosMechanism) -> Client {
         Client::builder()
             .uri(&self.uri)
-            .transport(self.tls_free_transport())
             .sasl(SaslConfig::new(mechanism))
             .connect_timeout(Duration::from_secs(30))
             .attempt_timeout(Duration::from_secs(30))

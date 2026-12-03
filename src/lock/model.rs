@@ -266,9 +266,21 @@ impl LockComponentBuilder {
         self
     }
 
+    /// Clears the optional table name field.
+    pub fn clear_table_name(mut self) -> Self {
+        self.component.table_name = None;
+        self
+    }
+
     /// Sets the partition name.
     pub fn partition_name(mut self, partition_name: impl Into<String>) -> Self {
         self.component.partition_name = Some(partition_name.into());
+        self
+    }
+
+    /// Clears the optional partition name field.
+    pub fn clear_partition_name(mut self) -> Self {
+        self.component.partition_name = None;
         self
     }
 
@@ -278,15 +290,33 @@ impl LockComponentBuilder {
         self
     }
 
+    /// Clears the optional operation type field.
+    pub fn clear_operation_type(mut self) -> Self {
+        self.component.operation_type = None;
+        self
+    }
+
     /// Marks the component as transactional.
     pub fn is_transactional(mut self, is_transactional: bool) -> Self {
         self.component.is_transactional = Some(is_transactional);
         self
     }
 
+    /// Clears the optional transactional field.
+    pub fn clear_is_transactional(mut self) -> Self {
+        self.component.is_transactional = None;
+        self
+    }
+
     /// Marks the component as a dynamic-partition write.
     pub fn is_dynamic_partition_write(mut self, is_dynamic_partition_write: bool) -> Self {
         self.component.is_dynamic_partition_write = Some(is_dynamic_partition_write);
+        self
+    }
+
+    /// Clears the optional dynamic-partition-write field.
+    pub fn clear_is_dynamic_partition_write(mut self) -> Self {
+        self.component.is_dynamic_partition_write = None;
         self
     }
 
@@ -332,9 +362,21 @@ impl LockRequestBuilder {
         self
     }
 
+    /// Clears the optional transaction id field.
+    pub fn clear_transaction_id(mut self) -> Self {
+        self.request.transaction_id = None;
+        self
+    }
+
     /// Sets the optional agent description reported by `show_locks`.
     pub fn agent_info(mut self, agent_info: impl Into<String>) -> Self {
         self.request.agent_info = Some(agent_info.into());
+        self
+    }
+
+    /// Clears the optional agent description field.
+    pub fn clear_agent_info(mut self) -> Self {
+        self.request.agent_info = None;
         self
     }
 
@@ -348,6 +390,12 @@ impl LockRequestBuilder {
         self
     }
 
+    /// Clears the optional `zeroWaitReadEnabled` field.
+    pub fn clear_zero_wait_read_enabled(mut self) -> Self {
+        self.request.zero_wait_read_enabled = None;
+        self
+    }
+
     /// Sets the Hive 4 `exclusiveCTAS` field.
     ///
     /// With a valid transaction, a blocked request returns
@@ -358,9 +406,21 @@ impl LockRequestBuilder {
         self
     }
 
+    /// Clears the optional `exclusiveCTAS` field.
+    pub fn clear_exclusive_ctas(mut self) -> Self {
+        self.request.exclusive_ctas = None;
+        self
+    }
+
     /// Sets the Hive 4 `locklessReadsEnabled` field.
     pub fn lockless_reads_enabled(mut self, enabled: bool) -> Self {
         self.request.lockless_reads_enabled = Some(enabled);
+        self
+    }
+
+    /// Clears the optional `locklessReadsEnabled` field.
+    pub fn clear_lockless_reads_enabled(mut self) -> Self {
+        self.request.lockless_reads_enabled = None;
         self
     }
 
@@ -397,9 +457,21 @@ impl CheckLockRequestBuilder {
         self
     }
 
+    /// Clears the optional transaction id field.
+    pub fn clear_transaction_id(mut self) -> Self {
+        self.request.transaction_id = None;
+        self
+    }
+
     /// Reports how long the caller has already waited for the lock.
     pub fn elapsed_ms(mut self, elapsed_ms: i64) -> Self {
         self.request.elapsed_ms = Some(elapsed_ms);
+        self
+    }
+
+    /// Clears the optional elapsed-time field.
+    pub fn clear_elapsed_ms(mut self) -> Self {
+        self.request.elapsed_ms = None;
         self
     }
 
@@ -456,9 +528,21 @@ impl HeartbeatRequestBuilder {
         self
     }
 
+    /// Clears the optional lock id field.
+    pub fn clear_lock_id(mut self) -> Self {
+        self.request.lock_id = None;
+        self
+    }
+
     /// Renews `transaction_id`.
     pub fn transaction_id(mut self, transaction_id: i64) -> Self {
         self.request.transaction_id = Some(transaction_id);
+        self
+    }
+
+    /// Clears the optional transaction id field.
+    pub fn clear_transaction_id(mut self) -> Self {
+        self.request.transaction_id = None;
         self
     }
 

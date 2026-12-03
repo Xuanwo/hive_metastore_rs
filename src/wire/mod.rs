@@ -72,6 +72,7 @@ mod config;
 mod error;
 mod macros;
 mod message;
+mod raw;
 mod reader;
 mod types;
 mod unknown;
@@ -81,7 +82,10 @@ mod writer;
 #[allow(unused_imports)]
 pub(crate) use budget::AllocationBudget;
 #[allow(unused_imports)]
-pub(crate) use config::WireConfig;
+pub(crate) use config::{
+    DEFAULT_MAX_ALLOCATED_BYTES, DEFAULT_MAX_CONTAINER_LEN, DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_FIELD_BYTES, DEFAULT_MAX_MESSAGE_BYTES, DEFAULT_MAX_UNKNOWN_BYTES, WireConfig,
+};
 #[allow(unused_imports)]
 pub(crate) use error::{ApplicationExceptionKind, WireError};
 #[allow(unused_imports)]

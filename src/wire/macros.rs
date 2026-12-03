@@ -128,6 +128,7 @@ macro_rules! thrift_struct {
                 &self,
                 encoder: &mut $crate::wire::TBinaryEncoder,
             ) -> Result<(), $crate::wire::WireError> {
+                encoder.enter_struct()?;
                 #[allow(unused_mut)]
                 let mut last_id: Option<i16> = None;
                 $(
@@ -150,7 +151,9 @@ macro_rules! thrift_struct {
                     Some(field_id) => self.unknown_fields.encode_after(field_id, encoder)?,
                     None => self.unknown_fields.encode_all(encoder)?,
                 }
-                encoder.field_stop()
+                encoder.field_stop()?;
+                encoder.leave_struct();
+                Ok(())
             }
 
             #[allow(clippy::collapsible_match)]
@@ -271,6 +274,7 @@ macro_rules! thrift_union {
                 &self,
                 encoder: &mut $crate::wire::TBinaryEncoder,
             ) -> Result<(), $crate::wire::WireError> {
+                encoder.enter_struct()?;
                 let known = self.known_count();
                 if known == 0 {
                     if self.unknown_fields.len() != 1 {
@@ -286,7 +290,9 @@ macro_rules! thrift_union {
                         });
                     }
                     self.unknown_fields.encode_all(encoder)?;
-                    return encoder.field_stop();
+                    encoder.field_stop()?;
+                    encoder.leave_struct();
+                    return Ok(());
                 }
                 if known != 1 {
                     return Err($crate::wire::WireError::AmbiguousUnion {
@@ -300,10 +306,14 @@ macro_rules! thrift_union {
                             <$ty as $crate::wire::ThriftValue>::WIRE_TYPE,
                             $id,
                         )?;
+                        let field_start = encoder.field_value_begin();
                         value.encode(encoder)?;
+                        encoder.field_value_end(field_start)?;
                     }
                 )*
-                encoder.field_stop()
+                encoder.field_stop()?;
+                encoder.leave_struct();
+                Ok(())
             }
 
             #[allow(clippy::collapsible_match)]
@@ -491,13 +501,16 @@ macro_rules! thrift_result {
                 &self,
                 encoder: &mut $crate::wire::TBinaryEncoder,
             ) -> Result<(), $crate::wire::WireError> {
+                encoder.enter_struct()?;
                 $(
                     if let Some(value) = &self.success {
                         encoder.field_begin(
                             <$success as $crate::wire::ThriftValue>::WIRE_TYPE,
                             0,
                         )?;
+                        let field_start = encoder.field_value_begin();
                         value.encode(encoder)?;
+                        encoder.field_value_end(field_start)?;
                     }
                 )?
                 if let Some(exception) = &self.exception {
@@ -509,7 +522,9 @@ macro_rules! thrift_result {
                                     <$exception as $crate::wire::ThriftValue>::WIRE_TYPE,
                                     $id,
                                 )?;
+                                let field_start = encoder.field_value_begin();
                                 value.encode(encoder)?;
+                                encoder.field_value_end(field_start)?;
                             }
                         )*
                         #[allow(unreachable_patterns)]
@@ -522,7 +537,9 @@ macro_rules! thrift_result {
                 } else {
                     self.unknown_fields.encode_all(encoder)?;
                 }
-                encoder.field_stop()
+                encoder.field_stop()?;
+                encoder.leave_struct();
+                Ok(())
             }
 
             #[allow(clippy::collapsible_match)]
@@ -702,34 +719,46 @@ macro_rules! __thrift_encode_field {
     (optional_binary $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
         if let Some(value) = &$self.$field {
             $encoder.field_begin($crate::wire::WireType::String, $id)?;
+            let field_start = $encoder.field_value_begin();
             $encoder.write_binary(value)?;
+            $encoder.field_value_end(field_start)?;
         } else {
             $self.unknown_fields.encode_at($id, $encoder)?;
         }
     };
     (required_binary $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
         $encoder.field_begin($crate::wire::WireType::String, $id)?;
+        let field_start = $encoder.field_value_begin();
         $encoder.write_binary(&$self.$field)?;
+        $encoder.field_value_end(field_start)?;
     };
     (default_binary $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
         $encoder.field_begin($crate::wire::WireType::String, $id)?;
+        let field_start = $encoder.field_value_begin();
         $encoder.write_binary(&$self.$field)?;
+        $encoder.field_value_end(field_start)?;
     };
     (optional $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
         if let Some(value) = &$self.$field {
             $encoder.field_begin(<$ty as $crate::wire::ThriftValue>::WIRE_TYPE, $id)?;
+            let field_start = $encoder.field_value_begin();
             value.encode($encoder)?;
+            $encoder.field_value_end(field_start)?;
         } else {
             $self.unknown_fields.encode_at($id, $encoder)?;
         }
     };
     (required $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
         $encoder.field_begin(<$ty as $crate::wire::ThriftValue>::WIRE_TYPE, $id)?;
+        let field_start = $encoder.field_value_begin();
         $self.$field.encode($encoder)?;
+        $encoder.field_value_end(field_start)?;
     };
     (default $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
         $encoder.field_begin(<$ty as $crate::wire::ThriftValue>::WIRE_TYPE, $id)?;
+        let field_start = $encoder.field_value_begin();
         $self.$field.encode($encoder)?;
+        $encoder.field_value_end(field_start)?;
     };
 }
 

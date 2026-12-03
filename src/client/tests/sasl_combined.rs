@@ -37,16 +37,9 @@ const BAD: u8 = 0x03;
 const COMPLETE: u8 = 0x05;
 
 fn sasl_client(uris: &[&str]) -> ClientBuilder {
-    builder(uris)
-        .transport(
-            TransportConfig::builder()
-                .auth(AuthMode::Sasl)
-                .build()
-                .expect("SASL transport"),
-        )
-        .sasl(SaslConfig::new(
-            PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
-        ))
+    builder(uris).sasl(SaslConfig::new(
+        PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+    ))
 }
 
 async fn read_sasl_message<S>(stream: &mut S) -> io::Result<(u8, Vec<u8>)>
@@ -640,12 +633,6 @@ async fn sasl_qop_policy_is_enforced_on_every_failover_endpoint() {
     let primary = SaslFakeHms::start().await;
     let secondary = SaslFakeHms::start().await;
     let client = builder(&[&primary.uri(), &secondary.uri()])
-        .transport(
-            TransportConfig::builder()
-                .auth(AuthMode::Sasl)
-                .build()
-                .expect("SASL transport"),
-        )
         .sasl(
             SaslConfig::new(
                 PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),

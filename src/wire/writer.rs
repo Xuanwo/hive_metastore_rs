@@ -16,6 +16,7 @@ use super::value::ThriftValue;
 pub(crate) struct TBinaryEncoder {
     buf: Vec<u8>,
     config: WireConfig,
+    depth: usize,
 }
 
 impl TBinaryEncoder {
@@ -23,6 +24,7 @@ impl TBinaryEncoder {
         Self {
             buf: Vec::new(),
             config,
+            depth: 0,
         }
     }
 
@@ -40,14 +42,23 @@ impl TBinaryEncoder {
     }
 
     pub(crate) fn list_begin(&mut self, element: WireType, len: usize) -> Result<(), WireError> {
+        self.enter_container()?;
         self.check_container_len(len)?;
         self.write_u8(element.as_u8())?;
         self.write_i32_len(len, "container")?;
         Ok(())
     }
 
+    pub(crate) fn list_end(&mut self) {
+        self.leave_container();
+    }
+
     pub(crate) fn set_begin(&mut self, element: WireType, len: usize) -> Result<(), WireError> {
         self.list_begin(element, len)
+    }
+
+    pub(crate) fn set_end(&mut self) {
+        self.list_end();
     }
 
     pub(crate) fn map_begin(
@@ -56,10 +67,41 @@ impl TBinaryEncoder {
         value: WireType,
         len: usize,
     ) -> Result<(), WireError> {
+        self.enter_container()?;
         self.check_container_len(len)?;
         self.write_u8(key.as_u8())?;
         self.write_u8(value.as_u8())?;
         self.write_i32_len(len, "map")?;
+        Ok(())
+    }
+
+    pub(crate) fn map_end(&mut self) {
+        self.leave_container();
+    }
+
+    pub(crate) fn enter_struct(&mut self) -> Result<(), WireError> {
+        self.enter_nested()
+    }
+
+    pub(crate) fn leave_struct(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn enter_container(&mut self) -> Result<(), WireError> {
+        self.enter_nested()
+    }
+
+    fn leave_container(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn enter_nested(&mut self) -> Result<(), WireError> {
+        if self.depth >= self.config.max_depth {
+            return Err(WireError::DepthLimitExceeded {
+                limit: self.config.max_depth,
+            });
+        }
+        self.depth += 1;
         Ok(())
     }
 
@@ -100,9 +142,35 @@ impl TBinaryEncoder {
         self.write_bytes(value)
     }
 
-    /// Append a complete, already-encoded field value.
-    pub(crate) fn write_raw(&mut self, value: &[u8]) -> Result<(), WireError> {
+    /// Returns the current encoded length before a field value is written.
+    ///
+    /// Pair this with [`Self::field_value_end`] around a complete known field
+    /// value to apply the documented field byte limit to composite values, not
+    /// only to their inner strings and binaries.
+    pub(crate) fn field_value_begin(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// Checks one complete known field value against the field byte limit.
+    pub(crate) fn field_value_end(&self, start: usize) -> Result<(), WireError> {
+        let len = self.buf.len().saturating_sub(start);
+        if len > self.config.max_field_bytes {
+            return Err(WireError::FieldBytesLimitExceeded {
+                limit: self.config.max_field_bytes,
+            });
+        }
+        Ok(())
+    }
+
+    /// Appends a complete, already-encoded field value.
+    ///
+    /// Retained values are checked against the field byte limit and the active
+    /// container and nesting budgets before they are written, so a value
+    /// preserved under a larger decode configuration cannot bypass the limits
+    /// of the client that writes it back.
+    pub(crate) fn write_raw(&mut self, ty: WireType, value: &[u8]) -> Result<(), WireError> {
         self.check_field_len(value.len())?;
+        super::raw::check_preserved_value(ty, value, self.config, self.depth)?;
         self.write_bytes(value)
     }
 

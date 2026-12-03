@@ -96,6 +96,61 @@ async fn plain_rejects_plaintext_io_by_default() {
 }
 
 #[tokio::test]
+async fn plain_rejects_invalid_credentials_before_dialing_a_socket() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let transport = TransportConfig::builder()
+        .auth(AuthMode::Sasl)
+        .build()
+        .unwrap();
+    let config =
+        SaslConfig::new(PlainMechanism::new("", "secret").with_allow_plaintext_credentials(true));
+
+    let err = SaslTransport::connect(&transport, "127.0.0.1", address.port(), &config)
+        .await
+        .expect_err("PLAIN requires a non-empty username");
+    assert_eq!(auth_error_kind(&err), AuthErrorKind::Identity);
+    assert!(
+        timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err(),
+        "static credential validation must run before dialing"
+    );
+}
+
+#[tokio::test]
+async fn plain_rejects_a_too_small_handshake_cap_before_dialing_a_socket() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let transport = TransportConfig::builder()
+        .auth(AuthMode::Sasl)
+        .build()
+        .unwrap();
+    let config = SaslConfig::new(
+        PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+    )
+    .with_max_handshake_payload(4);
+
+    let err = SaslTransport::connect(&transport, "127.0.0.1", address.port(), &config)
+        .await
+        .expect_err("the PLAIN initial response must fit the handshake cap");
+    assert!(matches!(
+        err.config_error(),
+        Some(crate::error::ConfigError::SaslHandshakeLimitTooSmall {
+            required: 13,
+            limit: 4,
+            ..
+        })
+    ));
+    assert!(
+        timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err(),
+        "static handshake size validation must run before dialing"
+    );
+}
+
+#[tokio::test]
 async fn plain_rejects_plaintext_before_dialing_a_socket() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

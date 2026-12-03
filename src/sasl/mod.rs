@@ -25,7 +25,7 @@
 //! `NoAuth` does not use this module at all. It uses the direct
 //! [`Transport`](crate::transport::Transport) from the transport layer, which
 //! never writes a TSASL status byte. [`SaslTransport::connect`] rejects a
-//! [`TransportConfig`](crate::transport::TransportConfig) that does not select
+//! [`TransportConfig`] that does not select
 //! the SASL authentication mode instead of silently sending an unauthenticated
 //! connection.
 //!
@@ -86,6 +86,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 
 use crate::error::{AuthError, AuthErrorKind, ConfigError, Error};
+use crate::transport::{Framing, TransportConfig};
 
 /// Default wire record limit.
 ///
@@ -355,6 +356,29 @@ pub trait SaslMechanismFactory: Send + Sync {
         false
     }
 
+    /// Validates configuration that is known before any connection is opened.
+    ///
+    /// The default accepts every configuration. Mechanisms with statically
+    /// checkable inputs, such as non-empty PLAIN credentials, override this so
+    /// client building and a direct [`SaslTransport::connect`] can reject an
+    /// invalid configuration before any socket is opened. This method must not
+    /// perform I/O or inspect the peer or endpoint.
+    fn validate_config(&self) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// Returns the smallest handshake payload limit this configured mechanism
+    /// needs, when it is statically known.
+    ///
+    /// The value is a size, never payload bytes or credentials. PLAIN returns
+    /// the exact initial-response size; mechanisms that build tokens
+    /// dynamically, such as Kerberos GSSAPI, return `None` and leave the size
+    /// check to the handshake. Implementations must not perform I/O or create a
+    /// session.
+    fn required_handshake_payload(&self) -> Option<usize> {
+        None
+    }
+
     /// Creates a fresh session for one connection.
     ///
     /// `host` is the unbracketed host of the endpoint this connection is
@@ -516,7 +540,8 @@ impl SaslConfig {
     /// symmetric. Use [`SaslConfig::with_limits`] and
     /// [`SaslConfig::with_max_handshake_payload`] when those policies differ.
     /// Each data value is clamped to `i32::MAX` and the handshake value to the
-    /// one MiB hard ceiling; zero is rejected when a connection is opened.
+    /// one MiB hard ceiling; zero is rejected when a client is built or a
+    /// connection is opened.
     pub fn with_max_frame_size(mut self, max_frame_size: usize) -> Self {
         self.limits = SaslLimits::symmetric(max_frame_size);
         self.max_handshake_payload = max_frame_size.min(HANDSHAKE_MAX_PAYLOAD);
@@ -536,7 +561,9 @@ impl SaslConfig {
     /// Sets the maximum payload of one handshake message.
     ///
     /// Values above the one MiB hard ceiling are clamped. Zero is rejected
-    /// when a connection is opened. Handshake limits are separate from data
+    /// when a client is built or a connection is opened, and a value smaller
+    /// than the mechanism name or a statically known handshake payload is
+    /// rejected at the same point. Handshake limits are separate from data
     /// record limits so a small post-authentication record cap does not reject
     /// a large Kerberos ticket or PLAIN credential.
     pub fn with_max_handshake_payload(mut self, max_handshake_payload: usize) -> Self {
@@ -612,12 +639,73 @@ impl SaslConfig {
         self.blocking_limit.clone()
     }
 
+    /// Validates every SASL value that is known before a connection is
+    /// opened.
+    ///
+    /// The client builder and the direct SASL entry points call this so the
+    /// same static policy applies everywhere. The checks cover the
+    /// configured limits, the mechanism name, and mechanism-specific
+    /// configuration through [`SaslMechanismFactory::validate_config`]. Peer
+    /// negotiation and per-connection session state stay at handshake time.
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if self.limits.has_zero_limit() || self.max_handshake_payload == 0 {
             return Err(Error::from(ConfigError::ZeroMaxFrameSize));
         }
-        Ok(())
+        let mechanism = self.mechanism_name();
+        validate_mechanism_name(mechanism)?;
+        let static_payload = self
+            .factory
+            .required_handshake_payload()
+            .unwrap_or(mechanism.len());
+        let required = static_payload.max(mechanism.len());
+        if required > self.max_handshake_payload {
+            return Err(Error::from(ConfigError::SaslHandshakeLimitTooSmall {
+                mechanism: mechanism.to_owned(),
+                required,
+                limit: self.max_handshake_payload,
+            }));
+        }
+        self.factory.validate_config()
     }
+}
+
+/// Validates the static SASL and transport policy shared by clients and the
+/// direct SASL transport.
+///
+/// This covers settings that are known before any connection is opened: the
+/// SASL configuration itself, the mutual exclusion with the plain framed
+/// transport, and the mechanism's confidentiality requirement. It does not
+/// inspect the peer; server verification and per-connection state stay at
+/// handshake time.
+pub(crate) fn validate_transport_policy(
+    transport: &TransportConfig,
+    sasl: &SaslConfig,
+) -> Result<(), Error> {
+    sasl.validate()?;
+    if transport.framing() == Framing::Framed {
+        return Err(Error::from(ConfigError::SaslWithFramedTransport));
+    }
+    if sasl.requires_confidential_transport() && !transport.is_confidential() {
+        return Err(Error::from(ConfigError::SaslRequiresTls));
+    }
+    Ok(())
+}
+
+/// Validates an IANA SASL mechanism name for the TSASL `START` message.
+pub(crate) fn validate_mechanism_name(name: &str) -> Result<(), Error> {
+    if name.is_empty() {
+        return Err(Error::from(AuthError::new(
+            AuthErrorKind::UnsupportedMechanism,
+            "the SASL mechanism name is empty",
+        )));
+    }
+    if name.len() > 255 || !name.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(Error::from(AuthError::new(
+            AuthErrorKind::UnsupportedMechanism,
+            format!("`{name}` is not a valid SASL mechanism name"),
+        )));
+    }
+    Ok(())
 }
 
 impl fmt::Debug for SaslConfig {

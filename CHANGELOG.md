@@ -34,9 +34,10 @@ semantic versioning with the pre-1.0 compatibility rules described in
   client build or before dialing, instead of sending credentials and failing
   after the handshake.
 - Kerberos validates its service-principal template (including rejecting a
-  realm with an unescaped `/`), receive buffer, credential paths, and keytab
-  initiator principal locally during client build, and uses the same principal
-  grammar for static validation and endpoint expansion.
+  realm with an unescaped separator or a trailing escape), receive buffer,
+  credential paths, and keytab initiator principal locally during client build,
+  and uses the same principal grammar for static validation and endpoint
+  expansion.
 
 ## [0.4.0] - 2026-12-03
 

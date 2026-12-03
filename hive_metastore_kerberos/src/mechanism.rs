@@ -91,7 +91,8 @@ impl KerberosCredential {
 ///
 /// A template without `_HOST` is also allowed, for example
 /// `hive/hms.example.com@EXAMPLE.COM`. A realm must not contain an unescaped
-/// `/`; `\/` keeps the slash inside the realm.
+/// `/` or `@`; `\/`, `\@`, and `\\` are complete escape pairs, while a
+/// trailing escape is rejected.
 ///
 /// # Negotiated quality of protection
 ///
@@ -331,10 +332,16 @@ fn parse_service_principal(principal: &str) -> Result<ServicePrincipalParts<'_>,
             "the GSSAPI service principal must not contain a NUL byte",
         ));
     }
+    if has_pending_escape(principal) {
+        return Err(identity_error(
+            "the GSSAPI service principal ends with an incomplete escape",
+        ));
+    }
 
     let (name, realm) = match principal.split_once('@') {
         Some((name, realm)) => {
-            if realm.is_empty() || realm.contains('@') || contains_unescaped(realm, '/') {
+            if realm.is_empty() || contains_unescaped(realm, '@') || contains_unescaped(realm, '/')
+            {
                 return Err(identity_error(format!(
                     "the GSSAPI service principal `{principal}` has an invalid realm"
                 )));
@@ -373,6 +380,19 @@ fn validate_service_principal_template(template: &str) -> Result<(), Error> {
     // same grammar that `resolve_service` applies after expansion.
     const HOST_PLACEHOLDER: &str = "host";
     parse_service_principal(&template.replace("_HOST", HOST_PLACEHOLDER)).map(|_| ())
+}
+
+/// Returns whether a trailing backslash still has to escape another character.
+fn has_pending_escape(value: &str) -> bool {
+    let mut escaped = false;
+    for ch in value.chars() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        }
+    }
+    escaped
 }
 
 /// Returns whether `value` contains `needle` outside a backslash escape.
@@ -596,6 +616,8 @@ mod tests {
             "hive/a/b@EXAMPLE.COM",
             "hive/_HOST@EXAMPLE/COM",
             "hive/_HOST@EXAMPLE.COM/EXTRA",
+            "hive/_HOST@EXAMPLE\\",
+            "hive/_HOST\\",
         ] {
             let error = resolve_service(template, "hms1", None).unwrap_err();
             assert!(
@@ -609,17 +631,51 @@ mod tests {
     }
 
     #[test]
-    fn an_escaped_slash_in_the_realm_is_not_a_separator() {
-        assert_eq!(
-            resolve_service("hive/_HOST@EXAMPLE\\/COM", "hms1", None)
-                .unwrap()
-                .as_str(),
-            "hive/hms1@EXAMPLE\\/COM"
-        );
-        KerberosMechanism::new()
-            .with_service_principal("hive/_HOST@EXAMPLE\\/COM")
-            .validate_config(QopPolicy::AllowNegotiated)
-            .expect("an escaped slash is part of the realm, not a separator");
+    fn escaped_realm_pairs_are_not_separators() {
+        for (template, expected) in [
+            ("hive/_HOST@EXAMPLE\\/COM", "hive/hms1@EXAMPLE\\/COM"),
+            ("hive/_HOST@EXAMPLE\\@COM", "hive/hms1@EXAMPLE\\@COM"),
+            ("hive/_HOST@EXAMPLE\\\\", "hive/hms1@EXAMPLE\\\\"),
+        ] {
+            assert_eq!(
+                resolve_service(template, "hms1", None).unwrap().as_str(),
+                expected
+            );
+            KerberosMechanism::new()
+                .with_service_principal(template)
+                .validate_config(QopPolicy::AllowNegotiated)
+                .expect("a complete escape pair is part of the realm, not a separator");
+        }
+    }
+
+    #[test]
+    fn a_pending_escape_is_rejected_before_dialing() {
+        for template in [
+            "hive/_HOST@EXAMPLE\\",
+            "hive/_HOST\\",
+            "hive/_HOST@EXAMPLE\\\\\\",
+        ] {
+            let error = resolve_service(template, "hms1", None).unwrap_err();
+            assert!(
+                matches!(
+                    error.auth_error(),
+                    Some(auth) if auth.kind() == AuthErrorKind::Identity
+                ),
+                "{template:?} must be rejected during resolution"
+            );
+
+            let mechanism = KerberosMechanism::new().with_service_principal(template);
+            let error = mechanism
+                .validate_config(QopPolicy::AllowNegotiated)
+                .expect_err("the pending escape must fail local validation");
+            assert!(
+                matches!(
+                    error.auth_error(),
+                    Some(auth) if auth.kind() == AuthErrorKind::Identity
+                ),
+                "{template:?} must be rejected during construction"
+            );
+        }
     }
 
     #[test]
@@ -638,6 +694,8 @@ mod tests {
             "hive/a/b@EXAMPLE.COM",
             "hive/_HOST@EXAMPLE/COM",
             "hive/_HOST@EXAMPLE.COM/EXTRA",
+            "hive/_HOST@EXAMPLE\\",
+            "hive/_HOST\\",
             "hive/\0host@EXAMPLE.COM",
         ] {
             let mechanism = KerberosMechanism::new().with_service_principal(template);
@@ -692,7 +750,11 @@ mod tests {
         use hive_metastore::Client;
         use hive_metastore::sasl::SaslConfig;
 
-        for template in ["hive/a/b@EXAMPLE.COM", "hive/_HOST@EXAMPLE/COM"] {
+        for template in [
+            "hive/a/b@EXAMPLE.COM",
+            "hive/_HOST@EXAMPLE/COM",
+            "hive/_HOST@EXAMPLE\\",
+        ] {
             let mechanism = KerberosMechanism::new().with_service_principal(template);
             let error = Client::builder()
                 .uri("thrift://127.0.0.1:1")

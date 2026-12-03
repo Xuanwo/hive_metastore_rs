@@ -446,14 +446,55 @@ async fn reconnect_probes_catalog_support_again() {
 
 #[cfg(feature = "tracing")]
 mod observability {
+    use std::io;
+
     use super::*;
+    use crate::error::{TransportError, TransportStage};
     use crate::observe::test_support::capture;
+
+    /// Returns a deterministic pre-send failure for one endpoint.
+    ///
+    /// The test must not depend on how a host reports a refused connection:
+    /// Windows can report a timeout where Linux reports a refusal.
+    struct FailingConnector {
+        inner: NoAuthConnector,
+        failed: Endpoint,
+    }
+
+    impl Connector for FailingConnector {
+        fn auth_mode(&self) -> AuthMode {
+            AuthMode::NoAuth
+        }
+
+        fn identity(&self) -> Arc<str> {
+            Arc::from("deterministic-failover-test")
+        }
+
+        fn connect<'a>(
+            &'a self,
+            endpoint: &'a Endpoint,
+        ) -> BoxFuture<'a, Result<ConnectionKind, Error>> {
+            Box::pin(async move {
+                if endpoint == &self.failed {
+                    return Err(Error::from(TransportError::new(
+                        TransportStage::Connect,
+                        io::Error::other("deterministic connector failure"),
+                    )));
+                }
+                self.inner.connect(endpoint).await
+            })
+        }
+    }
 
     #[tokio::test]
     async fn failover_event_is_emitted_only_between_endpoints() {
         let server = FakeHms::start(Framing::Buffered).await;
-        let dead = dead_endpoint();
-        let client = builder(&[&dead.to_string(), &server.uri()])
+        let failed = Endpoint::new("127.0.0.1", 1).expect("failed endpoint");
+        let client = builder(&[&failed.to_string(), &server.uri()])
+            .connector(Arc::new(FailingConnector {
+                inner: NoAuthConnector::new(TransportConfig::default()),
+                failed: failed.clone(),
+            }))
             .build()
             .expect("client");
 
@@ -462,10 +503,21 @@ mod observability {
         drop(guard);
 
         let text = events.text();
-        assert_eq!(text.matches("hms.endpoint.failover").count(), 1, "{text}");
-        assert!(text.contains("from="), "events: {text}");
-        assert!(text.contains("to="), "events: {text}");
-        assert!(text.contains("category=transport"), "events: {text}");
+        let failover_events: Vec<_> = text
+            .lines()
+            .filter(|line| line.contains("hms.endpoint.failover"))
+            .collect();
+        assert_eq!(failover_events.len(), 1, "{text}");
+        let failover = failover_events[0];
+        assert!(
+            failover.contains(&format!("from={failed}")),
+            "event: {failover}"
+        );
+        assert!(
+            failover.contains(&format!("to={}", server.uri())),
+            "event: {failover}"
+        );
+        assert!(failover.contains("category=transport"), "event: {failover}");
     }
 
     #[tokio::test]

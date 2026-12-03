@@ -135,7 +135,6 @@ impl SaslTransport {
             ),
             Err(error) => trace_event!(
                 warn,
-                mechanism = sasl.mechanism_name(),
                 host = host,
                 outcome = "failed",
                 category = crate::observe::error_category(error),

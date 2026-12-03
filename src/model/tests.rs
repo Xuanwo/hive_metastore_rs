@@ -635,6 +635,10 @@ mod serde_representation {
             serde_json::from_str::<Endpoint>(r#"{"host":"metastore","port":0}"#).is_err(),
             "deserialization must keep the non-zero port rule"
         );
+        assert!(
+            serde_json::from_str::<Endpoint>(r#"{"host":"metastore"}"#).is_err(),
+            "Endpoint requires both host and port"
+        );
 
         let ugi = Ugi::new("alice", ["b", "a", "a"]);
         let json = serde_json::to_string(&ugi).expect("serialize ugi");
@@ -643,5 +647,13 @@ mod serde_representation {
             .expect("deserialize ugi");
         assert_eq!(decoded, ugi);
         assert_eq!(decoded.groups(), ["a".to_owned(), "b".to_owned()]);
+        assert_eq!(
+            serde_json::from_str::<Ugi>(r#"{"user":"alice"}"#).expect("user is enough"),
+            Ugi::new("alice", std::iter::empty::<String>())
+        );
+        assert!(
+            serde_json::from_str::<Ugi>(r#"{"groups":["a"]}"#).is_err(),
+            "Ugi requires user"
+        );
     }
 }

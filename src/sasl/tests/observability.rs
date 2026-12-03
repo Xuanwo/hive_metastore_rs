@@ -186,3 +186,82 @@ async fn failover_event_requires_an_actual_endpoint_change() {
     assert!(text.contains("to="), "events: {text}");
     assert!(text.contains("category=auth"), "events: {text}");
 }
+
+const MECHANISM_MARKER: &str = "synthetic mechanism marker";
+
+struct MarkerMechanism;
+
+impl crate::sasl::SaslMechanismFactory for MarkerMechanism {
+    fn mechanism_name(&self) -> &str {
+        MECHANISM_MARKER
+    }
+
+    fn create_session(
+        &self,
+        _host: &str,
+    ) -> Result<Box<dyn crate::sasl::SaslSession>, crate::Error> {
+        unreachable!("the invalid mechanism name must fail validation first")
+    }
+}
+
+fn marker_config() -> SaslConfig {
+    SaslConfig::new(MarkerMechanism)
+}
+
+fn assert_failure_omits_mechanism_marker(text: &str, error: &crate::Error) {
+    assert!(
+        error.to_string().contains(MECHANISM_MARKER),
+        "the caller-visible error must keep the invalid mechanism name: {error}"
+    );
+    assert!(text.contains("hms.sasl.handshake"), "events: {text}");
+    assert!(text.contains("outcome=failed"), "events: {text}");
+    assert!(text.contains("category=auth"), "events: {text}");
+    assert!(
+        !text.contains(MECHANISM_MARKER),
+        "events leaked unvalidated mechanism text: {text}"
+    );
+}
+
+#[tokio::test]
+async fn over_io_failure_omits_unvalidated_mechanism_text() {
+    let (events, guard) = capture();
+    let (client_io, _server) = duplex(1024);
+
+    let error = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &marker_config(),
+    )
+    .await
+    .expect_err("an invalid mechanism name must be rejected");
+    drop(guard);
+
+    assert_failure_omits_mechanism_marker(&events.text(), &error);
+}
+
+#[tokio::test]
+async fn handshake_failure_omits_unvalidated_mechanism_text() {
+    let (events, guard) = capture();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = listener.accept().await;
+    });
+
+    let transport_config = crate::transport::TransportConfig::builder()
+        .auth(crate::transport::AuthMode::Sasl)
+        .build()
+        .expect("sasl transport config");
+    let io =
+        crate::transport::Transport::connect_for_sasl(&transport_config, "127.0.0.1", addr.port())
+            .await
+            .expect("connect");
+    let error = SaslTransport::handshake(io, "127.0.0.1", &marker_config())
+        .await
+        .expect_err("an invalid mechanism name must be rejected");
+    drop(guard);
+    server_task.await.unwrap();
+
+    assert_failure_omits_mechanism_marker(&events.text(), &error);
+}

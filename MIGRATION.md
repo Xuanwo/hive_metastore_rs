@@ -35,9 +35,11 @@ hive_metastore = { version = "0.4.0", features = ["tls"] }
 
 `serde` adds `Serialize` and `Deserialize` for the public models, `Endpoint`,
 and `Ugi`. It covers modelled fields only; unknown Thrift fields retained by the
-typed client are not part of the serde representation. `tracing` emits
+typed client are not part of the serde representation. Serde defaults every
+absent field, including Thrift-required fields, whereas the Thrift decoder
+rejects a missing required field. `tracing` emits
 structured connection, failover, capability-probe, and handshake events without
-recording payloads, identities, or credentials.
+recording payloads, identities, credentials, or free-form error text.
 
 `0.4` requires Rust 1.85, the same MSRV as `0.3`.
 

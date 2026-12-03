@@ -182,13 +182,13 @@ Kerberos/GSSAPI lives in the separate [`hive_metastore_kerberos`](https://crates
 
 ### Optional `serde` and `tracing` features
 
-The default build does not depend on `serde` or `tracing`. The `serde` feature implements `Serialize` and `Deserialize` for the public `model::*` and `lock::*` types, `Endpoint`, and `Ugi`. The representation uses Rust field and enum names, not the Thrift wire form, and covers modelled fields only: fields retained as unknown wire bytes are skipped, so a serde round trip cannot carry them. Use the typed client when an object must preserve fields this release does not model. Deserialization fills absent struct fields from the model defaults and routes `Endpoint` and `Ugi` through their validating constructors.
+The default build does not depend on `serde` or `tracing`. The `serde` feature implements `Serialize` and `Deserialize` for the public `model::*` and `lock::*` types, `Endpoint`, and `Ugi`. The representation uses Rust field and enum names, not the Thrift wire form, and covers modelled fields only: fields retained as unknown wire bytes are skipped, so a serde round trip cannot carry them. Use the typed client when an object must preserve fields this release does not model. Deserialization fills every absent struct field from the model defaults, including fields the Thrift IDL marks required; the Thrift decoder instead rejects a missing required field. Fill required fields before encoding a partially deserialized model. `Endpoint` and `Ugi` deserialize through their validating constructors.
 
 ```toml
 hive_metastore = { version = "0.4.0", features = ["serde"] }
 ```
 
-The `tracing` feature emits structured spans and events for connection dial, reuse and eviction, endpoint failover, `get_catalogs` and `get_database_req` capability probes, SASL/TLS handshake outcomes, dirty connection drops, and `UncertainOutcome`. Neither feature changes the client or model APIs. Tracing never records request payloads, user/group identities, or SASL credentials.
+The `tracing` feature emits structured spans and events for connection dial, reuse and eviction, endpoint failover, `get_catalogs` and `get_database_req` capability probes, SASL/TLS handshake outcomes, dirty connection drops, and `UncertainOutcome`. Neither feature changes the client or model APIs. Tracing never records request payloads, user/group identities, SASL credentials, or free-form or server-supplied error text; failures are reported by stable diagnostic category so a peer cannot echo request bytes into a trace.
 
 ```toml
 hive_metastore = { version = "0.4.0", features = ["tracing"] }

@@ -315,7 +315,7 @@ impl Transport {
                             host = host,
                             port = port,
                             outcome = "failed",
-                            error = %error,
+                            category = crate::observe::error_category(&error),
                             "hms.tls.handshake"
                         );
                         return Err(error);

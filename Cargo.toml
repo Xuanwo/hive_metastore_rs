@@ -74,5 +74,7 @@ tracing = { version = "0.1.40", optional = true, default-features = false, featu
 # Integration tests act as an application that brings its own rustls provider.
 rustls = { version = "0.23.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = "0.14.2"
+# RON exercises self-describing struct names for the Endpoint/Ugi serde tests.
+ron = "0.12.2"
 serde_json = "1.0.140"
 tokio = { version = "1.30", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

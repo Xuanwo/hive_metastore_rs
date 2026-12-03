@@ -443,3 +443,66 @@ async fn reconnect_probes_catalog_support_again() {
     assert_eq!(primary.echo_calls(), 3);
     assert_eq!(secondary.echo_calls(), 1);
 }
+
+#[cfg(feature = "tracing")]
+mod observability {
+    use super::*;
+    use crate::observe::test_support::capture;
+
+    #[tokio::test]
+    async fn failover_event_is_emitted_only_between_endpoints() {
+        let server = FakeHms::start(Framing::Buffered).await;
+        let dead = dead_endpoint();
+        let client = builder(&[&dead.to_string(), &server.uri()])
+            .build()
+            .expect("client");
+
+        let (events, guard) = capture();
+        assert_eq!(echo(&client, "hello").await.expect("echo"), "hello");
+        drop(guard);
+
+        let text = events.text();
+        assert_eq!(text.matches("hms.endpoint.failover").count(), 1, "{text}");
+        assert!(text.contains("from="), "events: {text}");
+        assert!(text.contains("to="), "events: {text}");
+        assert!(text.contains("category=transport"), "events: {text}");
+    }
+
+    #[tokio::test]
+    async fn last_endpoint_failure_is_not_a_failover() {
+        let server = FakeHms::start(Framing::Buffered).await;
+        server.drop_echo(true);
+        let client = builder(&[&server.uri()]).build().expect("client");
+
+        let (events, guard) = capture();
+        let _ = echo(&client, "hello").await;
+        drop(guard);
+
+        let text = events.text();
+        assert!(!text.contains("hms.endpoint.failover"), "events: {text}");
+    }
+
+    #[tokio::test]
+    async fn uncertain_outcome_event_has_only_a_safe_category() {
+        let server = FakeHms::start(Framing::Buffered).await;
+        server.drop_echo(true);
+        let client = builder(&[&server.uri()]).build().expect("client");
+
+        let (events, guard) = capture();
+        let error = client
+            .execute::<TestArgs, EchoResult>("echo", &args("x"), RpcSemantics::Mutating)
+            .await
+            .expect_err("a post-send drop must be uncertain");
+        drop(guard);
+
+        assert!(error.is_uncertain(), "{error}");
+        let text = events.text();
+        assert!(text.contains("hms.rpc.uncertain_outcome"), "events: {text}");
+        assert!(
+            text.contains("category=uncertain_outcome"),
+            "events: {text}"
+        );
+        assert!(text.contains("cause=transport"), "events: {text}");
+        assert!(!text.contains("error="), "events: {text}");
+    }
+}

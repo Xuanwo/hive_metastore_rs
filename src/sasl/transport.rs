@@ -138,7 +138,7 @@ impl SaslTransport {
                 mechanism = sasl.mechanism_name(),
                 host = host,
                 outcome = "failed",
-                error = %error,
+                category = crate::observe::error_category(error),
                 "hms.sasl.handshake"
             ),
         }

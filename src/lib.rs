@@ -73,10 +73,12 @@
 //!   installs a rustls process default.
 //! - `serde` implements `Serialize` and `Deserialize` for the public models,
 //!   [`lock`] models, [`Endpoint`] and [`Ugi`]. See [`model`] for what the
-//!   representation covers.
+//!   representation covers and how its absent-field defaults differ from
+//!   Thrift required-field decoding.
 //! - `tracing` emits structured spans and events for connection, failover,
-//!   capability-probe and handshake transitions. It never records request
-//!   payloads, identities or credentials.
+//!   capability-probe and handshake transitions. Failures carry stable
+//!   diagnostic categories, not free-form or server-supplied text. It never
+//!   records request payloads, identities or credentials.
 //!
 //! # Kerberos
 //!

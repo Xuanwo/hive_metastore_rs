@@ -7,6 +7,7 @@ use std::pin::Pin;
 use tokio::io::AsyncWriteExt;
 
 use crate::error::{Error, ProtocolError, ProtocolErrorKind, TransportError, TransportStage};
+#[cfg(feature = "tracing")]
 use crate::observe::trace_event;
 use crate::transport::Transport;
 use crate::wire::{
@@ -101,6 +102,10 @@ pub(crate) struct Connection {
     hive4_stats_support: Option<bool>,
 }
 
+// This impl exists only to report dirty drops. Keep it out of builds without
+// the tracing feature so a default build carries no instrumentation-only drop
+// glue.
+#[cfg(feature = "tracing")]
 impl Drop for Connection {
     fn drop(&mut self) {
         if self.dirty {

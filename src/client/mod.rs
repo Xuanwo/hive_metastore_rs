@@ -166,6 +166,7 @@ impl Ugi {
 /// Serde transport for [`Ugi`] that normalizes through [`Ugi::new`].
 #[cfg(feature = "serde")]
 #[derive(::serde::Deserialize)]
+#[serde(rename = "Ugi")]
 struct UgiRepr {
     user: String,
     #[serde(default)]
@@ -874,10 +875,26 @@ impl Client {
     {
         let overall_deadline = deadline_from(self.inner.now(), self.inner.request_timeout);
         let mut last_error = None;
+        // The previous failure is reported only once the loop actually reaches
+        // another endpoint. A last-endpoint failure or an expired deadline is
+        // not a failover.
+        #[cfg(feature = "tracing")]
+        let mut previous_failure: Option<(&Endpoint, &'static str)> = None;
 
         for endpoint in self.inner.endpoints.iter() {
             if deadline_expired(overall_deadline, self.inner.now()) {
                 break;
+            }
+            #[cfg(feature = "tracing")]
+            if let Some((failed_endpoint, category)) = previous_failure.take() {
+                trace_event!(
+                    warn,
+                    method = method,
+                    from = %failed_endpoint,
+                    to = %endpoint,
+                    category = category,
+                    "hms.endpoint.failover"
+                );
             }
 
             match self
@@ -900,23 +917,23 @@ impl Client {
                     if failure.definitive {
                         return Err(failure.error);
                     }
+                    #[cfg(feature = "tracing")]
+                    let category = crate::observe::error_category(&failure.error);
                     if semantics == RpcSemantics::Mutating && failure.may_have_sent {
                         trace_event!(
                             warn,
                             method = method,
                             endpoint = %endpoint,
-                            error = %failure.error,
+                            category = "uncertain_outcome",
+                            cause = category,
                             "hms.rpc.uncertain_outcome"
                         );
                         return Err(Error::from(UncertainOutcome::new(method, failure.error)));
                     }
-                    trace_event!(
-                        warn,
-                        method = method,
-                        endpoint = %endpoint,
-                        error = %failure.error,
-                        "hms.endpoint.failover"
-                    );
+                    #[cfg(feature = "tracing")]
+                    {
+                        previous_failure = Some((endpoint, category));
+                    }
                     last_error = Some(failure.error);
                 }
             }
@@ -1543,7 +1560,7 @@ impl Client {
                     trace_event!(
                         warn,
                         endpoint = %endpoint,
-                        reason = "timeout",
+                        category = "timeout",
                         "hms.connection.dial_failed"
                     );
                     return Err(Error::from(TimeoutError::new(
@@ -1555,7 +1572,7 @@ impl Client {
                     trace_event!(
                         warn,
                         endpoint = %endpoint,
-                        error = %error,
+                        category = crate::observe::error_category(&error),
                         "hms.connection.dial_failed"
                     );
                     return Err(error);

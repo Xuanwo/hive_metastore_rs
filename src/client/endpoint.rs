@@ -155,6 +155,7 @@ impl FromStr for Endpoint {
 /// Serde transport for [`Endpoint`] that validates through [`Endpoint::new`].
 #[cfg(feature = "serde")]
 #[derive(::serde::Deserialize)]
+#[serde(rename = "Endpoint")]
 struct EndpointRepr {
     host: String,
     port: u16,

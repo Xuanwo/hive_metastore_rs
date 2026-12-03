@@ -585,13 +585,43 @@ mod serde_representation {
     }
 
     #[test]
+    fn required_thrift_fields_default_through_serde() {
+        // `LockRequest` fields 1, 3, and 4 are Thrift-required. Serde accepts
+        // an empty document and fills them from `Default`, unlike the Thrift
+        // decoder, which rejects a missing required field.
+        let request: LockRequest =
+            serde_json::from_str("{}").expect("serde defaults required fields");
+        assert_eq!(request, LockRequest::default());
+    }
+
+    #[test]
     fn missing_fields_use_the_model_defaults() {
+        // Serde defaults every absent field, including Thrift-required ones.
+        // The Thrift decoder rejects a document missing a required field.
         let database: Database =
             serde_json::from_str(r#"{"name": "analytics"}"#).expect("partial database");
         assert_eq!(database.name, "analytics");
         assert_eq!(database.location_uri, "");
         assert!(database.parameters.is_empty());
         assert_eq!(database.description, None);
+    }
+
+    #[test]
+    fn endpoint_and_ugi_round_trip_through_a_named_struct_format() {
+        let config = ron::ser::PrettyConfig::default().struct_names(true);
+
+        let endpoint = Endpoint::new("[::1]", 19083).expect("valid endpoint");
+        let encoded =
+            ron::ser::to_string_pretty(&endpoint, config.clone()).expect("serialize endpoint");
+        assert!(encoded.contains("Endpoint"), "{encoded}");
+        let decoded: Endpoint = ron::from_str(&encoded).expect("deserialize endpoint");
+        assert_eq!(decoded, endpoint);
+
+        let ugi = Ugi::new("alice", ["b", "a", "a"]);
+        let encoded = ron::ser::to_string_pretty(&ugi, config).expect("serialize ugi");
+        assert!(encoded.contains("Ugi"), "{encoded}");
+        let decoded: Ugi = ron::from_str(&encoded).expect("deserialize ugi");
+        assert_eq!(decoded, ugi);
     }
 
     #[test]

@@ -54,9 +54,16 @@
 //! With the `serde` feature, every public model in this module implements
 //! `Serialize` and `Deserialize`. The representation uses Rust field and enum
 //! variant names, not the Thrift wire form, and covers modelled fields only:
-//! the retained `unknown_fields` bytes are skipped. Deserialization starts
-//! from the model defaults when a field is absent, mirroring the Thrift
-//! decoder.
+//! the retained `unknown_fields` bytes are skipped.
+//!
+//! Serde deserialization defaults every absent field, including fields the
+//! Thrift IDL marks `required`. The Thrift decoder is stricter: it rejects a
+//! missing `required` field, defaults an absent `default` field, and leaves an
+//! absent `optional` field as `None`. A partial serde document can therefore
+//! produce a model that does not satisfy an RPC's semantic requirements; fill
+//! required fields before encoding it. This difference is intentional: serde
+//! is for application persistence and inspection, while the typed client
+//! keeps the stricter Thrift contract.
 //!
 //! Unknown-field preservation belongs to the Thrift read/modify/write path.
 //! A serde round trip intentionally cannot carry fields this model does not

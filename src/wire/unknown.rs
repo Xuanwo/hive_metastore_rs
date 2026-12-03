@@ -17,6 +17,7 @@ pub(crate) struct UnknownField {
     bytes: Vec<u8>,
 }
 
+#[cfg(test)]
 impl UnknownField {
     pub(crate) fn ty(&self) -> WireType {
         self.ty

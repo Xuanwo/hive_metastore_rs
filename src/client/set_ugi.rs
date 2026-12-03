@@ -1,9 +1,5 @@
 //! Non-secure `set_ugi` identity initialization.
 
-// The generated codec helpers are shared with models that use every method;
-// this module only needs the subset used by connection setup.
-#![allow(dead_code)]
-
 use std::time::Instant;
 
 use crate::error::{Error, ServerError, TimeoutError, TimeoutStage};

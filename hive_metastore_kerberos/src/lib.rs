@@ -58,7 +58,6 @@
 //! so a server cannot allocate an unbounded record.
 
 #![deny(missing_docs)]
-#![deny(unsafe_op_in_unsafe_fn)]
 
 mod constants;
 #[cfg(any(target_os = "linux", test))]

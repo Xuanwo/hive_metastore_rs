@@ -592,8 +592,6 @@ macro_rules! thrift_result {
             type Success = $crate::wire::__thrift_success_type!($($success)?);
             type Declared = $exception_enum;
 
-            const VOID: bool = $crate::wire::__thrift_is_void!($($success)?);
-
             fn into_outcome(
                 self,
             ) -> Option<Result<Self::Success, Self::Declared>> {
@@ -767,15 +765,6 @@ macro_rules! __thrift_success_type {
     };
 }
 
-macro_rules! __thrift_is_void {
-    () => {
-        true
-    };
-    ($ty:ty) => {
-        false
-    };
-}
-
 macro_rules! __thrift_void_outcome {
     () => {
         Some(Ok(()))
@@ -787,7 +776,7 @@ macro_rules! __thrift_void_outcome {
 
 pub(crate) use {
     __thrift_decode_field, __thrift_encode_field, __thrift_field_type, __thrift_finish_field,
-    __thrift_is_void, __thrift_struct_decode_field, __thrift_struct_value_type,
-    __thrift_struct_wire_type, __thrift_success_type, __thrift_void_outcome, thrift_enum,
-    thrift_result, thrift_struct, thrift_union,
+    __thrift_struct_decode_field, __thrift_struct_value_type, __thrift_struct_wire_type,
+    __thrift_success_type, __thrift_void_outcome, thrift_enum, thrift_result, thrift_struct,
+    thrift_union,
 };

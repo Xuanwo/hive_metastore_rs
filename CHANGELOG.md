@@ -87,8 +87,11 @@ optional `hive_metastore_kerberos` companion crate.
   first RPC.
 - `Client::drop_database` and `CatalogClient::drop_database` take
   `DropDatabaseOptions` with independent `delete_data` and `cascade` flags
-  instead of two positional booleans. Both flags default to `false`;
-  `drop_table` keeps its single `delete_data` argument.
+  instead of two positional booleans. Both flags default to `false`; for a
+  native database, `delete_data` requests data-file cleanup under HMS rules and
+  `cascade` drops the remaining objects with the database. A Hive 4 `REMOTE`
+  database drop removes only its local registration. `drop_table` keeps its
+  single `delete_data` argument.
 - Read-only RPCs may fail over; mutating RPCs are never retried after request
   bytes may have reached the server and return `UncertainOutcome` instead.
 - The idle-pool checkout probe performs a direct non-blocking socket check, so

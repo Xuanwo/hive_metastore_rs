@@ -371,9 +371,11 @@ Methods that create or alter objects take a reference to the typed model:
 0.4 replaces the two adjacent positional booleans of `drop_database` with
 `DropDatabaseOptions`. Both flags default to `false`, and each setter changes
 only its own flag. Choose one of the following calls; each starts from a
-database that still exists.
+database that still exists. The first two calls require an empty native
+database; a Hive 4 `REMOTE` database follows the separate behavior described
+below.
 
-Drop an empty database and keep its data files:
+Drop an empty native database without requesting file cleanup:
 
 ```rust
 use hive_metastore::DropDatabaseOptions;
@@ -383,8 +385,8 @@ client
     .await?;
 ```
 
-Request deletion of the database data files. `delete_data(true)` alone still
-requires an empty database; it does not remove tables:
+Request cleanup of the database data files under HMS rules. `delete_data(true)`
+alone still requires an empty native database; it does not remove tables:
 
 ```rust
 use hive_metastore::DropDatabaseOptions;
@@ -397,7 +399,8 @@ client
     .await?;
 ```
 
-Drop the tables that remain in the database and keep their data files:
+Drop the database itself along with any remaining objects; this does not
+promise that their physical files are deleted:
 
 ```rust
 use hive_metastore::DropDatabaseOptions;
@@ -408,13 +411,18 @@ client
 ```
 
 `delete_data` and `cascade` are independent. `delete_data(true)` requests
-deletion under Hive's data-deletion rules; it does not remove tables.
-`cascade(true)` lets HMS remove the objects that remain. Without `cascade`, the
-database must already be empty: Hive rejects a non-cascading drop when tables
-or functions remain, and Hive 4 also checks procedures and packages.
-`Client::drop_database` and `CatalogClient::drop_database` take the same
-options; catalog routing is unchanged. `drop_table` keeps its single
-`delete_data` boolean because it has no second flag to confuse it with.
+data-file cleanup under HMS rules; it does not remove tables. `cascade(true)`
+lets HMS drop the remaining objects together with the database, without
+promising physical file deletion. For a native database without `cascade`, the
+database must already be empty: Hive rejects the drop when tables or
+functions remain, and Hive 4 also checks procedures and packages.
+`delete_data(true)` does not change that requirement. In Hive 4, a `REMOTE`
+database takes a separate path: the drop removes its local registration,
+ignores both flags and the native contents checks, and does not remove tables
+from the remote system. `Client::drop_database` and
+`CatalogClient::drop_database` take the same options; catalog routing is
+unchanged. `drop_table` keeps its single `delete_data` boolean because it has
+no second flag to confuse it with.
 
 ## Catalog routing
 

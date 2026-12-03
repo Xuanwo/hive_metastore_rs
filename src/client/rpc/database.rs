@@ -243,10 +243,11 @@ impl Client {
 
     /// Drops a database from the server's default catalog.
     ///
-    /// Without `cascade`, the database must already be empty; `delete_data`
-    /// controls data-file deletion but does not remove tables. `options` sets
-    /// the independent `delete_data` and `cascade` flags; both default to
-    /// `false`. See [`DropDatabaseOptions`].
+    /// For a native database, `delete_data` requests data-file cleanup under
+    /// HMS rules and does not remove tables; without `cascade`, the database
+    /// must already be empty. A Hive 4 `REMOTE` database drops only its local
+    /// registration. `options` sets the independent `delete_data` and `cascade`
+    /// flags; both default to `false`. See [`DropDatabaseOptions`].
     pub async fn drop_database(&self, name: &str, options: DropDatabaseOptions) -> Result<()> {
         self.drop_database_routed(CatalogRoute::Default, name, options)
             .await
@@ -330,10 +331,11 @@ impl CatalogClient {
 
     /// Drops a database from this handle's catalog.
     ///
-    /// Without `cascade`, the database must already be empty; `delete_data`
-    /// controls data-file deletion but does not remove tables. `options` sets
-    /// the independent `delete_data` and `cascade` flags; both default to
-    /// `false`. See [`DropDatabaseOptions`].
+    /// For a native database, `delete_data` requests data-file cleanup under
+    /// HMS rules and does not remove tables; without `cascade`, the database
+    /// must already be empty. A Hive 4 `REMOTE` database drops only its local
+    /// registration. `options` sets the independent `delete_data` and `cascade`
+    /// flags; both default to `false`. See [`DropDatabaseOptions`].
     pub async fn drop_database(&self, name: &str, options: DropDatabaseOptions) -> Result<()> {
         self.client()
             .drop_database_routed(self.route(), name, options)

@@ -21,7 +21,7 @@ use std::env;
 use std::sync::Arc;
 
 use hive_metastore::Client;
-use hive_metastore::transport::{ClientIdentity, TlsConfig, TransportConfig};
+use hive_metastore::transport::{ClientIdentity, TlsConfig};
 use rustls::crypto::ring;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
@@ -52,8 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tls = tls.with_client_identity(ClientIdentity::new(vec![chain], key));
     }
 
-    let transport = TransportConfig::builder().tls(tls).build()?;
-    let client = Client::builder().uri(uri).transport(transport).build()?;
+    let client = Client::builder().uri(uri).tls(tls).build()?;
 
     let databases = client.get_all_databases().await?;
     println!(

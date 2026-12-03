@@ -9,6 +9,12 @@ semantic versioning with the pre-1.0 compatibility rules described in
 
 ### Added
 
+- `ClientBuilder::framing`, `ClientBuilder::max_frame_size`, and (with the
+  `tls` feature) `ClientBuilder::tls` set the transport fields directly, so a
+  client no longer needs a separate fallible `TransportConfig` build just to
+  select framed transport or enable TLS. `.transport(config)` still replaces
+  the whole transport, and later shortcut calls override only their own field;
+  all combined validation stays in `ClientBuilder::build`.
 - `UncertainOutcome::error()` returns the typed `Error` cause of an uncertain
   write outcome.
 

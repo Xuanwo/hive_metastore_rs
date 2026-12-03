@@ -290,6 +290,11 @@ macro_rules! thrift_struct {
 /// Exactly one branch may be set when encoding. Unknown branches are retained
 /// as raw value bytes and re-emitted when no known branch is set.
 ///
+/// The `private` marker after the struct visibility emits the branch fields
+/// without visibility, so the containing module can enforce the union
+/// invariant through constructors and accessors. Other forms keep the branch
+/// fields at the struct's visibility.
+///
 /// Every field occurrence competes for the single branch:
 ///
 /// - A matching known field sets that branch and clears all earlier branches.
@@ -318,7 +323,34 @@ macro_rules! thrift_union {
             [cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize), serde(default))]
             [cfg_attr(feature = "serde", serde(skip))]
             $(#[$meta])*
-            $vis union $name {
+            $vis union $name $vis fields {
+                $(
+                    $(#[$field_meta])*
+                    $id: optional $field: $ty
+                ),*
+            }
+        }
+    };
+    // Private-fields form, without serde support. The `private` marker after
+    // the struct visibility keeps the branch fields module-private, so the
+    // model can enforce the single-branch invariant through constructors,
+    // read accessors, and branch-replacing write accessors instead of public
+    // fields.
+    (
+        $(#[$meta:meta])*
+        $vis:vis private union $name:ident {
+            $(
+                $(#[$field_meta:meta])*
+                $id:literal : optional $field:ident : $ty:ty
+            ),* $(,)?
+        }
+    ) => {
+        thrift_union! {
+            @emit
+            []
+            []
+            $(#[$meta])*
+            $vis union $name pub(self) fields {
                 $(
                     $(#[$field_meta])*
                     $id: optional $field: $ty
@@ -341,7 +373,7 @@ macro_rules! thrift_union {
             []
             []
             $(#[$meta])*
-            $vis union $name {
+            $vis union $name $vis fields {
                 $(
                     $(#[$field_meta])*
                     $id: optional $field: $ty
@@ -355,7 +387,7 @@ macro_rules! thrift_union {
         [$($container_attr:meta)?]
         [$($skip_attr:meta)?]
         $(#[$meta:meta])*
-        $vis:vis union $name:ident {
+        $struct_vis:vis union $name:ident $field_vis:vis fields {
             $(
                 $(#[$field_meta:meta])*
                 $id:literal : optional $field:ident : $ty:ty
@@ -366,7 +398,7 @@ macro_rules! thrift_union {
         #[derive(Clone, Debug, PartialEq)]
         $(#[$container_attr])?
         #[allow(non_snake_case)]
-        $vis struct $name {
+        $struct_vis struct $name {
             $(
                 $(#[$field_meta])*
                 #[doc = concat!(
@@ -376,7 +408,7 @@ macro_rules! thrift_union {
                     stringify!($field),
                     "`)."
                 )]
-                $vis $field: Option<$ty>,
+                $field_vis $field: Option<$ty>,
             )*
             /// Exact wire bytes for the unknown union branch.
             ///
@@ -390,6 +422,14 @@ macro_rules! thrift_union {
             #[allow(dead_code)]
             pub(crate) fn unknown_fields(&self) -> &$crate::wire::UnknownFields {
                 &self.unknown_fields
+            }
+
+            /// Returns whether `(id, ty)` would decode as a known branch.
+            #[allow(dead_code)]
+            pub(crate) fn is_known_branch(id: i16, ty: $crate::wire::WireType) -> bool {
+                false $(
+                    || (id == $id && ty == <$ty as $crate::wire::ThriftValue>::WIRE_TYPE)
+                )*
             }
 
             fn clear_known(&mut self) {

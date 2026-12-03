@@ -17,6 +17,42 @@ pub(crate) enum WireType {
 }
 
 impl WireType {
+    /// Stable name of the wire type.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::Byte => "byte",
+            Self::Double => "double",
+            Self::I16 => "i16",
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::String => "string",
+            Self::Struct => "struct",
+            Self::Map => "map",
+            Self::Set => "set",
+            Self::List => "list",
+        }
+    }
+
+    /// Parses a name produced by [`Self::name`].
+    #[cfg_attr(not(feature = "serde"), allow(dead_code))]
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "bool" => Some(Self::Bool),
+            "byte" => Some(Self::Byte),
+            "double" => Some(Self::Double),
+            "i16" => Some(Self::I16),
+            "i32" => Some(Self::I32),
+            "i64" => Some(Self::I64),
+            "string" => Some(Self::String),
+            "struct" => Some(Self::Struct),
+            "map" => Some(Self::Map),
+            "set" => Some(Self::Set),
+            "list" => Some(Self::List),
+            _ => None,
+        }
+    }
+
     pub(crate) const fn as_u8(self) -> u8 {
         match self {
             Self::Bool => 2,
@@ -68,19 +104,7 @@ impl WireType {
 
 impl fmt::Display for WireType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Bool => "bool",
-            Self::Byte => "byte",
-            Self::Double => "double",
-            Self::I16 => "i16",
-            Self::I32 => "i32",
-            Self::I64 => "i64",
-            Self::String => "string",
-            Self::Struct => "struct",
-            Self::Map => "map",
-            Self::Set => "set",
-            Self::List => "list",
-        })
+        f.write_str(self.name())
     }
 }
 

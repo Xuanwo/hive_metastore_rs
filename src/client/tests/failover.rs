@@ -136,6 +136,9 @@ async fn post_write_drop_is_uncertain_executes_once_and_never_retries() {
             .to_string()
             .contains("may or may not have been executed")
     );
+    // The typed cause is the drop transport failure, not a deadline.
+    assert!(uncertain.error().is_transport());
+    assert!(!uncertain.error().is_timeout());
 
     assert_eq!(primary.write_calls(), 1);
     assert_eq!(secondary.accepts(), 0);
@@ -183,6 +186,9 @@ async fn write_attempt_timeout_is_uncertain_and_never_retries() {
         panic!("expected UncertainOutcome, got {error}");
     };
     assert_eq!(uncertain.operation(), "write_once");
+    // The typed cause is the send deadline, not a transport failure.
+    assert!(uncertain.error().is_timeout());
+    assert!(!uncertain.error().is_transport());
 
     assert_eq!(primary.write_calls(), 1);
     assert_eq!(secondary.accepts(), 0);

@@ -38,9 +38,14 @@
 //! during a parameter-only edit. Fields that HMS always populates and requires
 //! semantically still decode to their default value when absent.
 //!
-//! [`Database::location_uri`] is also `Option` because default requiredness
-//! allows it to be absent. `None` omits the field and lets the server or catalog
-//! choose the database location; `Some("")` remains an explicit empty value.
+//! [`Database::location_uri`], [`StorageDescriptor::location`], and
+//! [`SerDeInfo::name`] are also `Option` although the IDL gives them default
+//! requiredness, because callers and servers omit them in practice: a database
+//! can have no explicit location, a managed table or partition can have no
+//! location of its own, and serializer metadata can name only the
+//! serialization library. `None` omits the field and lets HMS or the catalog
+//! choose the database location or default the serializer name; `Some("")`
+//! remains an explicit empty value.
 //!
 //! Models are `#[non_exhaustive]`, so downstream code constructs them through
 //! `Default` or the `builder()` helpers on [`Catalog`], [`Database`], [`Table`],

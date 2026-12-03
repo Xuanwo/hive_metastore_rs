@@ -61,7 +61,8 @@ fn partitioned_table(db_name: &str, table_name: &str) -> Table {
 
 fn partition_for(table: &Table, values: &[&str]) -> Partition {
     let mut sd = table.sd.clone();
-    sd.location = format!("{}/dt={}/region={}", sd.location, values[0], values[1]);
+    let base = sd.location.as_deref().expect("table location");
+    sd.location = Some(format!("{base}/dt={}/region={}", values[0], values[1]));
     Partition::builder(
         table.db_name.clone(),
         table.table_name.clone(),
@@ -150,8 +151,14 @@ async fn partition_single_crud_and_field_fidelity() {
         Some(&"true".to_owned())
     );
     assert_eq!(added.sd.columns.len(), 2);
-    assert_eq!(added.sd.serde_info.name, "hmrs-serde");
-    assert!(added.sd.location.ends_with(&name));
+    assert_eq!(added.sd.serde_info.name.as_deref(), Some("hmrs-serde"));
+    assert!(
+        added
+            .sd
+            .location
+            .as_deref()
+            .is_some_and(|location| location.ends_with(&name))
+    );
 
     let read = client
         .get_partition(&db, &table_name, &values.map(str::to_owned))

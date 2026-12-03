@@ -49,7 +49,8 @@ fn partitioned_table(db_name: &str, table_name: &str, marker: &str) -> Table {
 
 fn partition(table: &Table, region: &str) -> Partition {
     let mut sd = table.sd.clone();
-    sd.location = format!("{}/region={region}", sd.location);
+    let base = sd.location.as_deref().expect("table location");
+    sd.location = Some(format!("{base}/region={region}"));
     Partition::builder(
         table.db_name.clone(),
         table.table_name.clone(),

@@ -23,20 +23,22 @@ jobs:
       - name: Install Kerberos development files
         run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
 
-      - name: Update
-        run: rustup update
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          components: rustfmt
 
       - name: Format
         run: cargo fmt --all -- --check
-
-      - name: Clippy
-        run: cargo clippy --all-targets --workspace --all-features -- -D warnings
 
       - name: README and rustdoc examples
         run: cargo test --doc --workspace --all-features
 
       - name: Release preflight tests
         run: .github/scripts/test-release.sh
+
+      - name: Semver baseline fixture tests
+        run: .github/scripts/test-semver-baseline.sh
 
       - name: Check TLS feature dependency graph
         run: |
@@ -60,13 +62,37 @@ jobs:
             exit 1
           fi
 
+  clippy:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features:
+          - "--no-default-features"
+          - "--features hive_metastore/tls"
+          - "--all-features"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Kerberos development files
+        run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          components: clippy
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets ${{ matrix.features }} -- -D warnings
+
   docs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Update
-        run: rustup update
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
 
       # This job intentionally does not install libkrb5-dev. The core crate must
       # build its all-features docs from pure Rust dependencies, like docs.rs.
@@ -78,8 +104,23 @@ jobs:
       - name: Run the core README doctests without native Kerberos
         run: cargo test --doc -p hive_metastore --all-features
 
+      - name: Build companion docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc -p hive_metastore_kerberos --no-deps
+
       - name: Assemble and verify both packages
         run: cargo package --workspace
+
+      - name: Verify the core package is lean
+        run: |
+          set -euo pipefail
+          package_list="$(cargo package --list -p hive_metastore)"
+          if grep -Eq '^(tests|thrift_idl)/' <<<"$package_list"; then
+            echo "Dev-only files leaked into the hive_metastore archive:" >&2
+            grep -E '^(tests|thrift_idl)/' <<<"$package_list" >&2
+            exit 1
+          fi
 
       - name: Verify package provenance
         run: |
@@ -91,7 +132,32 @@ jobs:
           .github/scripts/release.sh verify-local hive_metastore_kerberos "$version" "$sha" \
             "target/package/hive_metastore_kerberos-${version}.crate"
 
+      - name: Build the assembled archives outside the checkout
+        run: .github/scripts/test-package.sh
+
   msrv:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features:
+          - "--no-default-features"
+          - "--features hive_metastore/tls"
+          - "--all-features"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Kerberos development files
+        run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.85.0
+
+      - name: Check the minimum supported Rust version
+        run: cargo check --workspace --all-targets ${{ matrix.features }}
+
+  beta:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -99,11 +165,12 @@ jobs:
       - name: Install Kerberos development files
         run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
 
-      - name: Install Rust 1.85
-        run: rustup toolchain install 1.85.0 --profile minimal
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: beta
 
-      - name: Check
-        run: cargo +1.85.0 check --workspace --all-targets --all-features
+      - name: Check against the beta toolchain
+        run: cargo check --workspace --all-targets --all-features
 
   build:
     runs-on: ${{ matrix.os }}
@@ -115,34 +182,131 @@ jobs:
           - windows-latest
     steps:
       - uses: actions/checkout@v7
+
       - name: Install Kerberos development files
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
-      - name: Update
-        run: rustup update
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+
       - name: Build
         run: cargo build --workspace
 
   unit:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
+        include:
+          - os: ubuntu-latest
+            features: "--no-default-features"
+          - os: ubuntu-latest
+            features: "--features hive_metastore/tls"
+          - os: ubuntu-latest
+            features: "--all-features"
+          - os: macos-latest
+            features: "--all-features"
+          - os: windows-latest
+            features: "--all-features"
     steps:
       - uses: actions/checkout@v7
+
       - name: Install Kerberos development files
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
-      - name: Update
-        run: rustup update
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+
       - name: Test
-        run: cargo test --all-targets --workspace --all-features
+        run: cargo test --workspace --all-targets ${{ matrix.features }}
         env:
-          RUST_LOG: DEBUG
           RUST_BACKTRACE: full
+
+  minimal-versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Kerberos development files
+        run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: nightly
+
+      - name: Resolve minimum dependency versions
+        run: cargo +nightly update -Z minimal-versions
+
+      - name: Check minimum dependency versions
+        run: cargo +stable check --workspace --all-targets --all-features
+
+  miri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: nightly
+          components: miri
+
+      - name: Run pure-Rust wire tests under Miri
+        run: cargo miri test -p hive_metastore --lib "wire::"
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check licenses, advisories, bans, and sources
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          arguments: --all-features
+          command: check
+
+  semver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-semver-checks@0.52.0
+
+      - name: Check each crate against its published stable baseline
+        run: |
+          set -euo pipefail
+          for crate in hive_metastore hive_metastore_kerberos; do
+            baseline="$(.github/scripts/semver-baseline.sh "$crate")"
+            current="$(cargo metadata --no-deps --format-version 1 \
+              | jq -r --arg crate "$crate" \
+                '.packages[] | select(.name == $crate) | .version')"
+            if [ -z "$baseline" ]; then
+              echo "::notice title=Unpublished crate::${crate} has no published stable release; skipping semver comparison."
+              echo "- ${crate} ${current}: no published stable baseline; skipped" \
+                >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            echo "- ${crate}: ${baseline} -> ${current}" >> "$GITHUB_STEP_SUMMARY"
+            # A released version must stay patch-compatible. For a version bump,
+            # cargo-semver-checks derives the actual transition; the planned
+            # 0.3 -> 0.4 break is accepted as the 0.x minor bump.
+            args=(check-release --package "$crate" --baseline-version "$baseline")
+            if [ "$current" = "$baseline" ]; then
+              args+=(--release-type patch)
+            fi
+            cargo semver-checks "${args[@]}"
+          done
 
   behavior:
     runs-on: ubuntu-latest
@@ -182,10 +346,14 @@ jobs:
             capabilities: partition_crud,catalog_crud,java_cross_client,buffered
     steps:
       - uses: actions/checkout@v7
+
       - name: Install Kerberos development files
         run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
-      - name: Update
-        run: rustup update
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+
       - name: Behavior
         run: tests/behavior/run.sh
         env:
@@ -219,8 +387,9 @@ jobs:
       - name: Install Kerberos development files
         run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
 
-      - name: Update
-        run: rustup update
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
 
       - name: Kerberos L4
         run: tests/kerberos/run.sh

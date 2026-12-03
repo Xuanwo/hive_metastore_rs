@@ -140,10 +140,11 @@ async fn default_catalog_workflow() {
         .await
         .expect("create database through omitted catalog");
     client
-        .create_database_in(
-            "hive",
-            &database(&hive_db, &format!("file:/tmp/hive_metastore_rs/{hive_db}")),
-        )
+        .catalog("hive")
+        .create_database(&database(
+            &hive_db,
+            &format!("file:/tmp/hive_metastore_rs/{hive_db}"),
+        ))
         .await
         .expect("create database through explicit hive catalog");
 
@@ -164,7 +165,8 @@ async fn default_catalog_workflow() {
     );
     assert_eq!(
         client
-            .get_database_in("hive", &hive_db)
+            .catalog("hive")
+            .get_database(&hive_db)
             .await
             .expect("explicit hive lookup")
             .catalog_name
@@ -173,7 +175,8 @@ async fn default_catalog_workflow() {
     );
     assert_no_such_object(
         &client
-            .get_database_in("hive", &default_db)
+            .catalog("hive")
+            .get_database(&default_db)
             .await
             .expect_err("configured-default database must not leak into hive"),
     );
@@ -200,7 +203,8 @@ async fn default_catalog_workflow() {
     );
     assert_eq!(
         client
-            .get_database_in("hive", &hive_db)
+            .catalog("hive")
+            .get_database(&hive_db)
             .await
             .expect("read hive database")
             .parameters
@@ -209,7 +213,8 @@ async fn default_catalog_workflow() {
     );
 
     let mut hive_db_value = client
-        .get_database_in("hive", &hive_db)
+        .catalog("hive")
+        .get_database(&hive_db)
         .await
         .expect("read hive database");
     hive_db_value
@@ -223,7 +228,8 @@ async fn default_catalog_workflow() {
         .expect("alter database through its embedded hive catalog");
     assert_eq!(
         client
-            .get_database_in("hive", &hive_db)
+            .catalog("hive")
+            .get_database(&hive_db)
             .await
             .expect("read altered hive database")
             .parameters
@@ -247,7 +253,8 @@ async fn default_catalog_workflow() {
         .await
         .expect("create table through omitted catalog");
     client
-        .create_table_in("hive", &table(&hive_db, &hive_table, "hive"))
+        .catalog("hive")
+        .create_table(&table(&hive_db, &hive_table, "hive"))
         .await
         .expect("create table through explicit hive catalog");
 
@@ -268,12 +275,26 @@ async fn default_catalog_workflow() {
     );
     assert_eq!(
         client
-            .get_table_in("hive", &hive_db, &hive_table)
+            .catalog("hive")
+            .get_table(&hive_db, &hive_table)
             .await
             .expect("explicit hive table lookup")
             .cat_name
             .as_deref(),
         Some("hive")
+    );
+
+    // The scoped handle addresses the configured default catalog by name, so
+    // it must find the same table the omitted form found.
+    assert_eq!(
+        client
+            .catalog(&default_catalog)
+            .get_table(&default_db, &default_table)
+            .await
+            .expect("named configured default catalog")
+            .parameters
+            .get("catalog.marker"),
+        Some(&"default".to_owned())
     );
 
     let mut default_table_value = client
@@ -298,7 +319,8 @@ async fn default_catalog_workflow() {
     );
     assert_eq!(
         client
-            .get_table_in("hive", &hive_db, &hive_table)
+            .catalog("hive")
+            .get_table(&hive_db, &hive_table)
             .await
             .expect("read hive table")
             .parameters
@@ -307,7 +329,8 @@ async fn default_catalog_workflow() {
     );
 
     let mut hive_table_value = client
-        .get_table_in("hive", &hive_db, &hive_table)
+        .catalog("hive")
+        .get_table(&hive_db, &hive_table)
         .await
         .expect("read hive table");
     hive_table_value
@@ -319,7 +342,8 @@ async fn default_catalog_workflow() {
         .expect("alter table through its embedded hive catalog");
     assert_eq!(
         client
-            .get_table_in("hive", &hive_db, &hive_table)
+            .catalog("hive")
+            .get_table(&hive_db, &hive_table)
             .await
             .expect("read altered hive table")
             .parameters
@@ -334,21 +358,24 @@ async fn default_catalog_workflow() {
     assert!(default_databases.contains(&default_db));
     assert!(!default_databases.contains(&hive_db));
     let hive_databases = client
-        .get_all_databases_in("hive")
+        .catalog("hive")
+        .get_all_databases()
         .await
         .expect("list databases in explicit hive catalog");
     assert!(hive_databases.contains(&hive_db));
     assert!(!hive_databases.contains(&default_db));
     assert_eq!(
         client
-            .get_databases_in(&default_catalog, &format!("{default_db}*"))
+            .catalog(&default_catalog)
+            .get_databases(&format!("{default_db}*"))
             .await
             .expect("match non-default catalog pattern"),
         vec![default_db.clone()]
     );
     assert_eq!(
         client
-            .get_databases_in("hive", &format!("{hive_db}*"))
+            .catalog("hive")
+            .get_databases(&format!("{hive_db}*"))
             .await
             .expect("match hive catalog pattern"),
         vec![hive_db.clone()]
@@ -363,7 +390,8 @@ async fn default_catalog_workflow() {
         .await
         .expect("create partitioned table through omitted catalog");
     client
-        .create_table_in("hive", &hive_part_table)
+        .catalog("hive")
+        .create_table(&hive_part_table)
         .await
         .expect("create partitioned table in hive catalog");
 
@@ -386,7 +414,8 @@ async fn default_catalog_workflow() {
     );
     assert_eq!(
         client
-            .add_partitions_in("hive", &hive_partitions)
+            .catalog("hive")
+            .add_partitions(&hive_partitions)
             .await
             .expect("add partitions in hive catalog"),
         3
@@ -405,7 +434,8 @@ async fn default_catalog_workflow() {
     );
     assert_eq!(
         client
-            .get_partition_in("hive", &hive_db, &hive_part, &hive_us)
+            .catalog("hive")
+            .get_partition(&hive_db, &hive_part, &hive_us)
             .await
             .expect("explicit hive partition lookup")
             .parameters
@@ -420,7 +450,8 @@ async fn default_catalog_workflow() {
     );
     assert_no_such_object(
         &client
-            .get_partition_in("hive", &default_db, &default_part, &default_us)
+            .catalog("hive")
+            .get_partition(&default_db, &default_part, &default_us)
             .await
             .expect_err("configured-default partition must not leak into hive"),
     );
@@ -432,7 +463,8 @@ async fn default_catalog_workflow() {
     assert_eq!(default_names.len(), 3);
     assert!(default_names.contains(&"region=us".to_owned()));
     let hive_names = client
-        .get_partition_names_in("hive", &hive_db, &hive_part, -1)
+        .catalog("hive")
+        .get_partition_names(&hive_db, &hive_part, -1)
         .await
         .expect("list partition names in hive catalog");
     assert_eq!(hive_names.len(), 3);
@@ -445,7 +477,8 @@ async fn default_catalog_workflow() {
     assert_eq!(default_filtered.len(), 1);
     assert_eq!(default_filtered[0].values, vec!["us".to_owned()]);
     let hive_filtered = client
-        .get_partitions_by_filter_in("hive", &hive_db, &hive_part, "region = 'us'", -1)
+        .catalog("hive")
+        .get_partitions_by_filter(&hive_db, &hive_part, "region = 'us'", -1)
         .await
         .expect("filter hive partitions");
     assert_eq!(hive_filtered.len(), 1);
@@ -462,7 +495,8 @@ async fn default_catalog_workflow() {
     );
     assert_eq!(
         client
-            .get_partitions_by_names_in("hive", &hive_db, &hive_part, &requested)
+            .catalog("hive")
+            .get_partitions_by_names(&hive_db, &hive_part, &requested)
             .await
             .expect("read hive partition subset")
             .len(),
@@ -491,7 +525,8 @@ async fn default_catalog_workflow() {
     );
     assert_eq!(
         client
-            .get_partition_in("hive", &hive_db, &hive_part, &hive_us)
+            .catalog("hive")
+            .get_partition(&hive_db, &hive_part, &hive_us)
             .await
             .expect("read hive partition")
             .parameters
@@ -500,7 +535,8 @@ async fn default_catalog_workflow() {
     );
 
     let mut hive_partition = client
-        .get_partition_in("hive", &hive_db, &hive_part, &hive_us)
+        .catalog("hive")
+        .get_partition(&hive_db, &hive_part, &hive_us)
         .await
         .expect("read hive partition");
     hive_partition
@@ -514,7 +550,8 @@ async fn default_catalog_workflow() {
         .expect("alter partition through its embedded hive catalog");
     assert_eq!(
         client
-            .get_partition_in("hive", &hive_db, &hive_part, &hive_us)
+            .catalog("hive")
+            .get_partition(&hive_db, &hive_part, &hive_us)
             .await
             .expect("read altered hive partition")
             .parameters
@@ -539,7 +576,8 @@ async fn default_catalog_workflow() {
     }
     for region in hive_regions {
         client
-            .drop_partition_in("hive", &hive_db, &hive_part, &[region.to_owned()], false)
+            .catalog("hive")
+            .drop_partition(&hive_db, &hive_part, &[region.to_owned()], false)
             .await
             .expect("drop hive partition");
     }
@@ -548,7 +586,8 @@ async fn default_catalog_workflow() {
         .await
         .expect("drop default-catalog partitioned table");
     client
-        .drop_table_in("hive", &hive_db, &hive_part, false)
+        .catalog("hive")
+        .drop_table(&hive_db, &hive_part, false)
         .await
         .expect("drop hive partitioned table");
 
@@ -557,7 +596,8 @@ async fn default_catalog_workflow() {
         .await
         .expect("drop default-catalog table");
     client
-        .drop_table_in("hive", &hive_db, &hive_table, false)
+        .catalog("hive")
+        .drop_table(&hive_db, &hive_table, false)
         .await
         .expect("drop hive table");
     client
@@ -565,7 +605,8 @@ async fn default_catalog_workflow() {
         .await
         .expect("drop default-catalog database");
     client
-        .drop_database_in("hive", &hive_db, false, true)
+        .catalog("hive")
+        .drop_database(&hive_db, false, true)
         .await
         .expect("drop hive database");
 }

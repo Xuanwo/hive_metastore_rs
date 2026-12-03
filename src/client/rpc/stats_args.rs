@@ -1,5 +1,7 @@
 //! Wire argument and result structs for column-statistics RPCs.
 
+use std::borrow::Cow;
+
 use crate::model::{
     ColumnStatistics, Database, InvalidInputException, InvalidObjectException, MetaException,
     NoSuchObjectException, PartitionsStatsRequest, PartitionsStatsResult,
@@ -49,8 +51,8 @@ thrift_result! {
 }
 
 thrift_struct! {
-    pub(crate) struct GetTableStatisticsArgs {
-        1: required request: TableStatsRequest,
+    pub(crate) struct GetTableStatisticsArgs<'a> {
+        1: required request: Cow<'a, TableStatsRequest>,
     }
 }
 
@@ -65,8 +67,8 @@ thrift_result! {
 }
 
 thrift_struct! {
-    pub(crate) struct GetPartitionsStatisticsArgs {
-        1: required request: PartitionsStatsRequest,
+    pub(crate) struct GetPartitionsStatisticsArgs<'a> {
+        1: required request: Cow<'a, PartitionsStatsRequest>,
     }
 }
 
@@ -81,8 +83,8 @@ thrift_result! {
 }
 
 thrift_struct! {
-    pub(crate) struct UpdateTableColumnStatisticsArgs {
-        1: required stats_obj: ColumnStatistics,
+    pub(crate) struct UpdateTableColumnStatisticsArgs<'a> {
+        1: required stats_obj: Cow<'a, ColumnStatistics>,
     }
 }
 
@@ -99,8 +101,8 @@ thrift_result! {
 }
 
 thrift_struct! {
-    pub(crate) struct UpdatePartitionColumnStatisticsArgs {
-        1: required stats_obj: ColumnStatistics,
+    pub(crate) struct UpdatePartitionColumnStatisticsArgs<'a> {
+        1: required stats_obj: Cow<'a, ColumnStatistics>,
     }
 }
 
@@ -117,8 +119,8 @@ thrift_result! {
 }
 
 thrift_struct! {
-    pub(crate) struct UpdateTableColumnStatisticsReqArgs {
-        1: required req: SetPartitionsStatsRequest,
+    pub(crate) struct UpdateTableColumnStatisticsReqArgs<'a> {
+        1: required req: Cow<'a, SetPartitionsStatsRequest>,
     }
 }
 
@@ -135,8 +137,8 @@ thrift_result! {
 }
 
 thrift_struct! {
-    pub(crate) struct UpdatePartitionColumnStatisticsReqArgs {
-        1: required req: SetPartitionsStatsRequest,
+    pub(crate) struct UpdatePartitionColumnStatisticsReqArgs<'a> {
+        1: required req: Cow<'a, SetPartitionsStatsRequest>,
     }
 }
 

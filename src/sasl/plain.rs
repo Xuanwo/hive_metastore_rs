@@ -250,11 +250,11 @@ mod tests {
                 .requires_confidential_transport()
         );
     }
-}
 
-#[test]
-fn identity_separates_authorization_and_username_unambiguously() {
-    let first = PlainMechanism::new("b:c", "secret").with_authorization_id("a");
-    let second = PlainMechanism::new("c", "secret").with_authorization_id("a:b");
-    assert_ne!(first.identity(), second.identity());
+    #[test]
+    fn identity_separates_authorization_and_username_unambiguously() {
+        let first = PlainMechanism::new("b:c", "secret").with_authorization_id("a");
+        let second = PlainMechanism::new("c", "secret").with_authorization_id("a:b");
+        assert_ne!(first.identity(), second.identity());
+    }
 }

@@ -1,5 +1,7 @@
 //! Wire argument and result structs for Database and Table RPCs.
 
+use std::borrow::Cow;
+
 use crate::model::{
     AlreadyExistsException, AlterTableRequest, AlterTableResponse, Database,
     InvalidObjectException, InvalidOperationException, MetaException, NoSuchObjectException, Table,
@@ -8,8 +10,8 @@ use crate::model::{
 use crate::wire::{thrift_result, thrift_struct};
 
 thrift_struct! {
-    pub(crate) struct CreateDatabaseArgs {
-        1: required database: Database,
+    pub(crate) struct CreateDatabaseArgs<'a> {
+        1: required database: Cow<'a, Database>,
     }
 }
 
@@ -88,9 +90,9 @@ thrift_result! {
 }
 
 thrift_struct! {
-    pub(crate) struct AlterDatabaseArgs {
+    pub(crate) struct AlterDatabaseArgs<'a> {
         1: required db_name: String,
-        2: required database: Database,
+        2: required database: Cow<'a, Database>,
     }
 }
 
@@ -120,8 +122,8 @@ thrift_result! {
 }
 
 thrift_struct! {
-    pub(crate) struct CreateTableArgs {
-        1: required table: Table,
+    pub(crate) struct CreateTableArgs<'a> {
+        1: required table: Cow<'a, Table>,
     }
 }
 
@@ -191,10 +193,10 @@ thrift_result! {
 }
 
 thrift_struct! {
-    pub(crate) struct AlterTableArgs {
+    pub(crate) struct AlterTableArgs<'a> {
         1: required db_name: String,
         2: required table_name: String,
-        3: required table: Table,
+        3: required table: Cow<'a, Table>,
     }
 }
 
@@ -209,8 +211,8 @@ thrift_result! {
 }
 
 thrift_struct! {
-    pub(crate) struct AlterTableReqArgs {
-        1: required req: AlterTableRequest,
+    pub(crate) struct AlterTableReqArgs<'a> {
+        1: required req: Cow<'a, AlterTableRequest>,
     }
 }
 
@@ -240,4 +242,15 @@ thrift_result! {
             2: Meta(MetaException),
         }
     }
+}
+
+/// Collects a string-list RPC argument into the owned list the wire form needs.
+///
+/// The public RPCs accept any iterator of `AsRef<str>`, so callers can pass
+/// literals such as `&["2026-01-01"]` without building a `Vec<String>` first.
+pub(crate) fn string_list(values: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
+    values
+        .into_iter()
+        .map(|value| value.as_ref().to_owned())
+        .collect()
 }

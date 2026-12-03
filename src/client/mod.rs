@@ -28,6 +28,13 @@
 //! - A mutating RPC never retries once request bytes may have reached the
 //!   server. Such a failure is returned as [`UncertainOutcome`].
 //!
+//! # Catalog routing
+//!
+//! The typed RPCs live on [`Client`] and on [`CatalogClient`]. `Client`
+//! addresses the server's configured default catalog, or the catalog embedded
+//! in the object it is given. `Client::catalog("spark")` returns a handle whose
+//! RPCs always name that catalog and reject a request that disagrees with it.
+//!
 //! # Deadlines
 //!
 //! `connect_timeout` bounds TCP/TLS/authentication setup for one attempt.
@@ -35,6 +42,7 @@
 //! bounds the whole logical call across failover attempts. A failed read-only
 //! attempt may use another endpoint only while the overall deadline remains.
 
+mod catalog_client;
 mod connection;
 mod connector;
 mod endpoint;
@@ -46,6 +54,7 @@ mod set_ugi;
 #[cfg(test)]
 mod tests;
 
+pub use catalog_client::CatalogClient;
 pub use endpoint::Endpoint;
 pub use limits::WireLimits;
 

@@ -61,7 +61,7 @@ Models follow the Hive 4.0.0 IDL and are `#[non_exhaustive]`. Known optional fie
 
 Catalog management and explicit catalog routing require Hive 3.1.3 or later. The client probes `get_catalogs` on the exact connection that will serve the request; a failover or reconnect probes again. Hive 2.3 answers `UNKNOWN_METHOD`, so an explicit catalog request fails with an `Unsupported` error before any database or table operation is sent.
 
-An omitted catalog and an explicit `"hive"` are different requests. Default convenience methods such as `get_database` and `create_table` omit the catalog and use the server's configured default, even when that default is not named `hive`. The `*_in` methods always name a catalog:
+An omitted catalog and an explicit `"hive"` are different requests. Default convenience methods such as `get_database` and `create_table` omit the catalog and use the server's configured default, even when that default is not named `hive`. `Client::catalog` returns a handle whose RPCs always name one catalog:
 
 ```rust,no_run
 # async fn example(client: &hive_metastore::Client) -> Result<(), hive_metastore::Error> {
@@ -69,25 +69,58 @@ An omitted catalog and an explicit `"hive"` are different requests. Default conv
 client.get_database("analytics").await?;
 
 // Explicit: always targets the catalog named "hive".
-client.get_database_in("hive", "analytics").await?;
+let hive = client.catalog("hive");
+hive.get_database("analytics").await?;
 # Ok(())
 # }
 ```
 
-Database and Table objects read back from a catalog carry `catalog_name` / `cat_name`. The default convenience methods honor those fields, so a read/modify/write cycle stays in its original catalog. The `_in` methods reject an object whose embedded catalog disagrees with the routing argument.
+The handle borrows the client and shares its connection pool, so keep one per
+named catalog rather than building it per call. It exposes the database, table,
+partition, and column-statistics RPCs, while catalog CRUD stays on `Client`.
 
-| Request | Omitted catalog | Explicit catalog |
+Database and Table objects read back from a catalog carry `catalog_name` /
+`cat_name`. The default convenience methods honor those fields, so a
+read/modify/write cycle stays in its own catalog. A catalog handle rejects an
+object whose embedded catalog disagrees with it before any request is sent, and
+adds its own catalog to an object that omitted one.
+
+| Request | Omitted catalog | Explicit catalog (`client.catalog(name)`) |
 | --- | --- | --- |
 | `create_catalog`, `get_catalog`, `get_catalogs`, `alter_catalog`, `drop_catalog` | N/A | Hive 3.1.3+/4.x native RPCs; Hive 2.3 returns `Unsupported` |
-| `create_database` / `create_database_in` | No `catalogName` | `Database.catalogName` |
-| `get_database`, `alter_database`, `drop_database` | Plain database name | `@catalog#database` |
-| `get_databases`, `get_databases_in`, `get_all_databases_in` | Plain pattern | `@catalog#pattern` / `@catalog#` |
-| `get_all_tables`, `get_table_objects_by_name`, `alter_table`, `drop_table` | Plain database name | `@catalog#database` |
+| `create_database` | No `catalogName` | `Database.catalogName` |
+| `alter_database` | No `catalogName` | `@catalog#database` and `Database.catalogName` |
+| `get_database`, `drop_database`, `get_databases`, `get_all_databases`, `get_all_tables`, `get_table_objects_by_name`, `drop_table` | Plain database name or pattern | `@catalog#database`, `@catalog#pattern`, or `@catalog#` |
 | `get_table` | No `catName` | `GetTableRequest.catName` |
 | `create_table` | No `catName` | `Table.catName` |
+| `alter_table` | No `catName` | `@catalog#database` and `Table.catName` |
 | `alter_table_req` | No `catName` | `AlterTableRequest.catName` |
+| `get_table_statistics`, `get_partitions_statistics` | No `catName` | The request's `catName` field |
+| `update_*_column_statistics`, `update_*_column_statistics_req` | No `catName` | `ColumnStatistics.statsDesc.catName` |
+| `add_partition`, `add_partitions` | No `catName` | `Partition.catName` |
+| `alter_partition`, `alter_partitions` | No `catName` | `@catalog#database` and `Partition.catName` |
+| `get_partition`, `get_partitions`, `get_partition_names`, `get_partitions_by_names`, `get_partitions_by_filter`, `drop_partition` | Plain database name | `@catalog#database` |
 
-The catalog name is encoded as `@<catalog>#<database>` for the legacy string-addressed RPCs. Because the client owns that encoding, legacy database names and patterns must already be unqualified: the `*_in` methods reject empty values, values starting with `@`, and values ending with `#` or `!` before sending. Those forms would otherwise be parsed as a different Hive request. Hive 2.3 keeps working through the omitted-catalog methods.
+The catalog name is encoded as `@<catalog>#<database>` for the legacy
+string-addressed RPCs. Because the client owns that encoding, database names and
+patterns must be unqualified: a catalog handle rejects empty values, values
+starting with `@`, and values ending in `#` or `!` before sending. Those forms
+would otherwise be parsed as a different Hive request. Hive 2.3 keeps working
+through the omitted-catalog methods.
+
+String-list arguments such as partition values and batch table names accept any
+iterator of `AsRef<str>`, so a literal slice needs no `Vec<String>`:
+
+```rust,no_run
+# async fn example(client: &hive_metastore::Client) -> Result<(), hive_metastore::Error> {
+let partition = client
+    .catalog("hive")
+    .get_partition("analytics", "events", ["2026-12-02"])
+    .await?;
+println!("{}", partition.table_name);
+# Ok(())
+# }
+```
 
 ## Authentication and TLS
 

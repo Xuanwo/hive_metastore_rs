@@ -5,6 +5,7 @@
 mod cancel;
 mod catalog_probe_review;
 mod config;
+mod contract;
 mod deadline;
 mod failover;
 mod fake;
@@ -19,17 +20,71 @@ mod wire_limits;
 
 use std::time::Duration;
 
-use crate::client::rpc::catalog::CatalogRoute;
+use crate::client::rpc::catalog::{
+    CatalogRoute, GetCatalogsArgs, GetCatalogsResponse, GetCatalogsResult,
+};
 use crate::client::{Client, ClientBuilder, RpcSemantics};
 use crate::error::Error;
 use crate::transport::{Framing, TransportConfig};
-use crate::wire::Reply;
+use crate::wire::{Reply, ThriftValue, WireConfig, read_request, write_response};
 
 use models::{EchoResult, TestArgs, VoidResult, args};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Serves the one-time `get_catalogs` probe and then the requested RPC on the
+/// same pooled connection.
+///
+/// Every explicit-catalog RPC first proves catalog support on the connection
+/// that serves it; these cases use this helper instead of a live Hive.
+pub(crate) async fn serve_after_catalog_probe<Args, Res>(
+    listener: tokio::net::TcpListener,
+    method: &'static str,
+    result: Res,
+) -> Args
+where
+    Args: ThriftValue,
+    Res: ThriftValue,
+{
+    use tokio::io::BufReader;
+
+    let (stream, _) = listener.accept().await.expect("accept one connection");
+    let mut reader = BufReader::new(stream);
+
+    let (probe, _) = read_request::<_, GetCatalogsArgs>(&mut reader, WireConfig::default())
+        .await
+        .expect("decode catalog probe");
+    assert_eq!(probe.method, "get_catalogs");
+    write_response(
+        reader.get_mut(),
+        WireConfig::default(),
+        "get_catalogs",
+        probe.seqid,
+        &GetCatalogsResult::success(GetCatalogsResponse {
+            names: vec!["catalog".to_owned()],
+            unknown_fields: Default::default(),
+        }),
+    )
+    .await
+    .expect("write catalog probe reply");
+
+    let (header, request) = read_request::<_, Args>(&mut reader, WireConfig::default())
+        .await
+        .expect("decode request");
+    assert_eq!(header.method, method);
+    write_response(
+        reader.get_mut(),
+        WireConfig::default(),
+        method,
+        header.seqid,
+        &result,
+    )
+    .await
+    .expect("write reply");
+    request
+}
 
 pub(crate) fn builder(uris: &[&str]) -> ClientBuilder {
     let mut builder = Client::builder()

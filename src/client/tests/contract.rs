@@ -3,13 +3,13 @@
 //! These cases have no runtime behaviour beyond building a client: if a handle
 //! stops being `Send + Sync`, or an RPC starts returning a `!Send` future, this
 //! target fails to compile instead of failing at a downstream `tokio::spawn`.
-//! Nothing is awaited, so no connection is opened.
+//! No RPC is awaited, so no connection is opened.
 
 use std::future::Future;
 
 use crate::client::rpc::catalog::{CatalogRoute, validate_catalog_name};
 use crate::client::{CatalogClient, Client, ClientBuilder};
-use crate::error::Error;
+use crate::error::{ConfigError, Error};
 use crate::model::{
     AlterTableRequest, ColumnStatistics, ColumnStatisticsDesc, Database, Partition,
     PartitionsStatsRequest, Table, TableStatsRequest,
@@ -32,7 +32,7 @@ fn client() -> Client {
 fn handles_and_errors_are_send_and_sync() {
     assert_send_sync::<Client>();
     assert_send_sync::<ClientBuilder>();
-    assert_send_sync::<CatalogClient<'static>>();
+    assert_send_sync::<CatalogClient>();
     assert_send_sync::<Error>();
 }
 
@@ -81,7 +81,7 @@ fn default_catalog_rpc_futures_are_send() {
 #[test]
 fn catalog_rpc_futures_are_send() {
     let client = client();
-    let spark = client.catalog("spark");
+    let spark = client.catalog("spark").expect("catalog");
     let database = Database::builder("analytics").build();
     let table = Table::builder("analytics", "events").build();
     let partition = Partition::builder("analytics", "events", vec!["us".to_owned()]).build();
@@ -128,10 +128,39 @@ fn boxed_decode_futures_are_send() {
 }
 
 #[test]
-fn catalog_names_are_validated_before_any_request() {
+fn catalog_names_are_validated_at_handle_construction() {
     let client = client();
+    for name in ["", "spark#analytics", "@spark"] {
+        let error = client
+            .catalog(name)
+            .expect_err("an unrouteable catalog name must not build a handle");
+        assert!(error.is_config());
+        assert!(matches!(
+            error.config_error(),
+            Some(ConfigError::InvalidCatalogRoute { .. })
+        ));
+    }
+    // The shared route validation stays in place for catalog fields embedded in
+    // models and for the Hive 2.3 capability probe.
     let error = validate_catalog_name("spark#analytics").expect_err("a name cannot carry '#'");
     assert!(error.is_config());
-    // The handle itself is free: an invalid name fails on the first RPC.
-    assert_eq!(client.catalog("").catalog(), "");
+    assert_eq!(client.catalog("spark").expect("catalog").catalog(), "spark");
+}
+
+#[tokio::test]
+async fn catalog_handle_is_static_and_can_be_spawned() {
+    // The handle is built from a client that does not outlive this scope.
+    let spark = {
+        let client = client();
+        client.catalog("spark").expect("catalog")
+    };
+    assert_eq!(spark.catalog(), "spark");
+    assert_eq!(spark.client().endpoints().len(), 1);
+
+    // Moving the handle into a spawned task needs `'static`. The task only
+    // reads the handle, so it opens no connection.
+    let catalog = tokio::spawn(async move { spark.catalog().to_owned() })
+        .await
+        .expect("spawned task");
+    assert_eq!(catalog, "spark");
 }

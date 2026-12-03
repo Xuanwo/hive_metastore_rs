@@ -33,11 +33,12 @@ The default feature set is empty. `tls`, `serde`, and `tracing` are opt-in:
 hive_metastore = { version = "0.4.0", features = ["tls"] }
 ```
 
-`serde` adds `Serialize` and `Deserialize` for the public models, `Endpoint`,
-and `Ugi`. It covers modelled fields only; unknown Thrift fields retained by the
-typed client are not part of the serde representation. For the Thrift-derived
-models, serde defaults every absent field, including fields the IDL marks
-required, whereas the Thrift decoder rejects a missing required field.
+`serde` adds `Serialize` and `Deserialize` for the public models, including the
+lock and transaction models, `Endpoint`, and `Ugi`. It covers modelled fields
+only; unknown Thrift fields retained by the typed client are not part of the
+serde representation. For the Thrift-derived models, serde defaults every
+absent field, including fields the IDL marks required, whereas the Thrift
+decoder rejects a missing required field.
 `Endpoint` requires both `host` and `port` on deserialization, while `Ugi`
 requires `user` and defaults an absent `groups` list to empty. `tracing` emits
 structured connection, failover, capability-probe, and handshake events without

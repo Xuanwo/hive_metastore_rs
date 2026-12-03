@@ -9,7 +9,7 @@
 
 ## Status
 
-`0.4` is the native-client release. It removes the generated `volo` / `volo-thrift` / `pilota` API used by `0.3`, adds typed Database, Table, Catalog, Partition, column-statistics, and lock domains, and keeps unknown IDL fields across a read/modify/write cycle.
+`0.4` is the native-client release. It removes the generated `volo` / `volo-thrift` / `pilota` API used by `0.3`, adds typed Database, Table, Catalog, Partition, column-statistics, transaction, and lock domains, and keeps unknown IDL fields across a read/modify/write cycle.
 
 The previous `0.3.0` release remains available with its generated API, examples, and documentation:
 
@@ -184,7 +184,7 @@ Kerberos/GSSAPI lives in the separate [`hive_metastore_kerberos`](https://crates
 
 ### Optional `serde` and `tracing` features
 
-The default build does not depend on `serde` or `tracing`. The `serde` feature implements `Serialize` and `Deserialize` for the public `model::*` and `lock::*` types, `Endpoint`, and `Ugi`. The representation uses Rust field and enum names, not the Thrift wire form, and covers modelled fields only: fields retained as unknown wire bytes are skipped, so a serde round trip cannot carry them. Use the typed client when an object must preserve fields this release does not model. For the Thrift-derived models, deserialization fills every absent field from the model defaults, including fields the IDL marks required; the Thrift decoder instead rejects a missing required field. Fill required fields before encoding a partially deserialized model. `Endpoint` requires both `host` and `port`, and `Ugi` requires `user` while an absent `groups` list defaults to empty; both deserialize through their validating constructors.
+The default build does not depend on `serde` or `tracing`. The `serde` feature implements `Serialize` and `Deserialize` for the public `model::*`, `lock::*`, and `txn::*` types, `Endpoint`, and `Ugi`. The representation uses Rust field and enum names, not the Thrift wire form, and covers modelled fields only: fields retained as unknown wire bytes are skipped, so a serde round trip cannot carry them. Use the typed client when an object must preserve fields this release does not model. For the Thrift-derived models, deserialization fills every absent field from the model defaults, including fields the IDL marks required; the Thrift decoder instead rejects a missing required field. Fill required fields before encoding a partially deserialized model. `Endpoint` requires both `host` and `port`, and `Ugi` requires `user` while an absent `groups` list defaults to empty; both deserialize through their validating constructors.
 
 ```toml
 hive_metastore = { version = "0.4.0", features = ["serde"] }

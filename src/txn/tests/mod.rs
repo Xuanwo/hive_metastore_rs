@@ -1244,3 +1244,148 @@ fn client_with_two(first: &TxnServer, second: &TxnServer) -> Client {
         .build()
         .expect("two-endpoint transaction test client")
 }
+
+#[cfg(feature = "serde")]
+mod serde_representation {
+    use std::fmt;
+
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+
+    use super::*;
+
+    fn assert_json_round_trip<T>(value: &T)
+    where
+        T: Serialize + DeserializeOwned + PartialEq + fmt::Debug,
+    {
+        let json = serde_json::to_string(value).expect("serialize transaction model to JSON");
+        assert!(
+            !json.contains("unknown_fields"),
+            "the serde representation must not expose retained wire bytes: {json}"
+        );
+        let decoded: T = serde_json::from_str(&json).expect("deserialize transaction model");
+        assert_eq!(&decoded, value);
+    }
+
+    fn open_txn_request() -> OpenTxnRequest {
+        OpenTxnRequest::builder(2, "alice", "host.example")
+            .agent_info("serde-round-trip")
+            .repl_policy("repl")
+            .repl_src_txn_ids([11, 12])
+            .txn_type(TxnType::READ_ONLY)
+            .build()
+    }
+
+    fn commit_txn_request() -> CommitTxnRequest {
+        let write_event = WriteEventInfo::builder(5, "db", "table", "file:/tmp/a,file:/tmp/b")
+            .partition("day=2026-12-03")
+            .table_obj("table-object")
+            .partition_obj("partition-object")
+            .build();
+        let repl_last_id = ReplLastIdInfo::builder("db", 17)
+            .table("table")
+            .catalog("hive")
+            .partition_list(["day=2026-12-03", "day=2026-12-04"])
+            .build();
+        let key_value = CommitTxnKeyValue::builder(9, "key", "value").build();
+
+        CommitTxnRequest::builder(31)
+            .repl_policy("repl")
+            .write_event_infos([write_event])
+            .repl_last_id_info(repl_last_id)
+            .key_value(key_value)
+            .excl_write_enabled(false)
+            .txn_type(TxnType::SOFT_DELETE)
+            .build()
+    }
+
+    fn show_locks_response() -> ShowLocksResponse {
+        let element = ShowLocksResponseElement {
+            lock_id: 11,
+            db_name: "db".to_owned(),
+            table_name: Some("table".to_owned()),
+            partition_name: Some("day=1".to_owned()),
+            state: LockState::Unknown(99),
+            lock_type: LockType::Unknown(98),
+            transaction_id: Some(31),
+            last_heartbeat: 1234,
+            acquired_at: Some(1200),
+            user: "alice".to_owned(),
+            hostname: "host".to_owned(),
+            heartbeat_count: Some(4),
+            agent_info: Some("agent".to_owned()),
+            blocked_by_ext_id: Some(9),
+            blocked_by_int_id: Some(10),
+            lock_id_internal: Some(12),
+            ..ShowLocksResponseElement::default()
+        };
+        ShowLocksResponse {
+            locks: vec![element],
+            ..ShowLocksResponse::default()
+        }
+    }
+
+    #[test]
+    fn transaction_models_round_trip_through_json() {
+        assert_json_round_trip(&open_txn_request());
+        assert_json_round_trip(&OpenTxnsResponse {
+            txn_ids: vec![11, 12],
+            ..OpenTxnsResponse::default()
+        });
+        assert_json_round_trip(&commit_txn_request());
+        assert_json_round_trip(
+            &AbortTxnRequest::builder(44)
+                .repl_policy("repl")
+                .txn_type(TxnType::Unknown(77))
+                .error_code(3)
+                .build(),
+        );
+        assert_json_round_trip(
+            &ShowLocksRequest::builder()
+                .db_name("db")
+                .table_name("table")
+                .partition_name("day=1")
+                .is_extended(true)
+                .transaction_id(31)
+                .build(),
+        );
+        assert_json_round_trip(&show_locks_response());
+    }
+
+    #[test]
+    fn unknown_wire_fields_are_not_part_of_the_serde_representation() {
+        let mut request = commit_txn_request();
+        request.write_event_infos.as_mut().unwrap()[0]
+            .unknown_fields
+            .insert(8, WireType::I64, 42_i64.to_be_bytes().to_vec())
+            .expect("retain unknown write-event field");
+        request
+            .unknown_fields
+            .insert(8, WireType::I64, 43_i64.to_be_bytes().to_vec())
+            .expect("retain unknown commit field");
+
+        let json = serde_json::to_string(&request).expect("serialize commit request");
+        assert!(!json.contains("unknown_fields"));
+        let decoded: CommitTxnRequest =
+            serde_json::from_str(&json).expect("deserialize commit request");
+        let mut expected = request.clone();
+        expected.unknown_fields = Default::default();
+        for info in expected.write_event_infos.iter_mut().flatten() {
+            info.unknown_fields = Default::default();
+        }
+        assert_eq!(decoded, expected);
+        assert!(decoded.unknown_fields().is_empty());
+        assert!(
+            decoded.write_event_infos.as_ref().unwrap()[0]
+                .unknown_fields()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn required_thrift_fields_default_through_serde() {
+        let request: OpenTxnRequest =
+            serde_json::from_str("{}").expect("serde defaults required fields");
+        assert_eq!(request, OpenTxnRequest::default());
+    }
+}

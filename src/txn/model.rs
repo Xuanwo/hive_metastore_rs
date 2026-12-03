@@ -19,6 +19,11 @@
 //! and preserve fields this client does not model as exact wire bytes across a
 //! decode/encode cycle. Builder helpers construct a value with the required
 //! fields and set the optional fields one at a time.
+//!
+//! With the `serde` feature, these types implement `Serialize` and
+//! `Deserialize`. The representation covers modelled fields and enum values
+//! only: retained unknown struct fields are skipped. Unknown enum values stay
+//! visible as the generated `Unknown(i32)` variant.
 
 use crate::lock::{LockState, LockType};
 use crate::wire::{thrift_enum, thrift_struct};
@@ -29,6 +34,7 @@ thrift_enum! {
     /// Hive 2.3 and 3.1.3 do not define `TxnType`; their transaction requests
     /// use Hive's default transaction type. Hive 4 added this field to
     /// `OpenTxnRequest`, `CommitTxnRequest`, and `AbortTxnRequest`.
+    #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
     #[non_exhaustive]
     #[derive(Default)]
     pub enum TxnType {
@@ -51,6 +57,7 @@ thrift_enum! {
 }
 
 thrift_struct! {
+    serde
     /// `struct OpenTxnRequest` from the Hive 4.0.0 IDL.
     ///
     /// `num_txns` transactions are opened atomically. Hive rejects a
@@ -173,6 +180,7 @@ impl OpenTxnRequestBuilder {
 }
 
 thrift_struct! {
+    serde
     /// `struct OpenTxnsResponse` from the Hive 4.0.0 IDL.
     ///
     /// `txn_ids` is in the order Hive allocated the transactions. Each ID
@@ -185,6 +193,7 @@ thrift_struct! {
 }
 
 thrift_struct! {
+    serde
     /// `struct WriteEventInfo` from the Hive 4.0.0 IDL.
     ///
     /// A Hive 4 `commit_txn` request can carry one entry per write performed
@@ -276,6 +285,7 @@ impl WriteEventInfoBuilder {
 }
 
 thrift_struct! {
+    serde
     /// `struct ReplLastIdInfo` from the Hive 4.0.0 IDL.
     ///
     /// Hive 4 `commit_txn` can update the replication last-ID marker for a
@@ -361,6 +371,7 @@ impl ReplLastIdInfoBuilder {
 }
 
 thrift_struct! {
+    serde
     /// `struct CommitTxnKeyValue` from the Hive 4.0.0 IDL.
     ///
     /// Hive stores this key/value atomically with a Hive 4 commit.
@@ -423,6 +434,7 @@ impl CommitTxnKeyValueBuilder {
 }
 
 thrift_struct! {
+    serde
     /// `struct CommitTxnRequest` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 accepts only `transaction_id` and `repl_policy`; the write
@@ -560,6 +572,7 @@ impl CommitTxnRequestBuilder {
 }
 
 thrift_struct! {
+    serde
     /// `struct AbortTxnRequest` from the Hive 4.0.0 IDL.
     ///
     /// Hive 3.1.3 accepts `transaction_id` and `repl_policy`. `txn_type` and
@@ -651,6 +664,7 @@ impl AbortTxnRequestBuilder {
 }
 
 thrift_struct! {
+    serde
     /// `struct ShowLocksRequest` from the Hive 4.0.0 IDL.
     ///
     /// `db_name`, `table_name`, and `partition_name` are exact filters; an
@@ -761,6 +775,7 @@ impl ShowLocksRequestBuilder {
 }
 
 thrift_struct! {
+    serde
     /// `struct ShowLocksResponseElement` from the Hive 4.0.0 IDL.
     ///
     /// Hive 2.3.7, 3.1.3, and 4.0.0 populate the extended field
@@ -790,6 +805,7 @@ thrift_struct! {
 }
 
 thrift_struct! {
+    serde
     /// `struct ShowLocksResponse` from the Hive 4.0.0 IDL.
     ///
     /// Hive sorts entries so locks blocking another request appear before the

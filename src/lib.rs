@@ -76,9 +76,9 @@
 //!   and passes it to `transport::TlsConfig::with_crypto_provider`, or
 //!   installs a rustls process default.
 //! - `serde` implements `Serialize` and `Deserialize` for the public models,
-//!   [`lock`] models, [`Endpoint`] and [`Ugi`]. See [`model`] for what the
-//!   representation covers and how its absent-field defaults differ from
-//!   Thrift required-field decoding.
+//!   [`lock`] and [`txn`] models, [`Endpoint`] and [`Ugi`]. See [`model`] for
+//!   what the representation covers and how its absent-field defaults differ
+//!   from Thrift required-field decoding.
 //! - `tracing` emits structured spans and events for connection, failover,
 //!   capability-probe and handshake transitions. Failures carry stable
 //!   diagnostic categories, not free-form or server-supplied text. It never

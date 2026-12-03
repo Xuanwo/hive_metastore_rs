@@ -41,7 +41,7 @@ async fn timed_out_reply_never_desynchronizes_the_next_request() {
         .expect("client");
 
     let error = echo(&client, "first").await.expect_err("must time out");
-    assert!(matches!(error, crate::error::Error::Timeout(_)));
+    assert!(error.is_timeout());
 
     server.set_echo_delay(Duration::ZERO);
     assert_eq!(echo(&client, "second").await.expect("echo"), "second");
@@ -60,7 +60,7 @@ async fn cancelled_framed_read_does_not_leak_the_next_frame() {
         .expect("client");
 
     let error = echo(&client, "first").await.expect_err("must time out");
-    assert!(matches!(error, crate::error::Error::Timeout(_)));
+    assert!(error.is_timeout());
 
     server.set_echo_delay(Duration::ZERO);
     assert_eq!(echo(&client, "second").await.expect("echo"), "second");

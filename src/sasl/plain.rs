@@ -140,7 +140,7 @@ fn check_component(name: &str, value: &str) -> Result<(), Error> {
 }
 
 fn identity_error(message: impl Into<String>) -> Error {
-    Error::Auth(AuthError::new(AuthErrorKind::Identity, message))
+    Error::from(AuthError::new(AuthErrorKind::Identity, message))
 }
 
 struct PlainSession {
@@ -151,7 +151,7 @@ struct PlainSession {
 impl SaslSession for PlainSession {
     fn initial_response(&mut self) -> Result<Vec<u8>, Error> {
         if self.complete {
-            return Err(Error::Auth(AuthError::new(
+            return Err(Error::from(AuthError::new(
                 AuthErrorKind::Negotiation,
                 "the PLAIN initial response was requested more than once",
             )));
@@ -164,7 +164,7 @@ impl SaslSession for PlainSession {
     }
 
     fn evaluate_challenge(&mut self, _challenge: &[u8]) -> Result<Vec<u8>, Error> {
-        Err(Error::Auth(AuthError::new(
+        Err(Error::from(AuthError::new(
             AuthErrorKind::Challenge,
             "PLAIN completes with the initial response and has no challenge round",
         )))
@@ -213,8 +213,8 @@ mod tests {
             Err(err) => err,
         };
         assert!(matches!(
-            err,
-            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Identity
+            err.auth_error(),
+            Some(auth) if auth.kind() == AuthErrorKind::Identity
         ));
     }
 

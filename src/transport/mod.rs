@@ -134,10 +134,10 @@ impl TransportConfig {
 
     fn validate(&self) -> Result<(), Error> {
         if self.auth == AuthMode::Sasl && self.framing == Framing::Framed {
-            return Err(Error::Config(ConfigError::SaslWithFramedTransport));
+            return Err(Error::from(ConfigError::SaslWithFramedTransport));
         }
         if self.max_frame_size == 0 {
-            return Err(Error::Config(ConfigError::ZeroMaxFrameSize));
+            return Err(Error::from(ConfigError::ZeroMaxFrameSize));
         }
         #[cfg(feature = "tls")]
         if let Some(tls) = &self.tls {
@@ -233,7 +233,7 @@ impl Transport {
     pub async fn connect(config: &TransportConfig, host: &str, port: u16) -> Result<Self, Error> {
         config.validate()?;
         if config.auth == AuthMode::Sasl {
-            return Err(Error::Config(ConfigError::SaslHandshakeRequired));
+            return Err(Error::from(ConfigError::SaslHandshakeRequired));
         }
         Self::connect_validated(config, host, port).await
     }
@@ -247,7 +247,7 @@ impl Transport {
     ) -> Result<Self, Error> {
         config.validate()?;
         if config.auth != AuthMode::Sasl {
-            return Err(Error::Config(ConfigError::SaslAuthModeRequired));
+            return Err(Error::from(ConfigError::SaslAuthModeRequired));
         }
         Self::connect_validated(config, host, port).await
     }
@@ -399,7 +399,7 @@ impl AsyncBufRead for TransportFrameReader<'_> {
 async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, Error> {
     TcpStream::connect((host, port))
         .await
-        .map_err(|err| Error::Transport(TransportError::new(TransportStage::Connect, err)))
+        .map_err(|err| Error::from(TransportError::new(TransportStage::Connect, err)))
 }
 
 macro_rules! stream_delegate {
@@ -515,8 +515,8 @@ mod tests {
             .build()
             .unwrap_err();
         assert!(matches!(
-            err,
-            Error::Config(ConfigError::SaslWithFramedTransport)
+            err.config_error(),
+            Some(ConfigError::SaslWithFramedTransport)
         ));
     }
 
@@ -546,6 +546,9 @@ mod tests {
             .max_frame_size(0)
             .build()
             .unwrap_err();
-        assert!(matches!(err, Error::Config(ConfigError::ZeroMaxFrameSize)));
+        assert!(matches!(
+            err.config_error(),
+            Some(ConfigError::ZeroMaxFrameSize)
+        ));
     }
 }

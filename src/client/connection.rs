@@ -194,12 +194,12 @@ impl Connection {
             }
             ConnectionKind::Framed(transport) => {
                 let Some(mut frame) = transport.next_frame().await.map_err(|err| ReceiveError {
-                    error: Error::Transport(TransportError::new(TransportStage::Read, err)),
+                    error: Error::from(TransportError::new(TransportStage::Read, err)),
                     definitive: false,
                 })?
                 else {
                     return Err(ReceiveError {
-                        error: Error::Transport(TransportError::new(
+                        error: Error::from(TransportError::new(
                             TransportStage::Read,
                             io::Error::new(
                                 io::ErrorKind::UnexpectedEof,
@@ -260,7 +260,7 @@ where
         match writer.write(&payload[written..]).await {
             Ok(0) => {
                 return Err(SendError::new(
-                    Error::Transport(TransportError::new(
+                    Error::from(TransportError::new(
                         TransportStage::Write,
                         io::ErrorKind::WriteZero.into(),
                     )),
@@ -270,7 +270,7 @@ where
             Ok(n) => written += n,
             Err(err) => {
                 return Err(SendError::new(
-                    Error::Transport(TransportError::new(TransportStage::Write, err)),
+                    Error::from(TransportError::new(TransportStage::Write, err)),
                     mode.may_have_sent_after_write_error(written),
                 ));
             }
@@ -280,7 +280,7 @@ where
     match writer.flush().await {
         Ok(()) => Ok(()),
         Err(err) => Err(SendError::new(
-            Error::Transport(TransportError::new(TransportStage::Flush, err)),
+            Error::from(TransportError::new(TransportStage::Flush, err)),
             // Framed writes buffer the payload; a flush failure may have sent a
             // prefix or part of the frame. Direct writes already reached the
             // socket through the loop above.
@@ -295,15 +295,15 @@ where
 /// Maps a wire error observed while encoding to the public error model.
 pub(crate) fn map_encode_error(error: WireError) -> Error {
     match error {
-        WireError::EncodeMessageLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+        WireError::EncodeMessageLimitExceeded { limit } => Error::from(ProtocolError::new(
             ProtocolErrorKind::ResourceLimit,
             format!("encoded message exceeds the {limit}-byte write budget"),
         )),
-        WireError::AllocationLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+        WireError::AllocationLimitExceeded { limit } => Error::from(ProtocolError::new(
             ProtocolErrorKind::ResourceLimit,
             format!("encoded message exceeds the {limit}-byte allocation budget"),
         )),
-        other => Error::Protocol(ProtocolError::new(
+        other => Error::from(ProtocolError::new(
             ProtocolErrorKind::Malformed,
             other.to_string(),
         )),
@@ -315,7 +315,7 @@ pub(crate) fn map_encode_error(error: WireError) -> Error {
 fn classify_receive_error(error: WireError) -> ReceiveError {
     match error {
         WireError::ApplicationException { kind, message } => ReceiveError {
-            error: Error::Protocol(ProtocolError::application_exception(kind.as_i32(), message)),
+            error: Error::from(ProtocolError::application_exception(kind.as_i32(), message)),
             definitive: kind == ApplicationExceptionKind::UnknownMethod,
         },
         other => ReceiveError {
@@ -327,8 +327,8 @@ fn classify_receive_error(error: WireError) -> ReceiveError {
 
 fn map_wire_error(error: WireError) -> Error {
     match error {
-        WireError::Io(err) => Error::Transport(TransportError::new(TransportStage::Read, err)),
-        WireError::UnexpectedEof => Error::Transport(TransportError::new(
+        WireError::Io(err) => Error::from(TransportError::new(TransportStage::Read, err)),
+        WireError::UnexpectedEof => Error::from(TransportError::new(
             TransportStage::Read,
             io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -336,82 +336,78 @@ fn map_wire_error(error: WireError) -> Error {
             ),
         )),
         WireError::ApplicationException { kind, message } => {
-            Error::Protocol(ProtocolError::application_exception(kind.as_i32(), message))
+            Error::from(ProtocolError::application_exception(kind.as_i32(), message))
         }
         WireError::MethodMismatch {
             expected_len,
             actual,
-        } => Error::Protocol(ProtocolError::new(
+        } => Error::from(ProtocolError::new(
             ProtocolErrorKind::MethodMismatch,
             format!("expected a {expected_len}-byte method name, got {actual:?}"),
         )),
-        WireError::SeqIdMismatch { expected, actual } => Error::Protocol(ProtocolError::new(
+        WireError::SeqIdMismatch { expected, actual } => Error::from(ProtocolError::new(
             ProtocolErrorKind::SequenceMismatch,
             format!("expected sequence id {expected}, got {actual}"),
         )),
-        WireError::MissingResult { method } => Error::Protocol(ProtocolError::new(
+        WireError::MissingResult { method } => Error::from(ProtocolError::new(
             ProtocolErrorKind::MissingResult,
             format!("the reply for {method} has no result"),
         )),
-        WireError::UnrecognizedResult { method } => Error::Protocol(ProtocolError::new(
+        WireError::UnrecognizedResult { method } => Error::from(ProtocolError::new(
             ProtocolErrorKind::Malformed,
             format!("the reply for {method} has no recognized result and only unknown fields"),
         )),
-        WireError::InvalidMessageVersion { version } => Error::Protocol(ProtocolError::new(
+        WireError::InvalidMessageVersion { version } => Error::from(ProtocolError::new(
             ProtocolErrorKind::Envelope,
             format!("unsupported Thrift message version {version:#010x}"),
         )),
-        WireError::LegacyMessageDisallowed => Error::Protocol(ProtocolError::new(
+        WireError::LegacyMessageDisallowed => Error::from(ProtocolError::new(
             ProtocolErrorKind::Envelope,
             "the server used an unversioned Thrift message header",
         )),
-        WireError::InvalidMessageType { value } => Error::Protocol(ProtocolError::new(
+        WireError::InvalidMessageType { value } => Error::from(ProtocolError::new(
             ProtocolErrorKind::Envelope,
             format!("invalid Thrift message type {value}"),
         )),
-        WireError::UnexpectedMessageType { expected, actual } => {
-            Error::Protocol(ProtocolError::new(
-                ProtocolErrorKind::Envelope,
-                format!("expected a Thrift {expected} message, got {actual}"),
-            ))
-        }
-        WireError::FrameBoundaryViolation { expected, actual } => {
-            Error::Protocol(ProtocolError::new(
-                ProtocolErrorKind::Envelope,
-                format!(
-                    "the reply frame is {expected} bytes but the decoded message is {actual} bytes"
-                ),
-            ))
-        }
-        WireError::MessageBytesLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+        WireError::UnexpectedMessageType { expected, actual } => Error::from(ProtocolError::new(
+            ProtocolErrorKind::Envelope,
+            format!("expected a Thrift {expected} message, got {actual}"),
+        )),
+        WireError::FrameBoundaryViolation { expected, actual } => Error::from(ProtocolError::new(
+            ProtocolErrorKind::Envelope,
+            format!(
+                "the reply frame is {expected} bytes but the decoded message is {actual} bytes"
+            ),
+        )),
+        WireError::MessageBytesLimitExceeded { limit } => Error::from(ProtocolError::new(
             ProtocolErrorKind::ResourceLimit,
             format!("the reply exceeds the {limit}-byte read budget"),
         )),
-        WireError::FieldBytesLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+        WireError::FieldBytesLimitExceeded { limit } => Error::from(ProtocolError::new(
             ProtocolErrorKind::ResourceLimit,
             format!("a reply field exceeds the {limit}-byte budget"),
         )),
-        WireError::ContainerLengthLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+        WireError::ContainerLengthLimitExceeded { limit } => Error::from(ProtocolError::new(
             ProtocolErrorKind::ResourceLimit,
             format!("a reply container exceeds the {limit}-element budget"),
         )),
-        WireError::DepthLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+        WireError::DepthLimitExceeded { limit } => Error::from(ProtocolError::new(
             ProtocolErrorKind::ResourceLimit,
             format!("the reply exceeds the {limit}-level nesting budget"),
         )),
-        WireError::UnknownRetentionLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+        WireError::UnknownRetentionLimitExceeded { limit } => Error::from(ProtocolError::new(
             ProtocolErrorKind::ResourceLimit,
             format!("retained unknown reply fields exceed the {limit}-byte budget"),
         )),
-        WireError::AllocationLimitExceeded { limit } => Error::Protocol(ProtocolError::new(
+        WireError::AllocationLimitExceeded { limit } => Error::from(ProtocolError::new(
             ProtocolErrorKind::ResourceLimit,
             format!("the reply exceeds the {limit}-byte allocation budget"),
         )),
-        WireError::AllocationFailed { what, size } => Error::Protocol(ProtocolError::new(
+        WireError::AllocationFailed { what, size } => Error::from(ProtocolError::new(
             ProtocolErrorKind::ResourceLimit,
             format!("failed to allocate {size} bytes for {what}"),
         )),
-        other => Error::Protocol(ProtocolError::new(
+        other => Error::from(ProtocolError::new(
             ProtocolErrorKind::Malformed,
             other.to_string(),
         )),
@@ -503,20 +499,18 @@ mod tests {
             expected: 1,
             actual: 2,
         });
-        match error {
-            Error::Protocol(error) => {
-                assert_eq!(error.kind(), ProtocolErrorKind::SequenceMismatch);
-            }
-            other => panic!("unexpected error: {other}"),
-        }
+        let protocol = error
+            .protocol_error()
+            .unwrap_or_else(|| panic!("unexpected error: {error}"));
+        assert_eq!(protocol.kind(), ProtocolErrorKind::SequenceMismatch);
     }
 
     #[test]
     fn resource_errors_are_reported_as_resource_limits() {
         let error = map_wire_error(WireError::DepthLimitExceeded { limit: 4 });
-        match error {
-            Error::Protocol(error) => assert_eq!(error.kind(), ProtocolErrorKind::ResourceLimit),
-            other => panic!("unexpected error: {other}"),
-        }
+        let protocol = error
+            .protocol_error()
+            .unwrap_or_else(|| panic!("unexpected error: {error}"));
+        assert_eq!(protocol.kind(), ProtocolErrorKind::ResourceLimit);
     }
 }

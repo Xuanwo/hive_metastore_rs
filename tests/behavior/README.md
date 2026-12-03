@@ -81,10 +81,10 @@ mod lock;
   get-mutate-alter case verifies storage-descriptor columns, bucket count,
   SerDe parameters, and partition parameters survive a real round trip. A
   non-default catalog is exercised on 3.1.3+ through `@catalog#database`; on
-  Hive 2.3 the same request must return `Error::Unsupported` instead of
+  Hive 2.3 the same request must return an `Unsupported` error instead of
   touching the default catalog.
 - Hive 4 conditional `alter_table_req` with matching and mismatched
-  `expectedParameterKey`/`Value`; Hive 3.1 must return `Error::Unsupported`
+  `expectedParameterKey`/`Value`; Hive 3.1 must return an `Unsupported` error
   rather than dropping the condition.
 - Java writes a populated Database and Table, Rust reads and mutates a
   parameter, and Java reads back and verifies every persisted field, including
@@ -93,7 +93,7 @@ mod lock;
   read, listed, altered, and dropped without cross-catalog leakage on Hive
   3.1.3 and 4.0.0.
 - Hive 2.3 rejects every explicit non-default catalog operation with
-  `Error::Unsupported` and leaves the default catalog unchanged.
+  an `Unsupported` error and leaves the default catalog unchanged.
 - On Hive with a non-`hive` configured default, omitted-catalog and explicit
   `"hive"` Database/Table operations, lists, pattern matching, and
   read/modify/write stay in their respective catalogs.

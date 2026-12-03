@@ -235,7 +235,7 @@ async fn assert_round_trip(config: &Config, mechanism: KerberosMechanism, suffix
 }
 
 fn retryable(error: &Error) -> bool {
-    matches!(error, Error::Transport(_) | Error::Timeout(_))
+    error.is_transport() || error.is_timeout()
 }
 
 /// Runs one RPC, retrying while the freshly started server is not ready yet.
@@ -403,8 +403,8 @@ async fn a_stronger_minimum_qop_is_rejected_before_any_rpc() {
     let error = loop_rpc(&client).await;
     assert!(
         matches!(
-            error,
-            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::QualityOfProtection
+            error.auth_error(),
+            Some(auth) if auth.kind() == AuthErrorKind::QualityOfProtection
         ),
         "expected a minimum-QOP rejection, got {error}"
     );
@@ -428,8 +428,8 @@ async fn invalid_keytab_principal_is_rejected() {
     let error = client.get_all_databases().await.unwrap_err();
     assert!(
         matches!(
-            error,
-            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Identity
+            error.auth_error(),
+            Some(auth) if auth.kind() == AuthErrorKind::Identity
         ),
         "expected a credential rejection, got {error}"
     );
@@ -449,8 +449,8 @@ async fn missing_ccache_is_rejected() {
     let error = client.get_all_databases().await.unwrap_err();
     assert!(
         matches!(
-            error,
-            Error::Auth(ref auth) if auth.kind() == AuthErrorKind::Identity
+            error.auth_error(),
+            Some(auth) if auth.kind() == AuthErrorKind::Identity
         ),
         "expected a credential rejection, got {error}"
     );

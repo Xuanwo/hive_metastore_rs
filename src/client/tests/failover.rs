@@ -127,7 +127,7 @@ async fn post_write_drop_is_uncertain_executes_once_and_never_retries() {
         .expect("client");
 
     let error = lock(&client, "lock").await.expect_err("must be uncertain");
-    let Error::UncertainOutcome(uncertain) = error else {
+    let Some(uncertain) = error.uncertain_outcome() else {
         panic!("expected UncertainOutcome, got {error}");
     };
     assert_eq!(uncertain.operation(), "lock");
@@ -156,7 +156,7 @@ async fn framed_post_write_drop_is_uncertain_and_never_retries() {
         .expect("client");
 
     let error = lock(&client, "lock").await.expect_err("must be uncertain");
-    assert!(matches!(error, Error::UncertainOutcome(_)));
+    assert!(error.is_uncertain());
     assert_eq!(primary.write_calls(), 1);
     assert_eq!(secondary.accepts(), 0);
     assert_eq!(secondary.write_calls(), 0);
@@ -179,7 +179,7 @@ async fn write_attempt_timeout_is_uncertain_and_never_retries() {
     let error = write_once(&client, "lock")
         .await
         .expect_err("must be uncertain");
-    let Error::UncertainOutcome(uncertain) = &error else {
+    let Some(uncertain) = error.uncertain_outcome() else {
         panic!("expected UncertainOutcome, got {error}");
     };
     assert_eq!(uncertain.operation(), "write_once");
@@ -204,7 +204,7 @@ async fn overall_deadline_caps_the_last_attempt() {
     let started = Instant::now();
     let error = echo(&client, "nope").await.expect_err("must time out");
     assert!(started.elapsed() < Duration::from_secs(2));
-    assert!(matches!(error, Error::Timeout(_)));
+    assert!(error.is_timeout());
     assert_eq!(primary.accepts(), 1);
     assert_eq!(secondary.accepts(), 1);
 }
@@ -222,13 +222,11 @@ async fn unknown_method_reply_is_definitive_and_reuses_the_connection() {
             .execute::<TestArgs, EchoResult>("unsupported_method", &args("x"), semantics)
             .await
             .expect_err("the server must reject the method");
-        match error {
-            Error::Protocol(error) => {
-                assert_eq!(error.kind(), ProtocolErrorKind::ApplicationException);
-                assert_eq!(error.application_error_code(), Some(1));
-            }
-            other => panic!("expected the original protocol error, got {other}"),
-        }
+        let protocol = error
+            .protocol_error()
+            .unwrap_or_else(|| panic!("expected the original protocol error, got {error}"));
+        assert_eq!(protocol.kind(), ProtocolErrorKind::ApplicationException);
+        assert_eq!(protocol.application_error_code(), Some(1));
     }
 
     // The complete exception reply left the connection protocol-clean, and
@@ -242,7 +240,10 @@ async fn unknown_method_reply_is_definitive_and_reuses_the_connection() {
 #[test]
 fn builder_rejects_empty_endpoints_and_zero_timeouts() {
     let error = Client::builder().build().expect_err("empty endpoints");
-    assert!(matches!(error, Error::Config(ConfigError::NoEndpoints)));
+    assert!(matches!(
+        error.config_error(),
+        Some(ConfigError::NoEndpoints)
+    ));
 
     let error = Client::builder()
         .uri("thrift://localhost:9083")
@@ -250,8 +251,8 @@ fn builder_rejects_empty_endpoints_and_zero_timeouts() {
         .build()
         .expect_err("zero request timeout");
     assert!(matches!(
-        error,
-        Error::Config(ConfigError::ZeroTimeout {
+        error.config_error(),
+        Some(ConfigError::ZeroTimeout {
             field: "request_timeout"
         })
     ));
@@ -277,8 +278,8 @@ async fn sasl_transport_without_sasl_config_fails_before_dialing() {
     // The configuration check runs before TcpStream::connect, so a dead port
     // still reports a local configuration error instead of a transport error.
     assert!(matches!(
-        error,
-        Error::Config(ConfigError::SaslHandshakeRequired)
+        error.config_error(),
+        Some(ConfigError::SaslHandshakeRequired)
     ));
 }
 
@@ -371,7 +372,7 @@ async fn post_probe_write_drop_is_uncertain_and_not_replayed() {
     let error = write_routed(&client, "analytics", "lock", "value")
         .await
         .expect_err("must be uncertain");
-    assert!(matches!(error, Error::UncertainOutcome(_)));
+    assert!(error.is_uncertain());
     assert_eq!(primary.catalogs_calls(), 1);
     assert_eq!(primary.write_calls(), 1);
     assert_eq!(secondary.catalogs_calls(), 0);

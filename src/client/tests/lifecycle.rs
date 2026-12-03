@@ -104,9 +104,8 @@ async fn request_deadline_discards_a_connection_with_an_unread_reply() {
 
     let error = echo(&client, "late").await.expect_err("must time out");
     assert!(matches!(
-        error,
-        crate::error::Error::Timeout(ref timeout)
-            if timeout.stage() == crate::error::TimeoutStage::ReadReply
+        error.timeout_error(),
+        Some(timeout) if timeout.stage() == crate::error::TimeoutStage::ReadReply
     ));
 
     server.set_echo_delay(Duration::ZERO);

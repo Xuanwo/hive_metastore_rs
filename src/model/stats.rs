@@ -37,7 +37,7 @@
 //!
 //! Hive 3 leaves the Hive 4-only optional fields unset. The RPC methods
 //! document which Hive 4 features have a safe Hive 3 equivalent and which
-//! return [`Error::Unsupported`](crate::Error::Unsupported) instead of
+//! return [`Unsupported`] instead of
 //! silently dropping a precondition.
 //!
 //! Unknown fields and unknown [`ColumnStatisticsData`] branches are retained
@@ -50,10 +50,10 @@
 //! | RPC family | Hive 2.3 / 3.x | Hive 4.x |
 //! | --- | --- | --- |
 //! | Legacy single-column reads | Supported. | Supported, but always reads the `hive` engine. |
-//! | `get_table_statistics_req` / `get_partitions_statistics_req` | Supported without `engine` or `validWriteIdList`; a scoped request returns [`Error::Unsupported`](crate::Error::Unsupported) instead of being sent. | Supported, including `engine` and `validWriteIdList`. |
-//! | Legacy updates | Supported without an engine; an explicit engine returns [`Error::Unsupported`](crate::Error::Unsupported). | The inner [`ColumnStatistics::engine`] selects the row, defaulting to Hive's `hive` engine when absent. The RPC carries no write id; for a transactional table the server's outcome depends on `HIVE_TXN_STATS_ENABLED` and the current `COLUMN_STATS_ACCURATE` state. |
-//! | `update_*_column_statistics_req` | Not implemented, so the client returns [`Error::Unsupported`](crate::Error::Unsupported); it never falls back to a legacy update that would drop the precondition. | Supported with `writeId`, `validWriteIdList`, and an engine selected by the inner statistics object or the request builder. |
-//! | Deletes | Supported without an engine; an explicit engine returns [`Error::Unsupported`](crate::Error::Unsupported). | The `engine` argument selects a row. `None` omits the predicate, which is only unambiguous when the column has one engine row; multiple rows make Hive reject the delete. Transactional tables are rejected by HMS because the RPC has no write id. |
+//! | `get_table_statistics_req` / `get_partitions_statistics_req` | Supported without `engine` or `validWriteIdList`; a scoped request returns [`Unsupported`] instead of being sent. | Supported, including `engine` and `validWriteIdList`. |
+//! | Legacy updates | Supported without an engine; an explicit engine returns [`Unsupported`]. | The inner [`ColumnStatistics::engine`] selects the row, defaulting to Hive's `hive` engine when absent. The RPC carries no write id; for a transactional table the server's outcome depends on `HIVE_TXN_STATS_ENABLED` and the current `COLUMN_STATS_ACCURATE` state. |
+//! | `update_*_column_statistics_req` | Not implemented, so the client returns [`Unsupported`]; it never falls back to a legacy update that would drop the precondition. | Supported with `writeId`, `validWriteIdList`, and an engine selected by the inner statistics object or the request builder. |
+//! | Deletes | Supported without an engine; an explicit engine returns [`Unsupported`]. | The `engine` argument selects a row. `None` omits the predicate, which is only unambiguous when the column has one engine row; multiple rows make Hive reject the delete. Transactional tables are rejected by HMS because the RPC has no write id. |
 //!
 //! The Hive 4 `writeId`/`validWriteIdList` fields are modelled and validated,
 //! but the real-server behavior suite covers them only on non-transactional

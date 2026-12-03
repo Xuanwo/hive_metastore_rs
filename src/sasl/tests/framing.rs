@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 use tokio::time::timeout;
 
 use super::support::*;
-use crate::error::{AuthErrorKind, Error, ProtocolErrorKind, TransportStage};
+use crate::error::{AuthErrorKind, ProtocolErrorKind, TransportStage};
 use crate::sasl::{LinkSecurity, Qop, SaslConfig, SaslLimits, SaslTransport};
 
 async fn handshake_with(factory: Arc<MockFactory>, qop: Qop) -> (SaslTransport, DuplexStream) {
@@ -160,9 +160,8 @@ async fn outgoing_message_over_the_limit_fails_before_writing() {
         .expect_err("a message above the frame cap must fail");
     assert!(!err.may_have_sent());
     assert!(matches!(
-        err.error(),
-        Error::Protocol(protocol)
-            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+        err.error().protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
 
     drop(transport);
@@ -201,9 +200,8 @@ async fn mechanism_session_cap_is_honored() {
         .expect_err("the mechanism session cap must be enforced");
     assert!(!err.may_have_sent());
     assert!(matches!(
-        err.error(),
-        Error::Protocol(protocol)
-            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+        err.error().protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
     drop(transport);
     server_task.await.unwrap();
@@ -238,9 +236,8 @@ async fn incoming_oversized_frame_is_rejected_before_allocation() {
         .await
         .expect_err("an oversized frame must fail");
     assert!(matches!(
-        err,
-        Error::Protocol(ref protocol)
-            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+        err.protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
     drop(transport);
     server_task.await.unwrap();
@@ -275,9 +272,8 @@ async fn incoming_negative_frame_is_a_protocol_error() {
         .await
         .expect_err("a negative frame length must fail");
     assert!(matches!(
-        err,
-        Error::Protocol(ref protocol)
-            if protocol.kind() == ProtocolErrorKind::Malformed
+        err.protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::Malformed
     ));
     drop(transport);
     server_task.await.unwrap();
@@ -445,9 +441,8 @@ async fn configured_incoming_plaintext_cap_does_not_use_the_outgoing_cap() {
         .await
         .expect_err("the incoming plaintext cap must be enforced");
     assert!(matches!(
-        err,
-        Error::Protocol(ref protocol)
-            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+        err.protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
     drop(transport);
     server_task.await.unwrap();
@@ -482,9 +477,8 @@ async fn session_incoming_wire_limit_is_checked_before_allocation() {
         .await
         .expect_err("the session incoming wire cap must be enforced");
     assert!(matches!(
-        err,
-        Error::Protocol(ref protocol)
-            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+        err.protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
     drop(transport);
     server_task.await.unwrap();
@@ -527,9 +521,8 @@ async fn local_size_rejection_never_writes() {
         .expect_err("the local size cap must reject the message");
     assert!(!err.may_have_sent());
     assert!(matches!(
-        err.error(),
-        Error::Protocol(protocol)
-            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+        err.error().protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
     assert_eq!(handle.writes(), 0);
 }
@@ -570,9 +563,8 @@ async fn local_protected_size_rejection_never_writes() {
         .expect_err("the protected size cap must reject the message");
     assert!(!err.may_have_sent());
     assert!(matches!(
-        err.error(),
-        Error::Protocol(protocol)
-            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+        err.error().protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
     assert_eq!(handle.writes(), 0);
 }
@@ -594,12 +586,11 @@ async fn prefix_io_failure_may_have_sent() {
         .await
         .expect_err("the injected prefix write failure must fail the send");
     assert!(err.may_have_sent());
-    match err.into_error() {
-        Error::Transport(transport) => {
-            assert_eq!(transport.stage(), TransportStage::Write);
-        }
-        other => panic!("expected a transport error, got {other}"),
-    }
+    let error = err.into_error();
+    let transport = error
+        .transport_error()
+        .unwrap_or_else(|| panic!("expected a transport error, got {error}"));
+    assert_eq!(transport.stage(), TransportStage::Write);
     assert_eq!(handle.writes(), 1);
 }
 
@@ -620,12 +611,8 @@ async fn body_io_failure_may_have_sent() {
         .await
         .expect_err("the injected body write failure must fail the send");
     assert!(err.may_have_sent());
-    match err.error() {
-        Error::Transport(transport) => {
-            assert_eq!(transport.stage(), TransportStage::Write);
-        }
-        other => panic!("expected a transport error, got {other}"),
-    }
+    let transport = err.error().transport_error().expect("transport error");
+    assert_eq!(transport.stage(), TransportStage::Write);
     assert_eq!(handle.writes(), 2);
 }
 
@@ -646,12 +633,8 @@ async fn flush_io_failure_may_have_sent() {
         .await
         .expect_err("the injected flush failure must fail the send");
     assert!(err.may_have_sent());
-    match err.error() {
-        Error::Transport(transport) => {
-            assert_eq!(transport.stage(), TransportStage::Flush);
-        }
-        other => panic!("expected a transport error, got {other}"),
-    }
+    let transport = err.error().transport_error().expect("transport error");
+    assert_eq!(transport.stage(), TransportStage::Flush);
     assert_eq!(handle.writes(), 2);
 }
 
@@ -683,9 +666,8 @@ async fn session_incoming_plaintext_cap_is_enforced() {
         .await
         .expect_err("the session incoming plaintext cap must be enforced");
     assert!(matches!(
-        err,
-        Error::Protocol(ref protocol)
-            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+        err.protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
     drop(transport);
     server_task.await.unwrap();
@@ -713,9 +695,8 @@ async fn configured_protected_size_rejection_never_writes() {
         .expect_err("the configured protected size cap must reject the message");
     assert!(!err.may_have_sent());
     assert!(matches!(
-        err.error(),
-        Error::Protocol(protocol)
-            if protocol.kind() == ProtocolErrorKind::ResourceLimit
+        err.error().protocol_error(),
+        Some(protocol) if protocol.kind() == ProtocolErrorKind::ResourceLimit
     ));
     assert_eq!(handle.writes(), 0);
 }

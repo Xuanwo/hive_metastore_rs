@@ -389,10 +389,9 @@ async fn non_default_partition_calls_probe_catalogs_first() {
         client.get_partition_in("catalog", "analytics", "events", &values),
     );
     assert!(
-        matches!(
-            error.expect_err("Hive 2.3 must reject the catalog"),
-            Error::Unsupported(_)
-        ),
+        error
+            .expect_err("Hive 2.3 must reject the catalog")
+            .is_unsupported(),
         "a non-default partition read must not skip the catalog capability probe"
     );
 }
@@ -468,10 +467,11 @@ async fn partition_names_maps_hive_23_meta_exception() {
     );
     assert!(
         matches!(
-            error,
-            Err(Error::Server(
-                crate::error::ServerError::MetaException { .. }
-            ))
+            &error,
+            Err(error) if matches!(
+                error.server_error(),
+                Some(crate::error::ServerError::MetaException { .. })
+            )
         ),
         "expected Hive's MetaException, got {error:?}"
     );
@@ -487,12 +487,12 @@ fn modern_missing() -> ModernPartitionNamesResult {
 }
 
 fn assert_missing(result: Result<Vec<String>, Error>) {
-    match result {
-        Err(Error::Server(crate::error::ServerError::NoSuchObjectException { message })) => {
-            assert_eq!(message, "Table analytics.events does not exist");
-        }
-        other => panic!("expected NoSuchObjectException, got {other:?}"),
-    }
+    let error = result.expect_err("expected NoSuchObjectException");
+    let Some(crate::error::ServerError::NoSuchObjectException { message }) = error.server_error()
+    else {
+        panic!("expected NoSuchObjectException, got {error:?}");
+    };
+    assert_eq!(message, "Table analytics.events does not exist");
 }
 
 #[tokio::test]
@@ -606,7 +606,15 @@ async fn partition_names_reuses_declared_probe_error_evidence() {
                 .get_partition_names_in("archive", "analytics", "events", -1)
                 .await;
             assert!(
-                matches!(explicit, Err(Error::Server(crate::error::ServerError::MetaException { ref message })) if message == "catalog access denied"),
+                matches!(
+                    &explicit,
+                    Err(error)
+                        if matches!(
+                            error.server_error(),
+                            Some(crate::error::ServerError::MetaException { message })
+                                if message == "catalog access denied"
+                        )
+                ),
                 "{explicit:?}"
             );
             client.get_partition_names("analytics", "events", -1).await
@@ -623,13 +631,12 @@ async fn partition_names_inconclusive_probe_preserves_field_and_message() {
         serve::<GetPartitionNamesArgs, _>(listener, "get_partition_names", modern_missing()),
         client.get_partition_names("analytics", "events", -1),
     );
-    match result {
-        Err(Error::Server(crate::error::ServerError::Unknown { name, message })) => {
-            assert!(name.contains("get_partition_names field 1"), "{name}");
-            assert_eq!(message, "Table analytics.events does not exist");
-        }
-        other => panic!("inconclusive field 1 must be caller-visible, got {other:?}"),
-    }
+    let error = result.expect_err("inconclusive field 1 must be caller-visible");
+    let Some(crate::error::ServerError::Unknown { name, message }) = error.server_error() else {
+        panic!("inconclusive field 1 must be caller-visible, got {error:?}");
+    };
+    assert!(name.contains("get_partition_names field 1"), "{name}");
+    assert_eq!(message, "Table analytics.events does not exist");
 }
 
 #[tokio::test]
@@ -651,7 +658,15 @@ async fn partition_names_field_two_does_not_probe() {
     );
     assert_eq!(args.db_name, "analytics");
     assert!(
-        matches!(result, Err(Error::Server(crate::error::ServerError::MetaException { ref message })) if message == "partition listing failed"),
+        matches!(
+            &result,
+            Err(error)
+                if matches!(
+                    error.server_error(),
+                    Some(crate::error::ServerError::MetaException { message })
+                        if message == "partition listing failed"
+                )
+        ),
         "{result:?}"
     );
 }
@@ -688,7 +703,15 @@ async fn partition_names_post_reply_probe_respects_deadline_without_replay() {
     );
     assert_eq!(args.db_name, "analytics");
     assert!(
-        matches!(result, Err(Error::Server(crate::error::ServerError::Unknown { ref message, .. })) if message == "Table analytics.events does not exist"),
+        matches!(
+            &result,
+            Err(error)
+                if matches!(
+                    error.server_error(),
+                    Some(crate::error::ServerError::Unknown { message, .. })
+                        if message == "Table analytics.events does not exist"
+                )
+        ),
         "an already-answered business reply must survive probe deadline expiry: {result:?}"
     );
 }
@@ -707,8 +730,8 @@ async fn implicit_add_batch_rejects_mixed_catalog_order() {
             .expect_err("mixed implicit catalogs must be rejected before connecting");
         assert!(
             matches!(
-                error,
-                Error::Config(ConfigError::InvalidPartitionBatch { .. })
+                error.config_error(),
+                Some(ConfigError::InvalidPartitionBatch { .. })
             ),
             "{error:?}"
         );
@@ -729,8 +752,8 @@ async fn implicit_alter_batch_rejects_mixed_catalog_order() {
             .expect_err("mixed implicit catalogs must be rejected before connecting");
         assert!(
             matches!(
-                error,
-                Error::Config(ConfigError::InvalidPartitionBatch { .. })
+                error.config_error(),
+                Some(ConfigError::InvalidPartitionBatch { .. })
             ),
             "{error:?}"
         );
@@ -747,8 +770,8 @@ async fn alter_partition_rejects_conflicting_table_identity() {
         .expect_err("a mismatched partition identity must be rejected before connecting");
     assert!(
         matches!(
-            error,
-            Error::Config(ConfigError::InvalidPartitionBatch { .. })
+            error.config_error(),
+            Some(ConfigError::InvalidPartitionBatch { .. })
         ),
         "{error:?}"
     );
@@ -764,8 +787,8 @@ async fn alter_partition_rejects_conflicting_database_identity() {
         .expect_err("a mismatched partition identity must be rejected before connecting");
     assert!(
         matches!(
-            error,
-            Error::Config(ConfigError::InvalidPartitionBatch { .. })
+            error.config_error(),
+            Some(ConfigError::InvalidPartitionBatch { .. })
         ),
         "{error:?}"
     );
@@ -872,12 +895,12 @@ async fn partition_names_modern_field_one_preserves_missing_table() {
         client.get_partition_names_in("archive", "analytics", "events", -1),
     );
     assert_eq!(args.db_name, "@archive#analytics");
-    match actual {
-        Err(Error::Server(crate::error::ServerError::NoSuchObjectException { message })) => {
-            assert_eq!(message, "archive.analytics.events table not found");
-        }
-        other => panic!("expected NoSuchObjectException, got {other:?}"),
-    }
+    let error = actual.expect_err("expected NoSuchObjectException");
+    let Some(crate::error::ServerError::NoSuchObjectException { message }) = error.server_error()
+    else {
+        panic!("expected NoSuchObjectException, got {error:?}");
+    };
+    assert_eq!(message, "archive.analytics.events table not found");
 }
 
 #[tokio::test]
@@ -898,12 +921,11 @@ async fn partition_names_modern_field_two_preserves_meta_exception() {
         ),
         client.get_partition_names_in("archive", "analytics", "events", -1),
     );
-    match actual {
-        Err(Error::Server(crate::error::ServerError::MetaException { message })) => {
-            assert_eq!(message, "catalog backend failure");
-        }
-        other => panic!("expected MetaException, got {other:?}"),
-    }
+    let error = actual.expect_err("expected MetaException");
+    let Some(crate::error::ServerError::MetaException { message }) = error.server_error() else {
+        panic!("expected MetaException, got {error:?}");
+    };
+    assert_eq!(message, "catalog backend failure");
 }
 
 #[tokio::test]
@@ -1002,8 +1024,8 @@ async fn batch_add_rejects_genuinely_distinct_catalogs() {
         .expect_err("distinct catalogs must be rejected before connecting");
     assert!(
         matches!(
-            error,
-            Error::Config(ConfigError::InvalidPartitionBatch { .. })
+            error.config_error(),
+            Some(ConfigError::InvalidPartitionBatch { .. })
         ),
         "{error:?}"
     );

@@ -94,9 +94,10 @@ impl Error {
     /// Returns `true` when a deadline expired while an operation was in
     /// flight.
     ///
-    /// This is `false` for a timeout after request bytes may have been sent:
-    /// that failure is an [`Error::is_uncertain`] outcome because the server
-    /// may have executed the request.
+    /// A timeout after a mutating request may have written bytes is reported
+    /// as an [`Error::is_uncertain`] outcome instead, with the timeout as its
+    /// source. Read-only timeouts, and mutating timeouts before the first
+    /// possible business write, remain top-level timeouts.
     pub fn is_timeout(&self) -> bool {
         matches!(self.inner.as_ref(), ErrorInner::Timeout(_))
     }
@@ -1193,16 +1194,12 @@ mod tests {
             .protocol_error()
             .is_some()
         );
-        assert!(
-            Error::from(AuthError::new(AuthErrorKind::Negotiation, "denied"))
-                .auth_error()
-                .is_some()
-        );
-        assert!(
-            Error::from(TlsError::new(TlsErrorKind::Handshake, "handshake failed"))
-                .tls_error()
-                .is_some()
-        );
+        let auth = Error::from(AuthError::new(AuthErrorKind::Negotiation, "denied"));
+        assert!(auth.is_auth());
+        assert!(auth.auth_error().is_some());
+        let tls = Error::from(TlsError::new(TlsErrorKind::Handshake, "handshake failed"));
+        assert!(tls.is_tls());
+        assert!(tls.tls_error().is_some());
         assert!(
             server(ServerError::MetaException {
                 message: "failed".to_owned(),

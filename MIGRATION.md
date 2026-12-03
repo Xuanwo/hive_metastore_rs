@@ -292,9 +292,11 @@ accessors (`config_error`, `transport_error`, `timeout_error`, `protocol_error`,
 `auth_error`, `tls_error`, `server_error`, `unsupported`, `uncertain_outcome`)
 instead of matching an enum representation. `is_not_found` and
 `is_already_exists` classify the typed server exceptions for common caller
-branches. Predicates never inspect message text, and a post-send timeout is an
-uncertain outcome rather than a plain timeout. `Display` and `source()` still
-expose the category and the underlying error.
+branches. Predicates never inspect message text. A timeout after a mutating
+request may have written bytes is an uncertain outcome rather than a plain
+timeout, with the timeout as its source; read-only timeouts and mutating
+timeouts before the first possible write remain typed timeouts. `Display` and
+`source()` still expose the category and the underlying error.
 
 ## RPC coverage
 

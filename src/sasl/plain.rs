@@ -61,6 +61,24 @@ impl PlainMechanism {
         self.allow_plaintext_credentials = allow;
         self
     }
+
+    /// Validates the PLAIN credentials that will be sent on the connection.
+    ///
+    /// This is the same check that session creation performs, evaluated
+    /// before a client is built or a direct [`SaslTransport`] dials.
+    ///
+    /// [`SaslTransport`]: crate::sasl::SaslTransport
+    fn validate_credentials(&self) -> Result<(), Error> {
+        if self.username.is_empty() {
+            return Err(identity_error("PLAIN requires a non-empty username"));
+        }
+        check_component("username", &self.username)?;
+        check_component("credential", &self.credential)?;
+        if let Some(authorization_id) = &self.authorization_id {
+            check_component("authorization id", authorization_id)?;
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Debug for PlainMechanism {
@@ -98,15 +116,12 @@ impl SaslMechanismFactory for PlainMechanism {
         !self.allow_plaintext_credentials
     }
 
+    fn validate_config(&self) -> Result<(), Error> {
+        self.validate_credentials()
+    }
+
     fn create_session(&self, _host: &str) -> Result<Box<dyn SaslSession>, Error> {
-        if self.username.is_empty() {
-            return Err(identity_error("PLAIN requires a non-empty username"));
-        }
-        check_component("username", &self.username)?;
-        check_component("credential", &self.credential)?;
-        if let Some(authorization_id) = &self.authorization_id {
-            check_component("authorization id", authorization_id)?;
-        }
+        self.validate_credentials()?;
 
         let mut response = Vec::with_capacity(
             self.authorization_id.as_ref().map_or(0, String::len)

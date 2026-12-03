@@ -398,3 +398,75 @@ async fn framed_missing_result_keeps_method_diagnostic() {
         WireError::MissingResult { method } if method == "get_outer"
     ));
 }
+
+fn encode_error<T: ThriftValue>(value: &T, config: WireConfig) -> Result<(), WireError> {
+    let mut encoder = TBinaryEncoder::new(config);
+    value.encode(&mut encoder)
+}
+
+fn depth_fixture(inner: Option<Inner>, inners: Option<Vec<Inner>>) -> Outer {
+    Outer {
+        id: "outer".to_owned(),
+        inner,
+        inners,
+        tags: None,
+        by_name: None,
+        kind: None,
+        numbers: None,
+        payload: None,
+        ratio: None,
+        big: None,
+        ints: None,
+        choice: None,
+        unknown_fields: Default::default(),
+    }
+}
+
+#[test]
+fn encode_depth_budget_counts_structs_and_containers() {
+    let inner = Inner {
+        name: "inner".to_owned(),
+        value: None,
+        flag: None,
+        unknown_fields: Default::default(),
+    };
+
+    let mut flat = config();
+    flat.max_depth = 1;
+    encode_error(&depth_fixture(None, None), flat).expect("a flat struct is one scope");
+
+    let mut one_scope = config();
+    one_scope.max_depth = 1;
+    let error = encode_error(&depth_fixture(Some(inner.clone()), None), one_scope).unwrap_err();
+    assert!(matches!(error, WireError::DepthLimitExceeded { limit: 1 }));
+
+    let mut one_scope = config();
+    one_scope.max_depth = 1;
+    let error =
+        encode_error(&depth_fixture(None, Some(vec![inner.clone()])), one_scope).unwrap_err();
+    assert!(matches!(error, WireError::DepthLimitExceeded { limit: 1 }));
+
+    let mut two_scopes = config();
+    two_scopes.max_depth = 2;
+    encode_error(&depth_fixture(Some(inner.clone()), None), two_scopes)
+        .expect("a struct and its nested struct fit two scopes");
+
+    let mut with_ints = depth_fixture(None, None);
+    with_ints.ints = Some(vec![1, 2, 3]);
+    let mut two_scopes = config();
+    two_scopes.max_depth = 2;
+    encode_error(&with_ints, two_scopes).expect("a struct and its list fit two scopes");
+
+    // A list element is another scope, so nested struct plus list plus element
+    // needs three.
+    let mut two_scopes = config();
+    two_scopes.max_depth = 2;
+    let error =
+        encode_error(&depth_fixture(None, Some(vec![inner.clone()])), two_scopes).unwrap_err();
+    assert!(matches!(error, WireError::DepthLimitExceeded { limit: 2 }));
+
+    let mut three_scopes = config();
+    three_scopes.max_depth = 3;
+    encode_error(&depth_fixture(None, Some(vec![inner])), three_scopes)
+        .expect("a struct, its list, and an element fit three scopes");
+}

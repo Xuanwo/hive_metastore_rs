@@ -62,6 +62,7 @@ where
             key.encode(encoder)?;
             value.encode(encoder)?;
         }
+        encoder.map_end();
         Ok(())
     }
 
@@ -112,6 +113,7 @@ where
         for value in self {
             value.encode(encoder)?;
         }
+        encoder.set_end();
         Ok(())
     }
 

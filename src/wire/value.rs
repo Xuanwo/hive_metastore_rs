@@ -128,6 +128,7 @@ impl<T: ThriftValue> ThriftValue for Vec<T> {
         for value in self {
             value.encode(encoder)?;
         }
+        encoder.list_end();
         Ok(())
     }
 

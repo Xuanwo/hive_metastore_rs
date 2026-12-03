@@ -1,7 +1,7 @@
 //! Client builder configuration and fail-fast validation.
 
 use crate::client::{Client, Endpoint};
-use crate::error::ConfigError;
+use crate::error::{AuthErrorKind, ConfigError, Error};
 use crate::sasl::{PlainMechanism, SaslConfig, SaslLimits};
 use crate::transport::{AuthMode, Framing, TransportConfig};
 
@@ -208,6 +208,83 @@ fn plain_with_explicit_plaintext_opt_in_builds() {
         .expect("the mechanism explicitly allows plaintext credentials");
 }
 
+#[test]
+fn plain_with_an_empty_username_fails_build() {
+    let sasl =
+        SaslConfig::new(PlainMechanism::new("", "secret").with_allow_plaintext_credentials(true));
+    let error = Client::builder()
+        .uri(URI)
+        .sasl(sasl)
+        .build()
+        .expect_err("PLAIN requires a non-empty username");
+    assert_eq!(
+        error.auth_error().expect("auth error").kind(),
+        AuthErrorKind::Identity
+    );
+}
+
+#[test]
+fn plain_with_a_nul_credential_fails_build() {
+    let sasl = SaslConfig::new(
+        PlainMechanism::new("alice", "sec\0ret").with_allow_plaintext_credentials(true),
+    );
+    let error = Client::builder()
+        .uri(URI)
+        .sasl(sasl)
+        .build()
+        .expect_err("PLAIN components must not contain a NUL byte");
+    assert_eq!(
+        error.auth_error().expect("auth error").kind(),
+        AuthErrorKind::Identity
+    );
+}
+
+#[test]
+fn invalid_mechanism_name_fails_build() {
+    use crate::sasl::{SaslMechanismFactory, SaslSession};
+
+    struct BadName;
+
+    impl SaslMechanismFactory for BadName {
+        fn mechanism_name(&self) -> &str {
+            "PLAIN WITH SPACE"
+        }
+
+        fn create_session(&self, _host: &str) -> Result<Box<dyn SaslSession>, Error> {
+            unreachable!("the invalid mechanism name is rejected before session creation")
+        }
+    }
+
+    let error = Client::builder()
+        .uri(URI)
+        .sasl(SaslConfig::new(BadName))
+        .build()
+        .expect_err("a SASL mechanism name must be a valid TSASL token");
+    assert_eq!(
+        error.auth_error().expect("auth error").kind(),
+        AuthErrorKind::UnsupportedMechanism
+    );
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn malformed_tls_root_fails_transport_validation() {
+    use rustls::pki_types::CertificateDer;
+
+    use crate::error::TlsErrorKind;
+    use crate::transport::TlsConfig;
+
+    let tls = TlsConfig::new().with_root_certificate(CertificateDer::from(vec![0x30, 0x00]));
+    let error = TransportConfig::builder()
+        .tls(tls)
+        .build()
+        .expect_err("a root that rustls cannot parse is a static config error");
+    assert_eq!(
+        error.tls_error().expect("TLS error").kind(),
+        TlsErrorKind::Configuration
+    );
+}
+
 #[cfg(feature = "tls")]
 #[test]
 fn plain_with_tls_builds_without_dialing_or_selecting_a_provider() {
@@ -215,9 +292,10 @@ fn plain_with_tls_builds_without_dialing_or_selecting_a_provider() {
 
     use crate::transport::TlsConfig;
 
-    // Build validation only checks that a root is configured. Parsing or
-    // verifying the certificate belongs to the TLS handshake.
-    let tls = TlsConfig::new().with_root_certificate(CertificateDer::from(vec![0x30, 0x00]));
+    let certified = rcgen::generate_simple_self_signed(["localhost".to_owned()])
+        .expect("self-signed test certificate");
+    let tls =
+        TlsConfig::new().with_root_certificate(CertificateDer::from(certified.cert.der().to_vec()));
     let transport = TransportConfig::builder()
         .tls(tls)
         .build()

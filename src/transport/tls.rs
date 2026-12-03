@@ -160,6 +160,13 @@ impl TlsConfig {
         self.client_identity.as_ref()
     }
 
+    /// Validates the TLS configuration without opening a connection.
+    ///
+    /// This checks every value that can be verified locally: at least one root
+    /// certificate, a parsable trust anchor for each root, and a non-empty
+    /// client certificate chain when mTLS is configured. Server certificate
+    /// verification remains part of the TLS handshake, where the peer and the
+    /// endpoint host are known.
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if self.roots.is_empty() {
             return Err(Error::from(ConfigError::MissingTlsRoots));
@@ -169,12 +176,14 @@ impl TlsConfig {
                 return Err(Error::from(ConfigError::MissingClientCertificate));
             }
         }
+        // Parsing the trust anchors here reports a malformed root at client
+        // build time instead of the first RPC. The parsed store is discarded;
+        // the handshake still builds its own store from the configured roots.
+        self.root_store()?;
         Ok(())
     }
 
-    pub(crate) fn client_config(&self) -> Result<Arc<ClientConfig>, Error> {
-        let provider = self.crypto_provider()?;
-
+    fn root_store(&self) -> Result<RootCertStore, Error> {
         let mut roots = RootCertStore::empty();
         for certificate in &self.roots {
             roots.add(certificate.clone()).map_err(|err| {
@@ -187,6 +196,12 @@ impl TlsConfig {
                 )
             })?;
         }
+        Ok(roots)
+    }
+
+    pub(crate) fn client_config(&self) -> Result<Arc<ClientConfig>, Error> {
+        let provider = self.crypto_provider()?;
+        let roots = self.root_store()?;
 
         let builder = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

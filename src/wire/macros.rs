@@ -128,6 +128,7 @@ macro_rules! thrift_struct {
                 &self,
                 encoder: &mut $crate::wire::TBinaryEncoder,
             ) -> Result<(), $crate::wire::WireError> {
+                encoder.enter_struct()?;
                 #[allow(unused_mut)]
                 let mut last_id: Option<i16> = None;
                 $(
@@ -150,7 +151,9 @@ macro_rules! thrift_struct {
                     Some(field_id) => self.unknown_fields.encode_after(field_id, encoder)?,
                     None => self.unknown_fields.encode_all(encoder)?,
                 }
-                encoder.field_stop()
+                encoder.field_stop()?;
+                encoder.leave_struct();
+                Ok(())
             }
 
             #[allow(clippy::collapsible_match)]
@@ -271,6 +274,7 @@ macro_rules! thrift_union {
                 &self,
                 encoder: &mut $crate::wire::TBinaryEncoder,
             ) -> Result<(), $crate::wire::WireError> {
+                encoder.enter_struct()?;
                 let known = self.known_count();
                 if known == 0 {
                     if self.unknown_fields.len() != 1 {
@@ -286,7 +290,9 @@ macro_rules! thrift_union {
                         });
                     }
                     self.unknown_fields.encode_all(encoder)?;
-                    return encoder.field_stop();
+                    encoder.field_stop()?;
+                    encoder.leave_struct();
+                    return Ok(());
                 }
                 if known != 1 {
                     return Err($crate::wire::WireError::AmbiguousUnion {
@@ -303,7 +309,9 @@ macro_rules! thrift_union {
                         value.encode(encoder)?;
                     }
                 )*
-                encoder.field_stop()
+                encoder.field_stop()?;
+                encoder.leave_struct();
+                Ok(())
             }
 
             #[allow(clippy::collapsible_match)]
@@ -491,6 +499,7 @@ macro_rules! thrift_result {
                 &self,
                 encoder: &mut $crate::wire::TBinaryEncoder,
             ) -> Result<(), $crate::wire::WireError> {
+                encoder.enter_struct()?;
                 $(
                     if let Some(value) = &self.success {
                         encoder.field_begin(
@@ -522,7 +531,9 @@ macro_rules! thrift_result {
                 } else {
                     self.unknown_fields.encode_all(encoder)?;
                 }
-                encoder.field_stop()
+                encoder.field_stop()?;
+                encoder.leave_struct();
+                Ok(())
             }
 
             #[allow(clippy::collapsible_match)]

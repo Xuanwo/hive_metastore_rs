@@ -93,7 +93,7 @@ The catalog name is encoded as `@<catalog>#<database>` for the legacy string-add
 
 `TransportConfig` selects framing and optional TLS. SASL mode is selected by `ClientBuilder::sasl`, which is the single source of the client's authentication mode, so callers do not also set `AuthMode::Sasl` on the transport. `AuthMode` remains available to applications that use `Transport` or `SaslTransport` directly. SASL is mutually exclusive with `TFramedTransport`, because the SASL handshake runs on the raw byte stream and post-handshake records carry their own framing.
 
-`ClientBuilder::build` validates every statically known authentication and transport constraint before dialing: framed transport plus SASL, `set_ugi` plus SASL, a SASL transport without `SaslConfig`, zero SASL limits, and a mechanism that requires TLS without a TLS transport. A client with a config error never opens a socket.
+`ClientBuilder::build` validates every statically known authentication and transport constraint before dialing: framed transport plus SASL, `set_ugi` plus SASL, a SASL transport without `SaslConfig`, zero SASL limits, unparsable TLS roots, PLAIN credentials that cannot be encoded, and a mechanism that requires TLS without a TLS transport. The same static checks run when `Transport` or `SaslTransport` is used directly. A client with a config error never opens a socket.
 
 SASL `PLAIN` is built into the core crate. It requires a trusted TLS connection unless the caller explicitly opts in to plaintext credentials:
 
@@ -130,7 +130,7 @@ let client = Client::builder()
 # }
 ```
 
-The limits apply to every encoded request and decoded reply, including connection setup. The defaults bound one message to 64 MiB, one field to 16 MiB, one container to 1,000,000 elements, nesting to 64 levels, decode allocation to 64 MiB, and retained unknown fields to 4 MiB.
+The limits apply to every encoded request and decoded reply, including connection setup. Message size, field size, container length, and nesting apply in both directions; decode allocation and retained unknown fields apply only while decoding. The defaults bound one message to 64 MiB, one field to 16 MiB, one container to 1,000,000 elements, nesting to 64 levels, decode allocation to 64 MiB, and retained unknown fields to 4 MiB.
 
 The `tls` feature adds rustls-based TLS and mTLS. It deliberately does not enable a crypto provider, so the default dependency graph stays free of C and assembly code. Select a provider with `TlsConfig::with_crypto_provider` or install a rustls process default.
 

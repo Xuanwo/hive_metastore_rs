@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::{ConfigError, Error, TimeoutError, TimeoutStage, UncertainOutcome, Unsupported};
 use crate::sasl::SaslConfig;
-use crate::transport::{AuthMode, Framing, TransportConfig};
+use crate::transport::{AuthMode, TransportConfig};
 use crate::wire::{MessageType, Reply, ThriftResult, ThriftValue, WireConfig, encode_message};
 
 use connection::{Connection, map_encode_error};
@@ -472,13 +472,7 @@ fn build_builtin_connector(
     transport.validate()?;
     match sasl {
         Some(sasl) => {
-            sasl.validate()?;
-            if transport.framing() == Framing::Framed {
-                return Err(Error::from(ConfigError::SaslWithFramedTransport));
-            }
-            if sasl.requires_confidential_transport() && !transport.is_confidential() {
-                return Err(Error::from(ConfigError::SaslRequiresTls));
-            }
+            crate::sasl::validate_transport_policy(&transport, &sasl)?;
             Ok(Arc::new(SaslConnector::new(
                 transport.with_auth(AuthMode::Sasl),
                 sasl,

@@ -15,6 +15,7 @@ use super::value::ThriftValue;
 pub(crate) struct TBinaryEncoder {
     buf: Vec<u8>,
     config: WireConfig,
+    depth: usize,
 }
 
 impl TBinaryEncoder {
@@ -22,6 +23,7 @@ impl TBinaryEncoder {
         Self {
             buf: Vec::new(),
             config,
+            depth: 0,
         }
     }
 
@@ -39,14 +41,23 @@ impl TBinaryEncoder {
     }
 
     pub(crate) fn list_begin(&mut self, element: WireType, len: usize) -> Result<(), WireError> {
+        self.enter_container()?;
         self.check_container_len(len)?;
         self.write_u8(element.as_u8())?;
         self.write_i32_len(len, "container")?;
         Ok(())
     }
 
+    pub(crate) fn list_end(&mut self) {
+        self.leave_container();
+    }
+
     pub(crate) fn set_begin(&mut self, element: WireType, len: usize) -> Result<(), WireError> {
         self.list_begin(element, len)
+    }
+
+    pub(crate) fn set_end(&mut self) {
+        self.list_end();
     }
 
     pub(crate) fn map_begin(
@@ -55,10 +66,41 @@ impl TBinaryEncoder {
         value: WireType,
         len: usize,
     ) -> Result<(), WireError> {
+        self.enter_container()?;
         self.check_container_len(len)?;
         self.write_u8(key.as_u8())?;
         self.write_u8(value.as_u8())?;
         self.write_i32_len(len, "map")?;
+        Ok(())
+    }
+
+    pub(crate) fn map_end(&mut self) {
+        self.leave_container();
+    }
+
+    pub(crate) fn enter_struct(&mut self) -> Result<(), WireError> {
+        self.enter_nested()
+    }
+
+    pub(crate) fn leave_struct(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn enter_container(&mut self) -> Result<(), WireError> {
+        self.enter_nested()
+    }
+
+    fn leave_container(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn enter_nested(&mut self) -> Result<(), WireError> {
+        if self.depth >= self.config.max_depth {
+            return Err(WireError::DepthLimitExceeded {
+                limit: self.config.max_depth,
+            });
+        }
+        self.depth += 1;
         Ok(())
     }
 

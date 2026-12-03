@@ -9,14 +9,14 @@
 //! The defaults match the internal wire engine and are suitable for ordinary
 //! HMS payloads:
 //!
-//! | Limit | Default |
-//! | --- | --- |
-//! | `max_message_bytes` | 64 MiB |
-//! | `max_field_bytes` | 16 MiB |
-//! | `max_container_len` | 1,000,000 |
-//! | `max_depth` | 64 |
-//! | `max_allocated_bytes` | 64 MiB |
-//! | `max_unknown_bytes` | 4 MiB |
+//! | Limit | Default | Applied to |
+//! | --- | --- | --- |
+//! | `max_message_bytes` | 64 MiB | Encode and decode |
+//! | `max_field_bytes` | 16 MiB | Encode and decode |
+//! | `max_container_len` | 1,000,000 | Encode and decode |
+//! | `max_depth` | 64 | Encode and decode |
+//! | `max_allocated_bytes` | 64 MiB | Decode only |
+//! | `max_unknown_bytes` | 4 MiB | Decode only |
 
 use crate::wire::WireConfig;
 use crate::wire::{
@@ -71,8 +71,8 @@ impl WireLimits {
 
     /// Sets the maximum bytes of one encoded request or decoded reply.
     ///
-    /// The budget covers the complete Thrift envelope and payload in both
-    /// directions.
+    /// Applies in both directions: the encoder bounds its output buffer and
+    /// the decoder bounds the bytes it reads.
     pub fn with_max_message_bytes(mut self, max_message_bytes: usize) -> Self {
         self.max_message_bytes = max_message_bytes;
         self
@@ -86,6 +86,10 @@ impl WireLimits {
 
     /// Sets the maximum encoded size of one field, string, binary value, or
     /// retained unknown field.
+    ///
+    /// Applies in both directions: the decoder bounds each field value and the
+    /// encoder rejects an oversized string, binary value, or retained raw
+    /// field.
     pub fn with_max_field_bytes(mut self, max_field_bytes: usize) -> Self {
         self.max_field_bytes = max_field_bytes;
         self
@@ -97,6 +101,10 @@ impl WireLimits {
     }
 
     /// Sets the maximum number of elements in one list, set, or map.
+    ///
+    /// Applies in both directions: the decoder rejects an oversized wire
+    /// length and the encoder rejects an oversized container before writing
+    /// its header.
     pub fn with_max_container_len(mut self, max_container_len: usize) -> Self {
         self.max_container_len = max_container_len;
         self
@@ -108,6 +116,9 @@ impl WireLimits {
     }
 
     /// Sets the maximum struct and container nesting depth.
+    ///
+    /// Applies in both directions: the decoder rejects a message that nests
+    /// deeper than this, and the encoder rejects a request that would.
     pub fn with_max_depth(mut self, max_depth: usize) -> Self {
         self.max_depth = max_depth;
         self
@@ -122,9 +133,9 @@ impl WireLimits {
     /// Sets the maximum bytes materialized in memory while decoding one
     /// message.
     ///
-    /// This is separate from [`Self::max_message_bytes`]: a framed payload can
-    /// bound its wire bytes without also bounding the Rust values decoded from
-    /// them.
+    /// Applies to decoding only. This is separate from
+    /// [`Self::max_message_bytes`]: a framed payload can bound its wire bytes
+    /// without also bounding the Rust values decoded from them.
     pub fn with_max_allocated_bytes(mut self, max_allocated_bytes: usize) -> Self {
         self.max_allocated_bytes = max_allocated_bytes;
         self
@@ -137,7 +148,9 @@ impl WireLimits {
 
     /// Sets the maximum retained unknown-field storage for one message.
     ///
-    /// The budget is shared by every nested struct and union in the message.
+    /// Applies to decoding only: unknown fields are captured while reading a
+    /// reply. The budget is shared by every nested struct and union in the
+    /// message.
     pub fn with_max_unknown_bytes(mut self, max_unknown_bytes: usize) -> Self {
         self.max_unknown_bytes = max_unknown_bytes;
         self

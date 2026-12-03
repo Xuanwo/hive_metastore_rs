@@ -2,9 +2,11 @@
 
 use crate::client::WireLimits;
 use crate::error::{Error, ProtocolErrorKind};
+use crate::model::Database;
 use crate::transport::Framing;
 
 use super::fake::FakeHms;
+use super::write_once;
 use super::{builder, echo};
 
 fn resource_limit(error: &Error) -> &crate::error::ProtocolError {
@@ -52,6 +54,59 @@ async fn custom_wire_limits_apply_to_decoded_replies() {
         .expect_err("the reply container exceeds the configured element budget");
     let error = resource_limit(&error);
     assert!(error.message().contains("container"));
+}
+
+#[tokio::test]
+async fn outgoing_field_budget_is_classified_as_a_resource_limit() {
+    let server = FakeHms::start(Framing::Buffered).await;
+    let client = builder(&[&server.uri()])
+        .wire_limits(WireLimits::default().with_max_field_bytes(24))
+        .build()
+        .expect("client");
+
+    let error = write_once(&client, &"x".repeat(25))
+        .await
+        .expect_err("the request field exceeds the configured field budget");
+    let error = resource_limit(&error);
+    assert!(error.message().contains("request field"));
+    assert_eq!(server.write_calls(), 0, "no request may be written");
+}
+
+#[tokio::test]
+async fn outgoing_container_budget_is_classified_as_a_resource_limit() {
+    let server = FakeHms::start(Framing::Buffered).await;
+    let client = builder(&[&server.uri()])
+        .wire_limits(WireLimits::default().with_max_container_len(2))
+        .build()
+        .expect("client");
+    let database = Database::builder("analytics")
+        .parameter("a", "1")
+        .parameter("b", "2")
+        .parameter("c", "3")
+        .build();
+
+    let error = client
+        .create_database(&database)
+        .await
+        .expect_err("the request container exceeds the configured element budget");
+    let error = resource_limit(&error);
+    assert!(error.message().contains("request container"));
+}
+
+#[tokio::test]
+async fn outgoing_depth_budget_is_classified_as_a_resource_limit() {
+    let server = FakeHms::start(Framing::Buffered).await;
+    let client = builder(&[&server.uri()])
+        .wire_limits(WireLimits::default().with_max_depth(0))
+        .build()
+        .expect("client");
+
+    let error = write_once(&client, "hello")
+        .await
+        .expect_err("the request struct exceeds the configured nesting budget");
+    let error = resource_limit(&error);
+    assert!(error.message().contains("nesting"));
+    assert_eq!(server.write_calls(), 0, "no request may be written");
 }
 
 #[test]

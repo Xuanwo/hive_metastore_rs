@@ -80,15 +80,18 @@ An omitted catalog and an explicit `"hive"` are different requests. Default conv
 client.get_database("analytics").await?;
 
 // Explicit: always targets the catalog named "hive".
-let hive = client.catalog("hive");
+let hive = client.catalog("hive")?;
 hive.get_database("analytics").await?;
 # Ok(())
 # }
 ```
 
-The handle borrows the client and shares its connection pool, so keep one per
-named catalog rather than building it per call. It exposes the database, table,
-partition, and column-statistics RPCs, while catalog CRUD stays on `Client`.
+The handle owns a clone of the client and shares its connection pool, so it is
+cheap to keep and `'static`: store it in a struct or move it into a spawned
+task. Building one validates the name, so an empty name, a name containing `#`,
+or a name starting with `@` fails with `ConfigError::InvalidCatalogRoute`
+rather than on the first RPC. The handle exposes the database, table, partition,
+and column-statistics RPCs, while catalog CRUD stays on `Client`.
 
 Database and Table objects read back from a catalog carry `catalog_name` /
 `cat_name`. The default convenience methods honor those fields, so a
@@ -96,7 +99,7 @@ read/modify/write cycle stays in its own catalog. A catalog handle rejects an
 object whose embedded catalog disagrees with it before any request is sent, and
 adds its own catalog to an object that omitted one.
 
-| Request | Omitted catalog | Explicit catalog (`client.catalog(name)`) |
+| Request | Omitted catalog | Explicit catalog (`client.catalog(name)?`) |
 | --- | --- | --- |
 | `create_catalog`, `get_catalog`, `get_catalogs`, `alter_catalog`, `drop_catalog` | N/A | Hive 3.1.3+/4.x native RPCs; Hive 2.3 returns `Unsupported` |
 | `create_database` | No `catalogName` | `Database.catalogName` |
@@ -125,7 +128,7 @@ iterator of `AsRef<str>`, so a literal slice needs no `Vec<String>`:
 ```rust,no_run
 # async fn example(client: &hive_metastore::Client) -> Result<(), hive_metastore::Error> {
 let partition = client
-    .catalog("hive")
+    .catalog("hive")?
     .get_partition("analytics", "events", ["2026-12-02"])
     .await?;
 println!("{}", partition.table_name);
@@ -223,7 +226,7 @@ Hive 2.3 exercises the non-transactional table-statistics update and read agains
 
 ## Errors, retries, and failover
 
-`Error` is a compact, opaque error with one typed payload: configuration (`ConfigError`), transport (`TransportError`), timeout (`TimeoutError`), protocol (`ProtocolError`), authentication (`AuthError`), TLS (`TlsError`), a typed HMS server exception (`ServerError`), unsupported behavior (`Unsupported`), or an uncertain write outcome (`UncertainOutcome`). Inspect it with the category predicates and typed accessors such as `Error::server_error()` and `Error::is_uncertain()`. `Error::is_not_found()` and `Error::is_already_exists()` cover the common server-exception branches without inspecting message text.
+`Error` is a compact, opaque error with one typed payload: configuration (`ConfigError`), transport (`TransportError`), timeout (`TimeoutError`), protocol (`ProtocolError`), authentication (`AuthError`), TLS (`TlsError`), a typed HMS server exception (`ServerError`), unsupported behavior (`Unsupported`), or an uncertain write outcome (`UncertainOutcome`). Inspect it with the category predicates and typed accessors such as `Error::server_error()` and `Error::is_uncertain()`. `Error::is_not_found()` and `Error::is_already_exists()` cover the common server-exception branches without inspecting message text. `UncertainOutcome::error()` exposes the typed cause of an uncertain write, so callers can distinguish a timeout from a transport failure without downcasting the error chain.
 
 A declared HMS exception keeps its IDL variant name, for example `ServerError::NoSuchObjectException`, and is available through `Error::server_error()`.
 

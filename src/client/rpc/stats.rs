@@ -793,7 +793,7 @@ impl Client {
     }
 }
 
-impl CatalogClient<'_> {
+impl CatalogClient {
     /// Reads one column's table-level statistics from this handle's catalog
     /// through the legacy `get_table_column_statistics` RPC.
     ///

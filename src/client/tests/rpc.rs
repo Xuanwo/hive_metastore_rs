@@ -678,7 +678,7 @@ async fn scoped_statistics_read_fails_over_from_hive3_to_hive4() {
 async fn scoped_get_table_sends_the_catalog_in_the_request() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
-    let spark = client.catalog("spark");
+    let spark = client.catalog("spark").expect("catalog handle");
 
     let (args, table) = tokio::join!(
         serve_after_catalog_probe::<GetTableReqArgs, _>(
@@ -704,7 +704,7 @@ async fn scoped_get_table_sends_the_catalog_in_the_request() {
 async fn scoped_create_table_fills_an_omitted_catalog() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
-    let spark = client.catalog("spark");
+    let spark = client.catalog("spark").expect("catalog handle");
     let table = table();
 
     let (args, result) = tokio::join!(
@@ -724,7 +724,7 @@ async fn scoped_create_table_fills_an_omitted_catalog() {
 async fn scoped_create_table_keeps_the_catalog_the_caller_named() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
-    let spark = client.catalog("spark");
+    let spark = client.catalog("spark").expect("catalog handle");
     let mut table = table();
     table.cat_name = Some("spark".to_owned());
 
@@ -750,6 +750,7 @@ async fn scoped_create_table_rejects_a_mismatched_catalog_before_connecting() {
 
     let error = client
         .catalog("spark")
+        .expect("catalog handle")
         .create_table(&table)
         .await
         .expect_err("a table that names another catalog must be rejected");
@@ -766,7 +767,7 @@ async fn scoped_create_table_rejects_a_mismatched_catalog_before_connecting() {
 async fn scoped_table_objects_accept_literal_names() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
-    let spark = client.catalog("spark");
+    let spark = client.catalog("spark").expect("catalog handle");
 
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<GetTableObjectsByNameArgs, _>(
@@ -788,7 +789,7 @@ async fn scoped_table_objects_accept_literal_names() {
 async fn scoped_table_statistics_fills_an_omitted_catalog() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
-    let spark = client.catalog("spark");
+    let spark = client.catalog("spark").expect("catalog handle");
     let request = TableStatsRequest::new("analytics", "events", vec!["id".to_owned()]);
 
     let (args, result) = tokio::join!(
@@ -808,7 +809,7 @@ async fn scoped_table_statistics_fills_an_omitted_catalog() {
 async fn scoped_statistics_update_fills_each_nested_catalog() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
-    let spark = client.catalog("spark");
+    let spark = client.catalog("spark").expect("catalog handle");
     let request = SetPartitionsStatsRequest::new(column_statistics());
 
     let (args, result) = tokio::join!(
@@ -841,6 +842,7 @@ async fn scoped_statistics_update_rejects_a_mismatched_nested_catalog() {
 
     let error = client
         .catalog("spark")
+        .expect("catalog handle")
         .update_table_column_statistics_req(&request)
         .await
         .expect_err("a statistics object that names another catalog must be rejected");

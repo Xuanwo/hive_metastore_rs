@@ -52,11 +52,12 @@ instead of pooling a possibly desynchronized stream.
 
 Catalog routing is a separate axis. `Client` sends the request exactly as the
 caller built it and therefore addresses the server's configured default
-catalog, or the catalog embedded in the object. `Client::catalog(name)` scopes
+catalog, or the catalog embedded in the object. `Client::catalog(name)?` scopes
 database, table, partition, and statistics RPCs to one explicit catalog. The
-legacy string-addressed RPCs encode that scope as `@catalog#database`; the
-typed RPCs use their own catalog field. An omitted catalog and an explicit
-`"hive"` catalog are different requests.
+handle owns a clone of the client, so it is `'static`, and it validates the
+name when it is built. The legacy string-addressed RPCs encode that scope as
+`@catalog#database`; the typed RPCs use their own catalog field. An omitted
+catalog and an explicit `"hive"` catalog are different requests.
 
 ## Wire codec and unknown-field fidelity
 

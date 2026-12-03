@@ -63,7 +63,9 @@ thrift_struct! {
     /// `num_txns` transactions are opened atomically. Hive rejects a
     /// non-positive value. `repl_policy` and `repl_src_txn_ids` are used by
     /// replication; leave them unset for ordinary transactions. `txn_type` is
-    /// a Hive 4 addition and is not encoded when unset.
+    /// a Hive 4 addition and is not encoded when unset. Hive 2.3.7, 3.1.3, and
+    /// 4.0.0 do not persist `agent_info` with the transaction or return it
+    /// from open transaction info.
     #[derive(Default)]
     #[non_exhaustive]
     pub struct OpenTxnRequest {
@@ -126,6 +128,10 @@ impl OpenTxnRequestBuilder {
     }
 
     /// Sets the optional agent description.
+    ///
+    /// Hive 2.3.7, 3.1.3, and 4.0.0 do not persist this field with the opened
+    /// transactions or return it from open transaction info, so it cannot
+    /// identify the IDs assigned by a lost `open_txns` response.
     pub fn agent_info(mut self, agent_info: impl Into<String>) -> Self {
         self.request.agent_info = Some(agent_info.into());
         self
@@ -668,12 +674,11 @@ thrift_struct! {
     /// `struct ShowLocksRequest` from the Hive 4.0.0 IDL.
     ///
     /// `db_name`, `table_name`, and `partition_name` are exact filters; an
-    /// unset filter does not restrict the result. Hive 2.3.7 and 3.1.3 ignore
-    /// an empty-string database, table, or partition filter, while Hive 4
-    /// applies it as a literal filter. Leave a filter unset to mean no
-    /// restriction. `transaction_id` is a Hive 4 filter; Hive 2.3.7 and 3.1.3
-    /// do not define that field, ignore it on the wire, and return the locks
-    /// matching the other filters. `is_extended` is a request flag rather than
+    /// unset filter does not restrict the result. Hive 2.3.7 and 3.1.3 skip
+    /// empty-string database, table, and partition filters; Hive 4 passes them
+    /// to the database. Omission gives no restriction. `transaction_id` is a
+    /// Hive 4 filter; Hive 2.3.7 and 3.1.3 do not define that field, ignore it
+    /// on the wire, and return the locks matching the other filters. `is_extended` is a request flag rather than
     /// a filter: Hive 2.3.7, 3.1.3, and 4.0.0 ignore it and already populate
     /// the extended response fields.
     ///

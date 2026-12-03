@@ -40,7 +40,8 @@
 //! # Domains
 //!
 //! - [`client`] provides Database, Table, Catalog, Partition, column-statistics,
-//!   and lock RPCs.
+//!   and lock RPCs. [`client::WireLimits`] tunes the per-message wire resource
+//!   budgets on a [`ClientBuilder`].
 //! - [`model`] contains the typed models. They follow the Hive 4.0.0 IDL,
 //!   preserve unknown fields as exact wire bytes, and allow in-place mutation of
 //!   objects read back from HMS.
@@ -89,7 +90,7 @@ pub mod model;
 pub mod sasl;
 pub mod transport;
 
-pub use client::{Client, ClientBuilder, Endpoint, Ugi};
+pub use client::{Client, ClientBuilder, Endpoint, Ugi, WireLimits};
 pub use error::Error;
 pub use model::DEFAULT_CATALOG_NAME;
 

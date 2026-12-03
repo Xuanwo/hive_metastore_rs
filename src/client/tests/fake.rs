@@ -12,6 +12,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::client::rpc::GetAllDatabasesResult;
 use crate::client::rpc::catalog::{GetCatalogsResponse, GetCatalogsResult};
 use crate::transport::Framing;
 use crate::wire::{
@@ -210,6 +211,7 @@ enum Action {
     Ugi(Vec<String>),
     Catalogs,
     DeclaredUgi(TestMetaException),
+    Databases(Vec<String>),
     Drop,
     Hang,
     Unknown,
@@ -265,6 +267,21 @@ async fn serve_buffered(stream: TcpStream, state: ServerState) {
                 if send_catalogs(reader.get_mut(), false, &header.method, header.seqid)
                     .await
                     .is_err()
+                {
+                    break;
+                }
+            }
+            Action::Databases(names) => {
+                let result = GetAllDatabasesResult::success(names);
+                if send_result(
+                    reader.get_mut(),
+                    false,
+                    &header.method,
+                    header.seqid,
+                    &result,
+                )
+                .await
+                .is_err()
                 {
                     break;
                 }
@@ -357,6 +374,15 @@ async fn serve_framed(mut stream: TcpStream, state: ServerState) {
                     break;
                 }
             }
+            Action::Databases(names) => {
+                let result = GetAllDatabasesResult::success(names);
+                if send_result(&mut stream, true, &message.method, message.seqid, &result)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
             Action::DeclaredUgi(error) => {
                 let result = UgiResult::declared(UgiError::Meta(error));
                 if send_result(&mut stream, true, &message.method, message.seqid, &result)
@@ -408,6 +434,11 @@ async fn dispatch(method: &str, args: &TestArgs, state: &ServerState) -> Action 
                 Action::Unknown
             }
         }
+        "get_all_databases" => Action::Databases(
+            (0..100)
+                .map(|index| format!("db-{index:03}"))
+                .collect::<Vec<_>>(),
+        ),
         "write_once" => {
             state.write_calls.fetch_add(1, Ordering::SeqCst);
             sleep_millis(state.write_delay.load(Ordering::SeqCst)).await;

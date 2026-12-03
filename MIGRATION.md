@@ -83,9 +83,10 @@ println!("found {}.{}", table.db_name, table.table_name);
 ```
 
 `Client::builder()` owns the endpoint list, connection pool, deadlines, and
-retry policy. `uri` and `uris` accept one or more comma-separated
-`thrift://host:port` endpoints; they are tried in the order supplied. A clone
-shares the same endpoints and pool.
+retry policy. `uri` accepts one `thrift://host:port` URI or a comma-separated
+list, and `uris` appends an iterator of those strings. `endpoint` and
+`endpoints` accept already-parsed `Endpoint` values. Endpoints are tried in
+the order supplied; a clone shares the same endpoints and pool.
 
 The 0.3 builder took a `SocketAddr`, so configuration often stored a bare
 `host:port`. Prefix the scheme while normalizing, keep the configured order,
@@ -232,21 +233,32 @@ that encoding and rejects empty or delimiter-containing values.
 ```rust
 use hive_metastore::Client;
 use hive_metastore::sasl::{PlainMechanism, SaslConfig};
-use hive_metastore::transport::{AuthMode, TransportConfig};
 
 let client = Client::builder()
     .uri("thrift://hms.example.com:9083")
-    .transport(TransportConfig::builder().auth(AuthMode::Sasl).build()?)
-    .sasl(SaslConfig::new(PlainMechanism::new("alice", "secret")))
+    // This test-only opt-in sends credentials without TLS. Production
+    // clients configure TLS on the transport instead.
+    .sasl(SaslConfig::new(
+        PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+    ))
     .build()?;
 ```
 
-Both the transport's `AuthMode::Sasl` and the `SaslConfig` are required.
-A builder that selects `AuthMode::Sasl` without calling `.sasl(...)` still
-builds, but the first RPC fails with
-`ConfigError::SaslHandshakeRequired` before dialing. SASL cannot be combined
-with `TFramedTransport`; the builder rejects that combination with
-`ConfigError::SaslWithFramedTransport`.
+`ClientBuilder::sasl` is the single source of the client's SASL mode; there is
+no second `AuthMode::Sasl` declaration to set on `TransportConfig`. Direct
+users of `Transport` and `SaslTransport` still select the mode explicitly.
+
+`ClientBuilder::build` now rejects every statically invalid combination before
+dialing instead of deferring to the first RPC: a transport that selects
+`AuthMode::Sasl` without `.sasl(...)` fails with
+`ConfigError::SaslHandshakeRequired`, SASL with `TFramedTransport` fails with
+`ConfigError::SaslWithFramedTransport`, zero SASL limits fail with
+`ConfigError::ZeroMaxFrameSize`, `set_ugi` with SASL fails with
+`ConfigError::UgiWithSasl`, and a mechanism that requires TLS without a TLS
+transport fails with `ConfigError::SaslRequiresTls`.
+
+Per-message wire resource budgets are configurable through
+`ClientBuilder::wire_limits` and `WireLimits`; the defaults are unchanged.
 
 `PLAIN` requires a trusted TLS connection by default. Plaintext credentials
 are sent only after an explicit

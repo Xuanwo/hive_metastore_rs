@@ -516,7 +516,8 @@ impl SaslConfig {
     /// symmetric. Use [`SaslConfig::with_limits`] and
     /// [`SaslConfig::with_max_handshake_payload`] when those policies differ.
     /// Each data value is clamped to `i32::MAX` and the handshake value to the
-    /// one MiB hard ceiling; zero is rejected when a connection is opened.
+    /// one MiB hard ceiling; zero is rejected when a client is built or a
+    /// connection is opened.
     pub fn with_max_frame_size(mut self, max_frame_size: usize) -> Self {
         self.limits = SaslLimits::symmetric(max_frame_size);
         self.max_handshake_payload = max_frame_size.min(HANDSHAKE_MAX_PAYLOAD);
@@ -536,9 +537,9 @@ impl SaslConfig {
     /// Sets the maximum payload of one handshake message.
     ///
     /// Values above the one MiB hard ceiling are clamped. Zero is rejected
-    /// when a connection is opened. Handshake limits are separate from data
-    /// record limits so a small post-authentication record cap does not reject
-    /// a large Kerberos ticket or PLAIN credential.
+    /// when a client is built or a connection is opened. Handshake limits are
+    /// separate from data record limits so a small post-authentication record
+    /// cap does not reject a large Kerberos ticket or PLAIN credential.
     pub fn with_max_handshake_payload(mut self, max_handshake_payload: usize) -> Self {
         self.max_handshake_payload = max_handshake_payload.min(HANDSHAKE_MAX_PAYLOAD);
         self

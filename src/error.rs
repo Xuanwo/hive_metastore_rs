@@ -361,9 +361,18 @@ pub enum ConfigError {
     MissingClientCertificate,
     /// SASL was requested on a transport configuration that does not select
     /// the SASL authentication mode.
+    ///
+    /// [`ClientBuilder::sasl`](crate::ClientBuilder::sasl) selects the mode
+    /// itself, so this is reported by direct
+    /// [`SaslTransport::connect`](crate::sasl::SaslTransport::connect) callers
+    /// that pass a NoAuth transport configuration.
     SaslAuthModeRequired,
+    /// A SASL configuration is required but missing.
+    ///
     /// A transport configuration selects SASL, but the caller used the
-    /// unauthenticated transport constructor.
+    /// unauthenticated transport constructor, or a
+    /// [`ClientBuilder`](crate::ClientBuilder) selects SASL without calling
+    /// [`ClientBuilder::sasl`](crate::ClientBuilder::sasl).
     SaslHandshakeRequired,
     /// The SASL mechanism requires a confidential transport, but the
     /// connection is not protected by trusted TLS and the mechanism did not
@@ -442,8 +451,9 @@ impl fmt::Display for ConfigError {
             ),
             Self::SaslHandshakeRequired => write!(
                 f,
-                "the transport configuration selects SASL; connect through the SASL transport \
-                 instead of the unauthenticated transport"
+                "the transport configuration selects SASL, but no SASL configuration is \
+                 active; configure ClientBuilder::sasl or connect through the SASL \
+                 transport instead of the unauthenticated transport"
             ),
             Self::SaslRequiresTls => write!(
                 f,

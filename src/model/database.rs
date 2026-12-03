@@ -46,7 +46,7 @@ impl Database {
 ///
 /// Required fields default to empty values, so only the name is mandatory for
 /// a valid wire message.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DatabaseBuilder {
     value: Database,
 }

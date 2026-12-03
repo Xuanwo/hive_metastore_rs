@@ -1,3 +1,17 @@
+/// Default maximum encoded size of one field, string, binary value, or
+/// retained unknown field.
+pub(crate) const DEFAULT_MAX_FIELD_BYTES: usize = 16 * 1024 * 1024;
+/// Default maximum number of elements in one list, set, or map.
+pub(crate) const DEFAULT_MAX_CONTAINER_LEN: usize = 1_000_000;
+/// Default maximum struct and container nesting depth.
+pub(crate) const DEFAULT_MAX_DEPTH: usize = 64;
+/// Default maximum total bytes read or written for one message.
+pub(crate) const DEFAULT_MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+/// Default maximum bytes materialized in memory while decoding one message.
+pub(crate) const DEFAULT_MAX_ALLOCATED_BYTES: usize = 64 * 1024 * 1024;
+/// Default maximum retained unknown-field storage for one message.
+pub(crate) const DEFAULT_MAX_UNKNOWN_BYTES: usize = 4 * 1024 * 1024;
+
 /// Limits applied while reading or writing one Thrift message.
 ///
 /// All limits are per message. A message is one Thrift envelope plus its
@@ -72,12 +86,12 @@ impl Default for WireConfig {
     fn default() -> Self {
         Self {
             strict_read: false,
-            max_field_bytes: 16 * 1024 * 1024,
-            max_container_len: 1_000_000,
-            max_depth: 64,
-            max_message_bytes: 64 * 1024 * 1024,
-            max_allocated_bytes: 64 * 1024 * 1024,
-            max_unknown_bytes: 4 * 1024 * 1024,
+            max_field_bytes: DEFAULT_MAX_FIELD_BYTES,
+            max_container_len: DEFAULT_MAX_CONTAINER_LEN,
+            max_depth: DEFAULT_MAX_DEPTH,
+            max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
+            max_allocated_bytes: DEFAULT_MAX_ALLOCATED_BYTES,
+            max_unknown_bytes: DEFAULT_MAX_UNKNOWN_BYTES,
         }
     }
 }

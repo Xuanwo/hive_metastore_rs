@@ -44,7 +44,6 @@ concurrent connections do not share ticket state.
 ```rust,no_run
 use hive_metastore::Client;
 use hive_metastore::sasl::{Qop, QopPolicy, SaslConfig};
-use hive_metastore::transport::{AuthMode, TransportConfig};
 use hive_metastore_kerberos::{KerberosCredential, KerberosMechanism};
 
 # fn main() -> Result<(), hive_metastore::Error> {
@@ -58,7 +57,6 @@ let kerberos = KerberosMechanism::new()
 
 let client = Client::builder()
     .uri("thrift://hms.example.com:9083")
-    .transport(TransportConfig::builder().auth(AuthMode::Sasl).build()?)
     .sasl(SaslConfig::new(kerberos))
     .build()?;
 # Ok(())

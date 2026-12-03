@@ -91,28 +91,46 @@ The catalog name is encoded as `@<catalog>#<database>` for the legacy string-add
 
 ## Authentication and TLS
 
-`TransportConfig` selects framing, the authentication mode, and optional TLS. `AuthMode::Sasl` is mutually exclusive with `TFramedTransport`, because the SASL handshake runs on the raw byte stream and post-handshake records carry their own framing.
+`TransportConfig` selects framing and optional TLS. SASL mode is selected by `ClientBuilder::sasl`, which is the single source of the client's authentication mode, so callers do not also set `AuthMode::Sasl` on the transport. `AuthMode` remains available to applications that use `Transport` or `SaslTransport` directly. SASL is mutually exclusive with `TFramedTransport`, because the SASL handshake runs on the raw byte stream and post-handshake records carry their own framing.
+
+`ClientBuilder::build` validates every statically known authentication and transport constraint before dialing: framed transport plus SASL, `set_ugi` plus SASL, a SASL transport without `SaslConfig`, zero SASL limits, and a mechanism that requires TLS without a TLS transport. A client with a config error never opens a socket.
 
 SASL `PLAIN` is built into the core crate. It requires a trusted TLS connection unless the caller explicitly opts in to plaintext credentials:
 
 ```rust,no_run
 use hive_metastore::Client;
 use hive_metastore::sasl::{PlainMechanism, SaslConfig};
-use hive_metastore::transport::{AuthMode, TransportConfig};
 
 # fn example() -> Result<(), hive_metastore::Error> {
-// PLAIN requires trusted TLS. A test endpoint without TLS must opt in
-// explicitly with PlainMechanism::with_allow_plaintext_credentials(true).
+// PLAIN requires trusted TLS. This opt-in is for a test endpoint without
+// TLS; a production client configures TLS on the transport instead.
 let client = Client::builder()
     .uri("thrift://hms.example.com:9083")
-    .transport(TransportConfig::builder().auth(AuthMode::Sasl).build()?)
-    .sasl(SaslConfig::new(PlainMechanism::new("alice", "secret")))
+    .sasl(SaslConfig::new(
+        PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+    ))
     .build()?;
 # Ok(())
 # }
 ```
 
-Both `.transport(...auth(AuthMode::Sasl))` and `.sasl(SaslConfig)` are required. `Client::builder().build()` accepts a SASL transport without a `SaslConfig`, but the first RPC then fails with `ConfigError::SaslHandshakeRequired` before dialing.
+`uri` accepts one `thrift://host:port` URI or a comma-separated list, while `uris`, `endpoint`, and `endpoints` append a collection or already-parsed `Endpoint` values. Endpoints are tried in the order supplied; duplicates keep their first position.
+
+Per-message wire budgets can be tuned for very wide tables or large `get_partitions` replies with `WireLimits`:
+
+```rust,no_run
+use hive_metastore::{Client, WireLimits};
+
+# fn example() -> Result<(), hive_metastore::Error> {
+let client = Client::builder()
+    .uri("thrift://127.0.0.1:9083")
+    .wire_limits(WireLimits::default().with_max_message_bytes(128 * 1024 * 1024))
+    .build()?;
+# Ok(())
+# }
+```
+
+The limits apply to every encoded request and decoded reply, including connection setup. The defaults bound one message to 64 MiB, one field to 16 MiB, one container to 1,000,000 elements, nesting to 64 levels, decode allocation to 64 MiB, and retained unknown fields to 4 MiB.
 
 The `tls` feature adds rustls-based TLS and mTLS. It deliberately does not enable a crypto provider, so the default dependency graph stays free of C and assembly code. Select a provider with `TlsConfig::with_crypto_provider` or install a rustls process default.
 

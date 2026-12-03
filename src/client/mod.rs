@@ -38,6 +38,7 @@
 mod connection;
 mod connector;
 mod endpoint;
+mod limits;
 mod pool;
 mod rpc;
 mod set_ugi;
@@ -46,6 +47,7 @@ mod set_ugi;
 mod tests;
 
 pub use endpoint::Endpoint;
+pub use limits::WireLimits;
 
 use std::fmt;
 use std::future::Future;
@@ -54,7 +56,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::{ConfigError, Error, TimeoutError, TimeoutStage, UncertainOutcome, Unsupported};
 use crate::sasl::SaslConfig;
-use crate::transport::{AuthMode, TransportConfig};
+use crate::transport::{AuthMode, Framing, TransportConfig};
 use crate::wire::{MessageType, Reply, ThriftResult, ThriftValue, WireConfig, encode_message};
 
 use connection::{Connection, map_encode_error};
@@ -151,10 +153,20 @@ pub(crate) enum RpcSemantics {
     Mutating,
 }
 
+/// One endpoint entry supplied to [`ClientBuilder`].
+///
+/// URI entries are parsed when the client is built so that an invalid URI
+/// fails in `build` without changing the order in which endpoints were added.
+#[derive(Clone, Debug)]
+enum EndpointInput {
+    Uri(String),
+    Endpoint(Endpoint),
+}
+
 /// Builds a [`Client`].
 #[derive(Clone)]
 pub struct ClientBuilder {
-    uris: Vec<String>,
+    endpoints: Vec<EndpointInput>,
     transport: TransportConfig,
     connect_timeout: Duration,
     attempt_timeout: Duration,
@@ -164,13 +176,13 @@ pub struct ClientBuilder {
     sasl: Option<SaslConfig>,
     connector: Option<Arc<dyn Connector>>,
     clock: Option<Arc<dyn Clock>>,
-    wire_config: WireConfig,
+    wire_limits: WireLimits,
 }
 
 impl Default for ClientBuilder {
     fn default() -> Self {
         Self {
-            uris: Vec::new(),
+            endpoints: Vec::new(),
             transport: TransportConfig::default(),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             attempt_timeout: DEFAULT_ATTEMPT_TIMEOUT,
@@ -180,7 +192,7 @@ impl Default for ClientBuilder {
             sasl: None,
             connector: None,
             clock: None,
-            wire_config: WireConfig::default(),
+            wire_limits: WireLimits::default(),
         }
     }
 }
@@ -188,7 +200,7 @@ impl Default for ClientBuilder {
 impl fmt::Debug for ClientBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientBuilder")
-            .field("uris", &self.uris)
+            .field("endpoints", &self.endpoints)
             .field("transport", &self.transport)
             .field("connect_timeout", &self.connect_timeout)
             .field("attempt_timeout", &self.attempt_timeout)
@@ -196,6 +208,7 @@ impl fmt::Debug for ClientBuilder {
             .field("max_idle_per_endpoint", &self.max_idle_per_endpoint)
             .field("ugi", &self.ugi)
             .field("sasl", &self.sasl)
+            .field("wire_limits", &self.wire_limits)
             .finish_non_exhaustive()
     }
 }
@@ -208,20 +221,75 @@ impl ClientBuilder {
 
     /// Appends one URI or comma-separated URI list.
     ///
-    /// Endpoints are tried in the order they were added. Duplicate endpoints
-    /// are removed at build time.
+    /// Each entry is a `thrift://host:port` URI, or a comma-separated list of
+    /// them for compatibility with `hive.metastore.uris`. Endpoints are tried
+    /// in the order they were added. Duplicate endpoints are removed at build
+    /// time while keeping the first occurrence.
+    ///
+    /// ```
+    /// use hive_metastore::Client;
+    ///
+    /// # fn example() -> Result<(), hive_metastore::Error> {
+    /// let client = Client::builder()
+    ///     .uri("thrift://hms-a:9083,thrift://hms-b:9083")
+    ///     .build()?;
+    /// assert_eq!(client.endpoints().len(), 2);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn uri(mut self, uri: impl Into<String>) -> Self {
-        self.uris.push(uri.into());
+        self.endpoints.push(EndpointInput::Uri(uri.into()));
         self
     }
 
-    /// Appends a comma-separated URI list.
-    pub fn uris(mut self, uris: impl Into<String>) -> Self {
-        self.uris.push(uris.into());
+    /// Appends many URIs.
+    ///
+    /// Each item may itself be a comma-separated URI list. Items are appended
+    /// in iteration order, and a URI that appears more than once keeps its
+    /// first position.
+    ///
+    /// ```
+    /// use hive_metastore::Client;
+    ///
+    /// # fn example() -> Result<(), hive_metastore::Error> {
+    /// let client = Client::builder()
+    ///     .uris(["thrift://hms-a:9083", "thrift://hms-b:9083"])
+    ///     .build()?;
+    /// assert_eq!(client.endpoints().len(), 2);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn uris(mut self, uris: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        for uri in uris {
+            self.endpoints.push(EndpointInput::Uri(uri.into()));
+        }
+        self
+    }
+
+    /// Appends one parsed endpoint.
+    ///
+    /// Use this when the endpoint was already validated with [`Endpoint::new`]
+    /// or parsed from a URI, instead of formatting it back into a string.
+    pub fn endpoint(mut self, endpoint: Endpoint) -> Self {
+        self.endpoints.push(EndpointInput::Endpoint(endpoint));
+        self
+    }
+
+    /// Appends many parsed endpoints.
+    pub fn endpoints(mut self, endpoints: impl IntoIterator<Item = Endpoint>) -> Self {
+        for endpoint in endpoints {
+            self.endpoints.push(EndpointInput::Endpoint(endpoint));
+        }
         self
     }
 
     /// Sets the transport framing and optional TLS configuration.
+    ///
+    /// This does not select the authentication mode: [`ClientBuilder::sasl`]
+    /// is the single source of SASL mode for a client. A transport that still
+    /// selects [`AuthMode::Sasl`] is accepted together with a SASL
+    /// configuration, and `build` rejects it when the configuration is
+    /// missing.
     pub fn transport(mut self, transport: TransportConfig) -> Self {
         self.transport = transport;
         self
@@ -255,9 +323,9 @@ impl ClientBuilder {
 
     /// Initializes each new non-secure connection with `set_ugi`.
     ///
-    /// This is rejected when the configured connector authenticates with SASL:
-    /// the authenticated identity must not be mixed with a non-secure
-    /// user/group identity.
+    /// This is rejected when [`ClientBuilder::sasl`] configures an
+    /// authenticated connection: the authenticated identity must not be mixed
+    /// with a non-secure user/group identity.
     pub fn ugi(
         mut self,
         user: impl Into<String>,
@@ -269,11 +337,16 @@ impl ClientBuilder {
 
     /// Authenticates every connection with SASL.
     ///
-    /// The transport configuration must select [`crate::transport::AuthMode::Sasl`];
-    /// `build` rejects a mismatch instead of opening an unauthenticated
-    /// connection. Each connection gets a fresh session from the configured
-    /// mechanism factory, and `set_ugi` is rejected because an authenticated
-    /// identity must not be mixed with a non-secure user/group identity.
+    /// This is the single source of the client's authentication mode: it
+    /// selects SASL on every connection, so callers do not also have to set
+    /// [`crate::transport::AuthMode::Sasl`] on [`ClientBuilder::transport`].
+    /// The transport configuration still selects framing and TLS.
+    ///
+    /// [`ClientBuilder::build`] validates the SASL configuration before
+    /// dialing. It rejects SASL with the framed transport, `set_ugi` with SASL,
+    /// invalid SASL limits, and a mechanism that requires a confidential
+    /// transport when TLS is not configured. Each connection gets a fresh
+    /// session from the configured mechanism factory.
     pub fn sasl(mut self, sasl: SaslConfig) -> Self {
         self.sasl = Some(sasl);
         self
@@ -289,10 +362,27 @@ impl ClientBuilder {
         self
     }
 
-    /// Replaces the per-message wire resource budgets.
-    #[allow(dead_code)]
-    pub(crate) fn wire_config(mut self, wire_config: WireConfig) -> Self {
-        self.wire_config = wire_config;
+    /// Replaces the per-message wire resource limits.
+    ///
+    /// The limits apply to every request the client encodes and every reply it
+    /// decodes, including connection setup. [`WireLimits::default`] preserves
+    /// the built-in budgets, which are suitable for ordinary HMS payloads.
+    ///
+    /// ```
+    /// use hive_metastore::Client;
+    /// use hive_metastore::WireLimits;
+    ///
+    /// # fn example() -> Result<(), hive_metastore::Error> {
+    /// let client = Client::builder()
+    ///     .uri("thrift://127.0.0.1:9083")
+    ///     .wire_limits(WireLimits::default().with_max_message_bytes(128 * 1024 * 1024))
+    ///     .build()?;
+    /// # let _ = client;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn wire_limits(mut self, wire_limits: WireLimits) -> Self {
+        self.wire_limits = wire_limits;
         self
     }
 
@@ -305,14 +395,17 @@ impl ClientBuilder {
 
     /// Validates the configuration and creates the client.
     ///
-    /// A transport that selects [`AuthMode::Sasl`] must be paired with
-    /// [`ClientBuilder::sasl`]. If the SASL configuration is missing, `build`
-    /// still returns a client, but the first RPC fails with
-    /// [`ConfigError::SaslHandshakeRequired`] before dialing. The transport
-    /// rejects the same configuration if it is used directly.
+    /// Every statically knowable configuration problem is reported here,
+    /// before any connection is attempted: invalid endpoints, deadlines,
+    /// framing, TLS, `set_ugi`, SASL, and SASL/TLS combinations. In particular,
+    /// [`ClientBuilder::sasl`] selects the authentication mode, so a transport
+    /// configured with [`AuthMode::Sasl`] without a SASL configuration is
+    /// rejected here instead of failing on the first RPC. Direct users of
+    /// [`crate::transport::Transport`] and [`crate::sasl::SaslTransport`] keep
+    /// the same guards in those constructors.
     pub fn build(self) -> Result<Client, Error> {
         let Self {
-            uris,
+            endpoints: endpoint_inputs,
             transport,
             connect_timeout,
             attempt_timeout,
@@ -322,10 +415,10 @@ impl ClientBuilder {
             sasl,
             connector,
             clock,
-            wire_config,
+            wire_limits,
         } = self;
 
-        let endpoints = Endpoint::parse_list(&uris.join(","))?;
+        let endpoints = resolve_endpoints(endpoint_inputs)?;
         validate_timeout("connect_timeout", connect_timeout)?;
         validate_timeout("attempt_timeout", attempt_timeout)?;
         validate_timeout("request_timeout", request_timeout)?;
@@ -338,17 +431,11 @@ impl ClientBuilder {
             }
         }
 
-        let connector = match (connector, sasl) {
+        let connector = match connector {
             // The internal connector takes precedence; it is not reachable
             // through the public builder together with `sasl`.
-            (Some(connector), _) => connector,
-            (None, Some(sasl)) => {
-                if transport.auth() != AuthMode::Sasl {
-                    return Err(Error::from(ConfigError::SaslAuthModeRequired));
-                }
-                Arc::new(SaslConnector::new(transport.clone(), sasl))
-            }
-            (None, None) => Arc::new(NoAuthConnector::new(transport.clone())),
+            Some(connector) => connector,
+            None => build_builtin_connector(transport, sasl)?,
         };
         if ugi.is_some() && connector.auth_mode() != AuthMode::NoAuth {
             return Err(Error::from(ConfigError::UgiWithSasl));
@@ -367,10 +454,77 @@ impl ClientBuilder {
                 connect_timeout,
                 attempt_timeout,
                 request_timeout,
-                wire_config,
+                wire_config: wire_limits.into_wire_config(),
             }),
         })
     }
+}
+
+/// Builds the connector selected by the public configuration.
+///
+/// `sasl` is the single source of SASL mode: a configured SASL mechanism turns
+/// it on, and a transport that selects it without a configuration is rejected
+/// here rather than on the first RPC.
+fn build_builtin_connector(
+    transport: TransportConfig,
+    sasl: Option<SaslConfig>,
+) -> Result<Arc<dyn Connector>, Error> {
+    transport.validate()?;
+    match sasl {
+        Some(sasl) => {
+            sasl.validate()?;
+            if transport.framing() == Framing::Framed {
+                return Err(Error::from(ConfigError::SaslWithFramedTransport));
+            }
+            if sasl.requires_confidential_transport() && !transport.is_confidential() {
+                return Err(Error::from(ConfigError::SaslRequiresTls));
+            }
+            Ok(Arc::new(SaslConnector::new(
+                transport.with_auth(AuthMode::Sasl),
+                sasl,
+            )))
+        }
+        None => {
+            if transport.auth() == AuthMode::Sasl {
+                return Err(Error::from(ConfigError::SaslHandshakeRequired));
+            }
+            Ok(Arc::new(NoAuthConnector::new(transport)))
+        }
+    }
+}
+
+/// Resolves the endpoint inputs in the order they were supplied.
+///
+/// Invalid URIs fail the build, and a duplicate endpoint keeps the position of
+/// its first occurrence.
+fn resolve_endpoints(inputs: Vec<EndpointInput>) -> Result<Vec<Endpoint>, Error> {
+    let mut endpoints: Vec<Endpoint> = Vec::new();
+    for input in inputs {
+        match input {
+            EndpointInput::Uri(value) => {
+                if value.trim().is_empty() {
+                    return Err(Error::from(ConfigError::InvalidEndpoint {
+                        uri: value,
+                        reason: "empty endpoint in the URI list".to_owned(),
+                    }));
+                }
+                for endpoint in Endpoint::parse_list(&value)? {
+                    if !endpoints.contains(&endpoint) {
+                        endpoints.push(endpoint);
+                    }
+                }
+            }
+            EndpointInput::Endpoint(endpoint) => {
+                if !endpoints.contains(&endpoint) {
+                    endpoints.push(endpoint);
+                }
+            }
+        }
+    }
+    if endpoints.is_empty() {
+        return Err(Error::from(ConfigError::NoEndpoints));
+    }
+    Ok(endpoints)
 }
 
 /// A long-lived HMS client handle.

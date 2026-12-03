@@ -39,7 +39,7 @@ impl StorageDescriptor {
 }
 
 /// Builder for [`StorageDescriptor`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StorageDescriptorBuilder {
     value: StorageDescriptor,
 }

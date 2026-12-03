@@ -81,7 +81,7 @@ impl Partition {
 /// Required fields default to empty values, so `db_name`, `table_name`, and
 /// `values` are enough to form a valid wire message. Set the storage
 /// descriptor and the remaining fields needed by the target table.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PartitionBuilder {
     value: Partition,
 }

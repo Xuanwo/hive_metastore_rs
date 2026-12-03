@@ -72,7 +72,7 @@ impl SaslTransport {
         if config.auth() != AuthMode::Sasl {
             return Err(Error::from(ConfigError::SaslAuthModeRequired));
         }
-        if sasl.requires_confidential_transport() && !transport_config_is_confidential(config) {
+        if sasl.requires_confidential_transport() && !config.is_confidential() {
             return Err(Error::from(ConfigError::SaslRequiresTls));
         }
         // `Transport::connect_for_sasl` validates SASL + framed, TLS roots, and
@@ -772,14 +772,4 @@ fn resource_limit(message: impl Into<String>) -> Error {
         ProtocolErrorKind::ResourceLimit,
         message,
     ))
-}
-
-#[cfg(feature = "tls")]
-fn transport_config_is_confidential(config: &TransportConfig) -> bool {
-    config.tls().is_some()
-}
-
-#[cfg(not(feature = "tls"))]
-fn transport_config_is_confidential(_config: &TransportConfig) -> bool {
-    false
 }

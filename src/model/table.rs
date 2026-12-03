@@ -65,7 +65,7 @@ impl Table {
 /// Required fields default to empty values, so `db_name` and `table_name` are
 /// enough to form a valid wire message. Set the storage descriptor and the
 /// remaining fields needed by the target Hive version.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct TableBuilder {
     value: Table,
 }

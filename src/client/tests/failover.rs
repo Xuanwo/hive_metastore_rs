@@ -258,9 +258,9 @@ fn builder_rejects_empty_endpoints_and_zero_timeouts() {
     ));
 }
 
-#[tokio::test]
-async fn sasl_transport_without_sasl_config_fails_before_dialing() {
-    let client = Client::builder()
+#[test]
+fn sasl_transport_without_sasl_config_fails_at_build() {
+    let error = Client::builder()
         .uri(dead_endpoint().to_string())
         .transport(
             TransportConfig::builder()
@@ -269,14 +269,10 @@ async fn sasl_transport_without_sasl_config_fails_before_dialing() {
                 .expect("SASL transport"),
         )
         .build()
-        .expect("the builder accepts a SASL transport without a configuration");
+        .expect_err("a SASL transport without a SASL configuration must fail at build");
 
-    let error = client
-        .get_all_databases()
-        .await
-        .expect_err("the first RPC must fail");
-    // The configuration check runs before TcpStream::connect, so a dead port
-    // still reports a local configuration error instead of a transport error.
+    // `ClientBuilder::sasl` is the single source of SASL mode, so this
+    // mismatch is reported without attempting a connection to the dead port.
     assert!(matches!(
         error.config_error(),
         Some(ConfigError::SaslHandshakeRequired)

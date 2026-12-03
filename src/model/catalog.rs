@@ -34,7 +34,7 @@ impl Catalog {
 }
 
 /// Builder for [`Catalog`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct CatalogBuilder {
     value: Catalog,
 }

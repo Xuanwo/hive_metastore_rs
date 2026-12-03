@@ -4,6 +4,7 @@
 
 mod cancel;
 mod catalog_probe_review;
+mod config;
 mod deadline;
 mod failover;
 mod fake;
@@ -14,6 +15,7 @@ mod rpc;
 mod sasl_combined;
 mod sasl_stub;
 mod send_stage;
+mod wire_limits;
 
 use std::time::Duration;
 

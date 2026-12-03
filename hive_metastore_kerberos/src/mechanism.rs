@@ -105,7 +105,6 @@ impl KerberosCredential {
 /// ```no_run
 /// use hive_metastore::Client;
 /// use hive_metastore::sasl::{Qop, QopPolicy, SaslConfig};
-/// use hive_metastore::transport::{AuthMode, TransportConfig};
 /// use hive_metastore_kerberos::{KerberosCredential, KerberosMechanism};
 ///
 /// # fn main() -> Result<(), hive_metastore::Error> {
@@ -117,10 +116,8 @@ impl KerberosCredential {
 ///     ))
 ///     .with_qop_policy(QopPolicy::AtLeast(Qop::AuthInt));
 ///
-/// let transport = TransportConfig::builder().auth(AuthMode::Sasl).build()?;
 /// let client = Client::builder()
 ///     .uri("thrift://hms.example.com:9083")
-///     .transport(transport)
 ///     .sasl(SaslConfig::new(kerberos))
 ///     .build()?;
 /// # Ok(())

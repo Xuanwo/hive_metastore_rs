@@ -80,7 +80,7 @@ impl AlterTableRequest {
 }
 
 /// Builder for [`AlterTableRequest`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct AlterTableRequestBuilder {
     value: AlterTableRequest,
 }
@@ -91,79 +91,97 @@ impl AlterTableRequestBuilder {
         self.value
     }
 
-    /// Sets the catalog name, or clears it with `None`.
-    pub fn cat_name(mut self, value: impl Into<Option<String>>) -> Self {
-        self.value.cat_name = value.into();
+    /// Sets the catalog name.
+    pub fn cat_name(mut self, value: impl Into<String>) -> Self {
+        self.value.cat_name = Some(value.into());
         self
     }
 
-    /// Sets the environment context, or clears it with `None`.
-    pub fn environment_context(mut self, value: impl Into<Option<EnvironmentContext>>) -> Self {
-        self.value.environment_context = value.into();
+    /// Clears the optional catalog name field.
+    pub fn clear_cat_name(mut self) -> Self {
+        self.value.cat_name = None;
         self
     }
 
-    /// Sets the transactional write id, or clears it with `None`.
+    /// Sets the environment context.
+    pub fn environment_context(mut self, value: impl Into<EnvironmentContext>) -> Self {
+        self.value.environment_context = Some(value.into());
+        self
+    }
+
+    /// Clears the optional environment context field.
+    pub fn clear_environment_context(mut self) -> Self {
+        self.value.environment_context = None;
+        self
+    }
+
+    /// Sets the transactional write id.
     pub fn write_id(mut self, value: impl Into<i64>) -> Self {
         self.value.write_id = Some(value.into());
         self
     }
 
-    /// Clears the optional `write_id` field.
+    /// Clears the optional transactional write id field.
     pub fn clear_write_id(mut self) -> Self {
         self.value.write_id = None;
         self
     }
 
-    /// Sets the valid write id list, or clears it with `None`.
+    /// Sets the valid write id list.
     pub fn valid_write_id_list(mut self, value: impl Into<String>) -> Self {
         self.value.valid_write_id_list = Some(value.into());
         self
     }
 
-    /// Clears the optional `valid_write_id_list` field.
+    /// Clears the optional valid write id list field.
     pub fn clear_valid_write_id_list(mut self) -> Self {
         self.value.valid_write_id_list = None;
         self
     }
 
-    /// Sets the processor capabilities, or clears them with `None`.
-    pub fn processor_capabilities(mut self, value: impl Into<Option<Vec<String>>>) -> Self {
-        self.value.processor_capabilities = value.into();
+    /// Sets the processor capabilities.
+    pub fn processor_capabilities(mut self, value: impl Into<Vec<String>>) -> Self {
+        self.value.processor_capabilities = Some(value.into());
         self
     }
 
-    /// Sets the processor identifier, or clears it with `None`.
+    /// Clears the optional processor capabilities field.
+    pub fn clear_processor_capabilities(mut self) -> Self {
+        self.value.processor_capabilities = None;
+        self
+    }
+
+    /// Sets the processor identifier.
     pub fn processor_identifier(mut self, value: impl Into<String>) -> Self {
         self.value.processor_identifier = Some(value.into());
         self
     }
 
-    /// Clears the optional `processor_identifier` field.
+    /// Clears the optional processor identifier field.
     pub fn clear_processor_identifier(mut self) -> Self {
         self.value.processor_identifier = None;
         self
     }
 
-    /// Sets the expected parameter key, or clears it with `None`.
+    /// Sets the expected parameter key.
     pub fn expected_parameter_key(mut self, value: impl Into<String>) -> Self {
         self.value.expected_parameter_key = Some(value.into());
         self
     }
 
-    /// Clears the optional `expected_parameter_key` field.
+    /// Clears the optional expected parameter key field.
     pub fn clear_expected_parameter_key(mut self) -> Self {
         self.value.expected_parameter_key = None;
         self
     }
 
-    /// Sets the expected parameter value, or clears it with `None`.
+    /// Sets the expected parameter value.
     pub fn expected_parameter_value(mut self, value: impl Into<String>) -> Self {
         self.value.expected_parameter_value = Some(value.into());
         self
     }
 
-    /// Clears the optional `expected_parameter_value` field.
+    /// Clears the optional expected parameter value field.
     pub fn clear_expected_parameter_value(mut self) -> Self {
         self.value.expected_parameter_value = None;
         self

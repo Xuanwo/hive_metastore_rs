@@ -5,7 +5,9 @@ All notable changes to this workspace are recorded here. The format follows
 semantic versioning with the pre-1.0 compatibility rules described in
 [RELEASING.md](./RELEASING.md).
 
-## [0.4.0] - unreleased
+## [Unreleased]
+
+## [0.4.0] - 2026-12-03
 
 `0.4.0` is the native-client release. It replaces the generated `volo`,
 `volo-thrift`, and `pilota` API with a typed client, maintains the `0.3`
@@ -14,11 +16,15 @@ optional `hive_metastore_kerberos` companion crate.
 
 ### Added
 
-- Typed Database, Table, Catalog, Partition, column-statistics, transaction,
-  and lock domains with builders and in-place mutable models.
+- Typed Database, Table, Catalog, Partition, column-statistics, transaction
+  lifecycle, and lock domains with builders and in-place mutable models.
 - A pure-Rust HMS Thrift binary codec with explicit field ids, unknown-field
   retention, unknown enum values, and configurable message, field, container,
   depth, allocation, and unknown-byte budgets.
+- A compact opaque `Error` with category predicates and typed accessors for
+  configuration, transport, timeout, protocol, authentication, TLS, server,
+  unsupported, and uncertain-outcome failures, plus `is_not_found` and
+  `is_already_exists` helpers for the common server exceptions.
 - A Tokio-native client execution core with endpoint failover, per-attempt and
   per-call deadlines, an identity-isolated idle connection pool, idle and
   lifetime eviction, and a concurrent-connection bound per endpoint.
@@ -58,20 +64,28 @@ optional `hive_metastore_kerberos` companion crate.
   Tokio readiness cache lags.
 - TLS enables rustls without selecting a crypto provider; the application
   chooses a provider or installs a rustls process default.
+- The `hive_metastore` archive omits repository tests, fixtures, IDL, fuzz
+  targets, and benchmarks; it carries the crate sources, examples, and
+  documentation.
 
 ### Removed
 
 - The `volo`, `volo-thrift`, and `pilota` dependency chain from the core.
-- The generated request/response API and its `0.3` feature flags from `main`.
-  The frozen `0.3` API remains available on `release/0.3`.
+- The generated request/response API from `main`; the frozen `0.3` API remains
+  available on `release/0.3`.
 
 ### Fixed
 
 - A pooled connection that the peer closed while idle is discarded before the
   next request, instead of surfacing as `UncertainOutcome` on a mutating RPC.
 - A duplicate endpoint keeps its first position, and invalid endpoints,
-  deadlines, TLS roots, lock components, partition batches, and statistics
-  preconditions fail during client build instead of after a connection.
+  deadlines, and TLS roots fail during client build instead of after a
+  connection. The statically invalid transport and SASL combinations — SASL
+  with framed transport, a missing handshake configuration, a `ugi` with SASL,
+  a zero maximum frame size, and a mechanism that requires TLS without it —
+  fail there as well. Invalid lock components, partition batches, and
+  statistics preconditions are rejected when the RPC is invoked, before any
+  connection is opened.
 - An empty void result remains success. A void reply that retained only
   unknown fields is reported as `UnrecognizedResult`, and a mutating RPC that
   receives it after sending reports `UncertainOutcome` instead of silently
@@ -108,7 +122,7 @@ generated API.
 
 The first published generated-API release.
 
-[0.4.0]: https://github.com/Xuanwo/hive_metastore_rs/compare/v0.3.0...HEAD
+[0.4.0]: https://github.com/Xuanwo/hive_metastore_rs/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Xuanwo/hive_metastore_rs/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Xuanwo/hive_metastore_rs/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Xuanwo/hive_metastore_rs/releases/tag/v0.1.0

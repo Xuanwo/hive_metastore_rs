@@ -17,6 +17,12 @@ rejects a mismatch before it requests a crates.io token.
 Update the workspace version and the companion's `hive_metastore` requirement in
 the same commit. `0.4.0` is the current release line.
 
+All archive-affecting edits — including the changelog's release date and
+compare link — happen before the pre-release checks run and before the release
+decision is requested. The checks below run on the exact commit that will be
+tagged, so the approved commit is tagged unchanged and the tag archive ships
+`CHANGELOG.md` as written.
+
 ## crates.io trusted publisher identities
 
 The workflow uses crates.io trusted publishing through the `release`

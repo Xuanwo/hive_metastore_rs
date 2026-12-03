@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::future::Future;
 use std::mem;
 use std::pin::Pin;
@@ -11,15 +12,26 @@ use super::types::WireType;
 use super::writer::TBinaryEncoder;
 
 /// A Rust value that maps to one Thrift wire type.
-#[allow(async_fn_in_trait)]
-pub(crate) trait ThriftValue: Sized {
+///
+/// Wire values are plain data. A request future holds its arguments by
+/// reference across awaits and returns the decoded value to the caller, so an
+/// argument must be `Sync` and a reply must be `Send`. Both follow from the
+/// bounds below instead of being repeated at every call site.
+pub(crate) trait ThriftValue: Sized + Send + Sync {
     const WIRE_TYPE: WireType;
 
     fn encode(&self, encoder: &mut TBinaryEncoder) -> Result<(), WireError>;
 
-    async fn decode<R: AsyncBufRead + Send + Unpin>(
+    /// Decodes one value, with a future that may be boxed and moved across
+    /// tasks.
+    ///
+    /// The `Send` bound is part of the contract rather than an implementation
+    /// detail: boxed decoders (`Box<T>`) and the request future itself are only
+    /// `Send` when every decoder is. Every wire value this crate models is
+    /// `Send`, so the bound costs nothing and removes the latent `!Send` gap.
+    fn decode<R: AsyncBufRead + Send + Unpin>(
         reader: &mut WireReader<'_, R>,
-    ) -> Result<Self, WireError>;
+    ) -> impl Future<Output = Result<Self, WireError>> + Send;
 }
 
 impl ThriftValue for bool {
@@ -124,11 +136,7 @@ impl<T: ThriftValue> ThriftValue for Vec<T> {
     const WIRE_TYPE: WireType = WireType::List;
 
     fn encode(&self, encoder: &mut TBinaryEncoder) -> Result<(), WireError> {
-        encoder.list_begin(T::WIRE_TYPE, self.len())?;
-        for value in self {
-            value.encode(encoder)?;
-        }
-        Ok(())
+        encode_list(self.iter(), self.len(), encoder)
     }
 
     async fn decode<R: AsyncBufRead + Send + Unpin>(
@@ -159,7 +167,54 @@ impl<T: ThriftValue> ThriftValue for Vec<T> {
     }
 }
 
-type BoxedDecodeFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, WireError>> + 'a>>;
+/// Writes a `list` header and its elements without collecting them.
+fn encode_list<'v, T: ThriftValue + 'v>(
+    values: impl Iterator<Item = &'v T>,
+    len: usize,
+    encoder: &mut TBinaryEncoder,
+) -> Result<(), WireError> {
+    encoder.list_begin(T::WIRE_TYPE, len)?;
+    for value in values {
+        value.encode(encoder)?;
+    }
+    Ok(())
+}
+
+/// Encodes an argument model from the caller's value unless a request had to
+/// rewrite it. Decoding always produces the owned form.
+///
+/// Request arguments are the only place this appears: a write RPC borrows the
+/// caller's model that already names its catalog and copies it only when the
+/// request must add an omitted catalog field. Replies use the owned models.
+impl<'a, T: ThriftValue + Clone> ThriftValue for Cow<'a, T> {
+    const WIRE_TYPE: WireType = T::WIRE_TYPE;
+
+    fn encode(&self, encoder: &mut TBinaryEncoder) -> Result<(), WireError> {
+        self.as_ref().encode(encoder)
+    }
+
+    async fn decode<R: AsyncBufRead + Send + Unpin>(
+        reader: &mut WireReader<'_, R>,
+    ) -> Result<Self, WireError> {
+        T::decode(reader).await.map(Cow::Owned)
+    }
+}
+
+impl<'a, T: ThriftValue + Clone> ThriftValue for Cow<'a, [T]> {
+    const WIRE_TYPE: WireType = WireType::List;
+
+    fn encode(&self, encoder: &mut TBinaryEncoder) -> Result<(), WireError> {
+        encode_list(self.iter(), self.len(), encoder)
+    }
+
+    async fn decode<R: AsyncBufRead + Send + Unpin>(
+        reader: &mut WireReader<'_, R>,
+    ) -> Result<Self, WireError> {
+        <Vec<T>>::decode(reader).await.map(Cow::Owned)
+    }
+}
+
+type BoxedDecodeFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, WireError>> + Send + 'a>>;
 
 impl<T: ThriftValue> ThriftValue for Box<T> {
     const WIRE_TYPE: WireType = T::WIRE_TYPE;

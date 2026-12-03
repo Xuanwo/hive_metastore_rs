@@ -4,6 +4,8 @@
 //! non-default catalog is routed by the catalog-qualified database name; the
 //! Hive 4 `*_req` forms are not needed for the RPCs modelled here.
 
+use std::borrow::Cow;
+
 use crate::model::{
     AlreadyExistsException, InvalidObjectException, InvalidOperationException, MetaException,
     NoSuchObjectException, Partition,
@@ -11,8 +13,8 @@ use crate::model::{
 use crate::wire::{thrift_result, thrift_struct};
 
 thrift_struct! {
-    pub(crate) struct AddPartitionArgs {
-        1: required new_part: Partition,
+    pub(crate) struct AddPartitionArgs<'a> {
+        1: required new_part: Cow<'a, Partition>,
     }
 }
 
@@ -28,8 +30,8 @@ thrift_result! {
 }
 
 thrift_struct! {
-    pub(crate) struct AddPartitionsArgs {
-        1: required new_parts: Vec<Partition>,
+    pub(crate) struct AddPartitionsArgs<'a> {
+        1: required new_parts: Cow<'a, [Partition]>,
     }
 }
 
@@ -153,10 +155,10 @@ thrift_result! {
 }
 
 thrift_struct! {
-    pub(crate) struct AlterPartitionArgs {
+    pub(crate) struct AlterPartitionArgs<'a> {
         1: required db_name: String,
         2: required table_name: String,
-        3: required new_part: Partition,
+        3: required new_part: Cow<'a, Partition>,
     }
 }
 
@@ -171,10 +173,10 @@ thrift_result! {
 }
 
 thrift_struct! {
-    pub(crate) struct AlterPartitionsArgs {
+    pub(crate) struct AlterPartitionsArgs<'a> {
         1: required db_name: String,
         2: required table_name: String,
-        3: required new_parts: Vec<Partition>,
+        3: required new_parts: Cow<'a, [Partition]>,
     }
 }
 

@@ -3,7 +3,9 @@
 ## Reporting a vulnerability
 
 Report a suspected vulnerability through GitHub's private vulnerability
-reporting on the repository's **Security** tab. Do not open a public issue,
+reporting on the repository's **Security** tab. If the repository does not
+offer that form, send a private email to the maintainer address in the
+`authors` field of the workspace `Cargo.toml`. Do not open a public issue,
 discussion, or pull request for an unfixed issue.
 
 Include the affected crate and version, the Hive version and transport in use,

@@ -54,16 +54,17 @@
 //!   `hive.txn.timeout`. For `REPL_CREATED`, use replication mapping
 //!   reconciliation: Hive 3.1.3 skips these in ordinary timeout cleanup, and
 //!   Hive 4 applies a separate replication timeout.
-//! - `open_txns` with a replication request
+//! - `open_txns` with a replication replay
 //!   ([`OpenTxnRequest::repl_policy`] and
-//!   [`OpenTxnRequest::repl_src_txn_ids`]; Hive 4 also sets
-//!   [`TxnType::REPL_CREATED`]): Hive 3.1.3 and 4.x first read the persisted
-//!   `REPL_TXN_MAP`. Replaying the same source transaction IDs returns the
-//!   existing target transaction IDs instead of opening new transactions. A
-//!   non-empty mapping is returned even when its length differs from the
-//!   source list (the server logs a warning), so do not assume a complete
-//!   one-to-one replay. This mapping lookup is the reason replication
-//!   `open_txns` is safe to replay; ordinary `open_txns` is not.
+//!   [`OpenTxnRequest::repl_src_txn_ids`]; Hive 4 additionally requires
+//!   [`TxnType::REPL_CREATED`]): Hive 3.1.3 and 4.x read the persisted
+//!   `REPL_TXN_MAP` before allocating new IDs. Replaying the same source
+//!   transaction IDs returns the existing target transaction IDs instead of
+//!   opening new transactions. A non-empty mapping is returned even when its
+//!   length differs from the source list (the server logs a warning), so do
+//!   not assume a complete one-to-one replay. This mapping lookup is the
+//!   reason replication `open_txns` is safe to replay; ordinary `open_txns`
+//!   is not.
 //! - `commit_txn`: Hive 4 keeps the transaction row and treats a plain replay
 //!   of an already committed transaction as a no-op while that row exists.
 //!   Hive 2.3 and 3.1.3 delete the row on commit, so a replay can return
@@ -238,12 +239,12 @@ impl Client {
     /// exact lost request; otherwise leave ordinary transactions to
     /// `hive.txn.timeout`, and reconcile `REPL_CREATED` through replication
     /// mapping. A replication replay (`repl_policy` plus `repl_src_txn_ids`,
-    /// with `TxnType::REPL_CREATED` on Hive 4) returns the existing
-    /// `REPL_TXN_MAP` targets instead of opening new transactions on Hive
-    /// 3.1.3 and 4.x; the returned list may be shorter than the requested
-    /// source list, and `OPEN_TXN` is not emitted on that path. See the
-    /// [module documentation](self#retry-and-uncertain-outcomes) for the
-    /// constraints.
+    /// with `TxnType::REPL_CREATED` additionally required on Hive 4) returns
+    /// the existing `REPL_TXN_MAP` targets instead of opening new transactions
+    /// on Hive 3.1.3 and 4.x; the returned list may be shorter than the
+    /// requested source list, and `OPEN_TXN` is not emitted on that path.
+    /// See the [module documentation](self#retry-and-uncertain-outcomes) for
+    /// the constraints.
     pub async fn open_txns(&self, request: &OpenTxnRequest) -> Result<OpenTxnsResponse> {
         let args = OpenTxnsArgs {
             request: request.clone(),

@@ -28,7 +28,7 @@ async fn sequential_calls_reuse_one_clean_connection() {
 async fn framed_calls_reuse_one_clean_connection() {
     let server = FakeHms::start(Framing::Framed).await;
     let client = builder(&[&server.uri()])
-        .transport(framed_transport())
+        .framing(Framing::Framed)
         .build()
         .expect("client");
 

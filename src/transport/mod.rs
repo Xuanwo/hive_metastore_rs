@@ -204,6 +204,27 @@ impl TransportConfig {
         self.auth = auth;
         self
     }
+
+    /// Returns a copy of this configuration with a different framing.
+    pub(crate) fn with_framing(mut self, framing: Framing) -> Self {
+        self.framing = framing;
+        self
+    }
+
+    /// Returns a copy of this configuration with a different frame-size limit.
+    ///
+    /// Values above `i32::MAX` are clamped to the wire limit.
+    pub(crate) fn with_max_frame_size(mut self, max_frame_size: usize) -> Self {
+        self.max_frame_size = max_frame_size.min(i32::MAX as usize);
+        self
+    }
+
+    /// Returns a copy of this configuration with TLS enabled.
+    #[cfg(feature = "tls")]
+    pub(crate) fn with_tls(mut self, tls: TlsConfig) -> Self {
+        self.tls = Some(tls);
+        self
+    }
 }
 
 /// Builds and validates a [`TransportConfig`].
@@ -215,13 +236,13 @@ pub struct TransportConfigBuilder {
 impl TransportConfigBuilder {
     /// Selects the message framing.
     pub fn framing(mut self, framing: Framing) -> Self {
-        self.config.framing = framing;
+        self.config = self.config.with_framing(framing);
         self
     }
 
     /// Selects the authentication mode.
     pub fn auth(mut self, auth: AuthMode) -> Self {
-        self.config.auth = auth;
+        self.config = self.config.with_auth(auth);
         self
     }
 
@@ -231,7 +252,7 @@ impl TransportConfigBuilder {
     /// describe. Values above `i32::MAX` are clamped to the wire limit,
     /// while smaller values stay effective.
     pub fn max_frame_size(mut self, max_frame_size: usize) -> Self {
-        self.config.max_frame_size = max_frame_size.min(i32::MAX as usize);
+        self.config = self.config.with_max_frame_size(max_frame_size);
         self
     }
 
@@ -239,7 +260,7 @@ impl TransportConfigBuilder {
     #[cfg(feature = "tls")]
     #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
     pub fn tls(mut self, tls: TlsConfig) -> Self {
-        self.config.tls = Some(tls);
+        self.config = self.config.with_tls(tls);
         self
     }
 

@@ -138,7 +138,24 @@ println!("{}", partition.table_name);
 
 ## Authentication and TLS
 
-`TransportConfig` selects framing and optional TLS. SASL mode is selected by `ClientBuilder::sasl`, which is the single source of the client's authentication mode, so callers do not also set `AuthMode::Sasl` on the transport. `AuthMode` remains available to applications that use `Transport` or `SaslTransport` directly. SASL is mutually exclusive with `TFramedTransport`, because the SASL handshake runs on the raw byte stream and post-handshake records carry their own framing.
+`ClientBuilder` selects the transport directly: `.framing(...)` picks `TBufferedTransport` or `TFramedTransport`, `.max_frame_size(...)` bounds framed messages, and, with the `tls` feature, `.tls(TlsConfig)` enables TLS/mTLS. `.transport(TransportConfig)` remains for callers that share or reuse a validated transport configuration. Transport settings apply in call order: `.transport(config)` replaces the framing, frame-size, and TLS settings of earlier calls, and a later `.framing(...)`, `.max_frame_size(...)`, or `.tls(...)` overrides only its own field.
+
+```rust,no_run
+use hive_metastore::Client;
+use hive_metastore::transport::Framing;
+
+# fn example() -> Result<(), hive_metastore::Error> {
+let client = Client::builder()
+    .uri("thrift://hms.example.com:9083")
+    .framing(Framing::Framed)
+    .max_frame_size(16 * 1024 * 1024)
+    .build()?;
+# let _ = client;
+# Ok(())
+# }
+```
+
+SASL mode is selected by `ClientBuilder::sasl`, which is the single source of the client's authentication mode, so callers do not also set `AuthMode::Sasl` on the transport. `AuthMode` remains available to applications that use `Transport` or `SaslTransport` directly. SASL is mutually exclusive with `TFramedTransport`, because the SASL handshake runs on the raw byte stream and post-handshake records carry their own framing.
 
 `ClientBuilder::build` validates every statically known authentication and transport constraint before dialing: framed transport plus SASL, `set_ugi` plus SASL, a SASL transport without `SaslConfig`, zero SASL limits, unparsable TLS roots, an unusable mTLS certificate/key pair when a crypto provider is already determined, PLAIN credentials and quality-of-protection policies stronger than `auth`, SASL mechanism names and statically known handshake sizes that do not fit the handshake cap, and a mechanism that requires TLS without a TLS transport. The same static checks run when `Transport` or `SaslTransport` is used directly. A client with a config error never opens a socket.
 

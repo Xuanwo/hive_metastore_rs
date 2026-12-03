@@ -19,7 +19,6 @@ use std::error::Error;
 
 use hive_metastore::Client;
 use hive_metastore::sasl::{PlainMechanism, SaslConfig};
-use hive_metastore::transport::TransportConfig;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -31,7 +30,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let plain = PlainMechanism::new(user, password);
 
     #[cfg(feature = "tls")]
-    let (plain, transport) = {
+    let (plain, tls) = {
         use std::sync::Arc;
 
         use hive_metastore::transport::TlsConfig;
@@ -39,15 +38,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         use rustls::pki_types::CertificateDer;
 
         let mut plain = plain;
-        let mut transport = TransportConfig::builder();
+        let mut tls = None;
         if let Some(ca) = env::var_os("HIVE_TLS_CA").filter(|value| !value.is_empty()) {
             let ca = CertificateDer::from(std::fs::read(ca)?);
             #[allow(deprecated)] // *ring* has no post-quantum key exchange.
             let provider = Arc::new(ring::default_provider());
-            let tls = TlsConfig::new()
-                .with_root_certificate(ca)
-                .with_crypto_provider(provider);
-            transport = transport.tls(tls);
+            tls = Some(
+                TlsConfig::new()
+                    .with_root_certificate(ca)
+                    .with_crypto_provider(provider),
+            );
         } else if !plaintext_opt_in() {
             return Err(
                 "PLAIN without TLS requires HIVE_ALLOW_PLAINTEXT=1 exactly; \
@@ -57,12 +57,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         } else {
             plain = plain.with_allow_plaintext_credentials(true);
         }
-        (plain, transport)
+        (plain, tls)
     };
 
     #[cfg(not(feature = "tls"))]
-    let (plain, transport) = {
-        let mut plain = plain;
+    let plain = {
         if !plaintext_opt_in() {
             return Err(
                 "PLAIN without TLS requires HIVE_ALLOW_PLAINTEXT=1 exactly; \
@@ -70,15 +69,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     .into(),
             );
         }
-        plain = plain.with_allow_plaintext_credentials(true);
-        (plain, TransportConfig::builder())
+        plain.with_allow_plaintext_credentials(true)
     };
 
-    let client = Client::builder()
-        .uri(uri)
-        .transport(transport.build()?)
-        .sasl(SaslConfig::new(plain))
-        .build()?;
+    let client = Client::builder().uri(uri).sasl(SaslConfig::new(plain));
+    #[cfg(feature = "tls")]
+    let client = match tls {
+        Some(tls) => client.tls(tls),
+        None => client,
+    };
+    let client = client.build()?;
 
     let databases = client.get_all_databases().await?;
     println!(

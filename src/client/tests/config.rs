@@ -172,6 +172,96 @@ fn sasl_with_framed_transport_fails_build() {
 }
 
 #[test]
+fn framing_shortcut_selects_framed_transport() {
+    let builder = Client::builder()
+        .uri(URI)
+        .framing(Framing::Framed)
+        .max_frame_size(4 * 1024 * 1024);
+
+    assert_eq!(builder.transport.framing(), Framing::Framed);
+    assert_eq!(builder.transport.max_frame_size(), 4 * 1024 * 1024);
+    builder.build().expect("framed client");
+}
+
+#[test]
+fn max_frame_size_shortcut_clamps_to_the_wire_limit() {
+    let builder = Client::builder().uri(URI).max_frame_size(usize::MAX);
+
+    assert_eq!(builder.transport.max_frame_size(), i32::MAX as usize);
+    builder.build().expect("client with the wire frame limit");
+}
+
+#[test]
+fn transport_replaces_earlier_transport_shortcuts() {
+    let builder = Client::builder()
+        .uri(URI)
+        .framing(Framing::Framed)
+        .max_frame_size(1024)
+        .transport(TransportConfig::builder().build().expect("plain transport"));
+
+    assert_eq!(builder.transport.framing(), Framing::Buffered);
+    assert_eq!(builder.transport.max_frame_size(), i32::MAX as usize);
+    builder.build().expect("plain client");
+}
+
+#[test]
+fn later_shortcuts_override_individual_transport_fields() {
+    let transport = TransportConfig::builder()
+        .framing(Framing::Framed)
+        .max_frame_size(1024)
+        .build()
+        .expect("framed transport");
+    let builder = Client::builder()
+        .uri(URI)
+        .transport(transport)
+        .framing(Framing::Buffered)
+        .max_frame_size(2048);
+
+    assert_eq!(builder.transport.framing(), Framing::Buffered);
+    assert_eq!(builder.transport.max_frame_size(), 2048);
+    builder.build().expect("buffered client");
+}
+
+#[test]
+fn transport_does_not_change_the_sasl_configuration() {
+    let client = Client::builder()
+        .uri(URI)
+        .sasl(plain_with_plaintext_opt_in())
+        .transport(TransportConfig::builder().build().expect("plain transport"))
+        .build()
+        .expect("SASL remains selected independently of the transport");
+
+    assert_eq!(client.inner.connector.auth_mode(), AuthMode::Sasl);
+}
+
+#[test]
+fn sasl_with_framed_shortcut_fails_build() {
+    let error = Client::builder()
+        .uri(URI)
+        .framing(Framing::Framed)
+        .sasl(plain_with_plaintext_opt_in())
+        .build()
+        .expect_err("SASL and the framed transport are mutually exclusive");
+    assert!(matches!(
+        error.config_error(),
+        Some(ConfigError::SaslWithFramedTransport)
+    ));
+}
+
+#[test]
+fn zero_max_frame_size_shortcut_fails_build() {
+    let error = Client::builder()
+        .uri(URI)
+        .max_frame_size(0)
+        .build()
+        .expect_err("a zero frame limit cannot accept a reply");
+    assert!(matches!(
+        error.config_error(),
+        Some(ConfigError::ZeroMaxFrameSize)
+    ));
+}
+
+#[test]
 fn sasl_with_ugi_fails_build() {
     let error = Client::builder()
         .uri(URI)
@@ -504,7 +594,26 @@ fn malformed_tls_root_fails_transport_validation() {
 
 #[cfg(feature = "tls")]
 #[test]
-fn plain_with_tls_builds_without_dialing_or_selecting_a_provider() {
+fn tls_shortcut_is_replaced_by_a_later_transport() {
+    use rustls::pki_types::CertificateDer;
+
+    use crate::transport::TlsConfig;
+
+    let certified = rcgen::generate_simple_self_signed(["localhost".to_owned()])
+        .expect("self-signed test certificate");
+    let tls =
+        TlsConfig::new().with_root_certificate(CertificateDer::from(certified.cert.der().to_vec()));
+    let builder = Client::builder().uri(URI).tls(tls);
+    assert!(builder.transport.tls().is_some());
+
+    let builder = builder.transport(TransportConfig::builder().build().expect("plain transport"));
+    assert!(builder.transport.tls().is_none());
+    builder.build().expect("plaintext client");
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn tls_shortcut_overrides_only_tls_and_keeps_the_other_transport_fields() {
     use rustls::pki_types::CertificateDer;
 
     use crate::transport::TlsConfig;
@@ -514,13 +623,49 @@ fn plain_with_tls_builds_without_dialing_or_selecting_a_provider() {
     let tls =
         TlsConfig::new().with_root_certificate(CertificateDer::from(certified.cert.der().to_vec()));
     let transport = TransportConfig::builder()
-        .tls(tls)
+        .framing(Framing::Framed)
+        .max_frame_size(2048)
         .build()
-        .expect("TLS transport");
+        .expect("framed transport");
+    let builder = Client::builder().uri(URI).transport(transport).tls(tls);
+
+    assert_eq!(builder.transport.framing(), Framing::Framed);
+    assert_eq!(builder.transport.max_frame_size(), 2048);
+    assert!(builder.transport.tls().is_some());
+    builder.build().expect("framed TLS client");
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn tls_shortcut_without_roots_fails_build() {
+    use crate::transport::TlsConfig;
+
+    let error = Client::builder()
+        .uri(URI)
+        .tls(TlsConfig::new())
+        .build()
+        .expect_err("a TLS configuration requires at least one trusted root");
+    assert!(matches!(
+        error.config_error(),
+        Some(ConfigError::MissingTlsRoots)
+    ));
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn plain_with_tls_builds_without_dialing_or_selecting_a_provider() {
+    use rustls::pki_types::CertificateDer;
+
+    use crate::transport::TlsConfig;
+
+    let certified = rcgen::generate_simple_self_signed(["localhost".to_owned()])
+        .expect("self-signed test certificate");
+    let tls =
+        TlsConfig::new().with_root_certificate(CertificateDer::from(certified.cert.der().to_vec()));
     Client::builder()
         .uri(URI)
-        .transport(transport)
+        .tls(tls)
         .sasl(plain())
         .build()
-        .expect("PLAIN accepts a TLS transport even before a provider is selected");
+        .expect("PLAIN accepts a TLS shortcut even before a provider is selected");
 }

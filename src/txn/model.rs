@@ -64,9 +64,10 @@ thrift_struct! {
     /// non-positive value. `repl_policy` and `repl_src_txn_ids` are used by
     /// replication; leave them unset for ordinary transactions. A replication
     /// replay returns the existing source-to-target mapping only while the
-    /// server retains it; a successful replication commit removes it, and a
-    /// later replay can open new transactions. Reconcile a missing mapping
-    /// instead of recreating it. `txn_type` is a Hive 4 addition and is not
+    /// server retains it. Hive 3.1.3 and Hive 4's `REPL_CREATED` path remove
+    /// the mapping on a successful commit, after which a later replay can open
+    /// new transactions. Reconcile a missing mapping instead of recreating it.
+    /// `txn_type` is a Hive 4 addition and is not
     /// encoded when unset. Hive 2.3.7, 3.1.3, and 4.0.0 do not persist
     /// `agent_info` with the transaction or return it from open transaction
     /// info.
@@ -466,11 +467,12 @@ thrift_struct! {
     /// type fields are Hive 4 additions. Optional fields left unset are not
     /// encoded, so the same request works against Hive 2.3 and 3.1.3.
     ///
-    /// A commit with a replication policy resolves and removes the
-    /// source-to-target mapping. If the mapping is missing, Hive does not
-    /// commit the source ID as a target: Hive 3.1.3 returns without committing,
-    /// and Hive 4 aborts the lookup. Do not recreate the mapping or blindly
-    /// replay; reconcile the target and replication state first.
+    /// A commit with a replication policy resolves the source-to-target
+    /// mapping. Hive 3.1.3 and Hive 4's `REPL_CREATED` path remove it on a
+    /// successful commit. If the mapping is missing, Hive does not commit the
+    /// source ID as a target: Hive 3.1.3 returns without committing, and Hive 4
+    /// aborts the lookup. Do not recreate the mapping or blindly replay;
+    /// reconcile the target and replication state first.
     #[derive(Default)]
     #[non_exhaustive]
     pub struct CommitTxnRequest {

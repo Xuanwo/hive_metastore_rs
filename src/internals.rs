@@ -7,13 +7,19 @@
 
 use std::fmt::Debug;
 
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::WireLimits;
 use crate::client::rpc::{
     GetDatabaseResult, GetPartitionsResult, GetTableReqResult, GetTableResult,
 };
-use crate::model::{Database, Partition, Table};
+use crate::model::{
+    BinaryColumnStatsData, BooleanColumnStatsData, ColumnStatisticsData, Database, Date,
+    DateColumnStatsData, Decimal, DecimalColumnStatsData, DoubleColumnStatsData,
+    LongColumnStatsData, Partition, StringColumnStatsData, Table, Timestamp,
+    TimestampColumnStatsData,
+};
+use crate::sasl::{LinkSecurity, PlainMechanism, SaslConfig, SaslTransport};
 use crate::transport::Framed;
 use crate::wire::{
     AllocationBudget, MessageType, Reply, TBinaryEncoder, ThriftValue, WireConfig, WireError,
@@ -239,4 +245,181 @@ pub fn fuzz_endpoint_list(value: &str) {
 /// Parses an arbitrary stream of TSASL handshake messages.
 pub async fn fuzz_sasl_handshake(data: &[u8]) {
     let _ = crate::sasl::fuzz_handshake_stream(data).await;
+}
+
+/// Checks semantic round trips for every valid `ColumnStatisticsData` branch.
+///
+/// The input only varies the bounded numeric values; every constructed union
+/// is a valid model value with one known branch.
+pub async fn conformance_column_statistics(data: &[u8]) {
+    let seed = i64::from(data.first().copied().unwrap_or(0));
+
+    let mut long = LongColumnStatsData::new(seed + 3, seed + 4);
+    long.low_value = Some(-seed);
+    long.high_value = Some(seed);
+    long.bit_vectors = Some(vec![0x01, 0x02]);
+
+    let mut double = DoubleColumnStatsData::new(seed + 5, seed + 6);
+    double.low_value = Some(-1.5);
+    double.high_value = Some(2.5);
+    double.histogram = Some(vec![0x03, 0x04]);
+
+    let mut decimal = DecimalColumnStatsData::new(seed + 10, seed + 11);
+    decimal.low_value = Some(Decimal::new(2, vec![0x01, 0x02]));
+    decimal.high_value = Some(Decimal::new(2, vec![0x03, 0x04]));
+
+    let mut date = DateColumnStatsData::new(seed + 12, seed + 13);
+    date.low_value = Some(Date::new(-seed));
+    date.high_value = Some(Date::new(seed));
+
+    let mut timestamp = TimestampColumnStatsData::new(seed + 14, seed + 15);
+    timestamp.low_value = Some(Timestamp::new(-seed));
+    timestamp.high_value = Some(Timestamp::new(seed));
+
+    let variants = [
+        ColumnStatisticsData::boolean(BooleanColumnStatsData::new(seed, seed + 1, seed + 2)),
+        ColumnStatisticsData::long(long),
+        ColumnStatisticsData::double(double),
+        ColumnStatisticsData::string(StringColumnStatsData::new(64, 12.5, seed + 7, seed + 8)),
+        ColumnStatisticsData::binary(BinaryColumnStatsData::new(32, 8.25, seed + 9)),
+        ColumnStatisticsData::decimal(decimal),
+        ColumnStatisticsData::date(date),
+        ColumnStatisticsData::timestamp(timestamp),
+    ];
+
+    let config = config(fuzz_limits());
+    for variant in variants {
+        let bytes = encode_value(&variant, config).expect("encode a valid statistics union");
+        let decoded: ColumnStatisticsData = decode_exact(&bytes, config)
+            .await
+            .expect("decode a valid statistics union");
+        assert_eq!(decoded, variant, "statistics union round trip");
+        assert_eq!(
+            encode_value(&decoded, config).expect("re-encode a valid statistics union"),
+            bytes,
+            "statistics union encoding stability"
+        );
+    }
+}
+
+/// Builds bounded application payloads from the target input.
+fn generated_sasl_payloads(data: &[u8]) -> Vec<Vec<u8>> {
+    let source = if data.is_empty() { &[0x5a][..] } else { data };
+    let count = 1 + usize::from(source[0]) % 8;
+    let mut state = source.iter().fold(0x9e37_79b9_7f4a_7c15u64, |state, byte| {
+        state
+            .wrapping_mul(0x0000_0100_0000_01b3)
+            .wrapping_add(u64::from(*byte))
+    });
+
+    (0..count)
+        .map(|index| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let len = (state as usize).wrapping_add(index.wrapping_mul(131)) % 4097;
+            (0..len)
+                .map(|offset| {
+                    let byte = source[(index + offset) % source.len()];
+                    byte ^ (offset as u8).wrapping_mul(31)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+async fn read_handshake_message<R>(io: &mut R) -> (u8, Vec<u8>)
+where
+    R: AsyncRead + Unpin,
+{
+    let mut header = [0u8; 5];
+    io.read_exact(&mut header)
+        .await
+        .expect("read a SASL handshake header");
+    let length = i32::from_be_bytes([header[1], header[2], header[3], header[4]]);
+    assert!(length >= 0, "valid handshake payload length");
+    let mut payload = vec![0u8; length as usize];
+    io.read_exact(&mut payload)
+        .await
+        .expect("read a SASL handshake payload");
+    (header[0], payload)
+}
+
+async fn write_handshake_message<W>(io: &mut W, status: u8, payload: &[u8])
+where
+    W: AsyncWrite + Unpin,
+{
+    let length = i32::try_from(payload.len()).expect("bounded handshake payload");
+    io.write_all(&[status]).await.expect("write SASL status");
+    io.write_all(&length.to_be_bytes())
+        .await
+        .expect("write SASL handshake length");
+    io.write_all(payload)
+        .await
+        .expect("write SASL handshake payload");
+    io.flush().await.expect("flush SASL handshake");
+}
+
+async fn write_data_record<W>(io: &mut W, payload: &[u8])
+where
+    W: AsyncWrite + Unpin,
+{
+    let length = i32::try_from(payload.len()).expect("bounded data record");
+    io.write_all(&length.to_be_bytes())
+        .await
+        .expect("write SASL record length");
+    io.write_all(payload).await.expect("write SASL record");
+    io.flush().await.expect("flush SASL record");
+}
+
+/// Runs a real local SASL session over well-formed in-memory data records.
+///
+/// The PLAIN handshake is fixed; the input only derives the bounded record
+/// payloads. Every successful receive must return the expected record bytes.
+pub async fn conformance_sasl_records(data: &[u8]) {
+    const START: u8 = 0x01;
+    const COMPLETE: u8 = 0x05;
+
+    let expected = generated_sasl_payloads(data);
+    let server_payloads = expected.clone();
+    let (client_io, mut server) = tokio::io::duplex(64 * 1024);
+
+    let server_task = tokio::spawn(async move {
+        let (status, payload) = read_handshake_message(&mut server).await;
+        assert_eq!(status, START);
+        assert_eq!(payload, b"PLAIN");
+
+        let (status, payload) = read_handshake_message(&mut server).await;
+        assert_eq!(status, COMPLETE);
+        assert_eq!(payload, b"\0conformance\0conformance");
+
+        write_handshake_message(&mut server, COMPLETE, b"").await;
+        for payload in &server_payloads {
+            write_data_record(&mut server, payload).await;
+        }
+    });
+
+    let config = SaslConfig::new(
+        PlainMechanism::new("conformance", "conformance").with_allow_plaintext_credentials(true),
+    );
+    let mut transport = SaslTransport::over_io(
+        client_io,
+        "local-conformance",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .expect("complete the fixed PLAIN handshake");
+
+    for payload in expected {
+        assert_eq!(
+            transport
+                .receive_message()
+                .await
+                .expect("receive a well-formed SASL record"),
+            payload,
+            "established SASL session must return the record payload"
+        );
+    }
+    server_task.await.expect("local SASL server script");
 }

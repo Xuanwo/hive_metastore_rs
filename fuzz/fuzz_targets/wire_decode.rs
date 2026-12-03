@@ -15,5 +15,9 @@ fn runtime() -> &'static Runtime {
 }
 
 fuzz_target!(|data: &[u8]| {
-    runtime().block_on(hive_metastore::internals::fuzz_wire_decode(data));
+    runtime().block_on(async {
+        // Valid fixed-shape conformance runs before the arbitrary parser checks.
+        hive_metastore::internals::conformance_column_statistics(data).await;
+        hive_metastore::internals::fuzz_wire_decode(data).await;
+    });
 });

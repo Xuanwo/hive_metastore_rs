@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use hive_metastore::Error;
 use hive_metastore::sasl::{
-    LinkSecurity, PlainMechanism, Qop, SaslConfig, SaslMechanismFactory, SaslSession, SaslTransport,
+    LinkSecurity, PlainMechanism, Qop, SaslConfig, SaslMechanismFactory, SaslSession,
+    SaslSessionContext, SaslTransport,
 };
 use hive_metastore::transport::{AuthMode, Transport, TransportConfig};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, duplex};
@@ -90,8 +91,8 @@ impl SaslMechanismFactory for ExternalFactory {
         "EXTERNAL:test".to_owned()
     }
 
-    fn create_session(&self, host: &str) -> Result<Box<dyn SaslSession>, Error> {
-        self.hosts.lock().unwrap().push(host.to_owned());
+    fn create_session(&self, ctx: &SaslSessionContext<'_>) -> Result<Box<dyn SaslSession>, Error> {
+        self.hosts.lock().unwrap().push(ctx.host().to_owned());
         self.sessions.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(ExternalSession {
             step: 0,

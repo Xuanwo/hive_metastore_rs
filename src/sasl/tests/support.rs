@@ -11,7 +11,9 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 
 use crate::error::{AuthError, AuthErrorKind, Error};
-use crate::sasl::{Qop, SaslLimits, SaslMechanismFactory, SaslSession};
+use crate::sasl::{
+    Qop, QopPolicy, SaslLimits, SaslMechanismFactory, SaslSession, SaslSessionContext,
+};
 
 pub(crate) const START: u8 = 0x01;
 pub(crate) const OK: u8 = 0x02;
@@ -39,6 +41,7 @@ pub(crate) struct MockFactory {
     requires_tls: bool,
     wrap_fails: bool,
     hosts: Mutex<Vec<String>>,
+    qop_policies: Mutex<Vec<QopPolicy>>,
     challenges: Arc<Mutex<Vec<Vec<u8>>>>,
     sessions: Arc<AtomicUsize>,
     wraps: Arc<AtomicUsize>,
@@ -63,6 +66,7 @@ impl MockFactory {
             requires_tls: false,
             wrap_fails: false,
             hosts: Mutex::new(Vec::new()),
+            qop_policies: Mutex::new(Vec::new()),
             challenges: Arc::new(Mutex::new(Vec::new())),
             sessions: Arc::new(AtomicUsize::new(0)),
             wraps: Arc::new(AtomicUsize::new(0)),
@@ -111,6 +115,10 @@ impl MockFactory {
         self.hosts.lock().unwrap().clone()
     }
 
+    pub(crate) fn qop_policies(&self) -> Vec<QopPolicy> {
+        self.qop_policies.lock().unwrap().clone()
+    }
+
     pub(crate) fn challenges(&self) -> Vec<Vec<u8>> {
         self.challenges.lock().unwrap().clone()
     }
@@ -129,9 +137,10 @@ impl SaslMechanismFactory for MockFactory {
         self.requires_tls
     }
 
-    fn create_session(&self, host: &str) -> Result<Box<dyn SaslSession>, Error> {
+    fn create_session(&self, ctx: &SaslSessionContext<'_>) -> Result<Box<dyn SaslSession>, Error> {
         self.sessions.fetch_add(1, Ordering::SeqCst);
-        self.hosts.lock().unwrap().push(host.to_owned());
+        self.hosts.lock().unwrap().push(ctx.host().to_owned());
+        self.qop_policies.lock().unwrap().push(ctx.qop_policy());
         Ok(Box::new(MockSession {
             responses: self.responses.iter().cloned().collect(),
             initial: self.initial.clone(),

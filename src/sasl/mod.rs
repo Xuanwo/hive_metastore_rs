@@ -312,6 +312,39 @@ impl LinkSecurity {
     }
 }
 
+/// The per-connection inputs available when a mechanism creates a session.
+///
+/// The core owns the configured [`QopPolicy`] so a mechanism cannot carry a
+/// second, conflicting policy. The same value is used to validate static
+/// configuration before connecting and to select the security layer during
+/// the handshake.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy)]
+pub struct SaslSessionContext<'a> {
+    host: &'a str,
+    qop_policy: QopPolicy,
+}
+
+impl<'a> SaslSessionContext<'a> {
+    /// Creates a context for one endpoint.
+    ///
+    /// `host` is the unbracketed endpoint host, before TLS server-name or SASL
+    /// service-principal expansion.
+    pub fn new(host: &'a str, qop_policy: QopPolicy) -> Self {
+        Self { host, qop_policy }
+    }
+
+    /// Returns the unbracketed endpoint host for this connection.
+    pub fn host(&self) -> &'a str {
+        self.host
+    }
+
+    /// Returns the quality-of-protection policy configured on [`SaslConfig`].
+    pub fn qop_policy(&self) -> QopPolicy {
+        self.qop_policy
+    }
+}
+
 /// Creates an independent SASL session for each connection.
 ///
 /// A factory is shared by all connections of a client. Implementations must
@@ -363,9 +396,13 @@ pub trait SaslMechanismFactory: Send + Sync {
     /// The default accepts every configuration. Mechanisms with statically
     /// checkable inputs, such as non-empty PLAIN credentials, override this so
     /// client building and a direct [`SaslTransport::connect`] can reject an
-    /// invalid configuration before any socket is opened. This method must not
-    /// perform I/O or inspect the peer or endpoint.
-    fn validate_config(&self) -> Result<(), Error> {
+    /// invalid configuration before any socket is opened. `qop_policy` is the
+    /// same policy carried by [`SaslConfig`] and later enforced after the
+    /// handshake; PLAIN uses it to reject a policy that its `auth`-only
+    /// negotiation can never satisfy. This method must not perform I/O or
+    /// inspect the peer or endpoint.
+    fn validate_config(&self, qop_policy: QopPolicy) -> Result<(), Error> {
+        let _ = qop_policy;
         Ok(())
     }
 
@@ -383,15 +420,17 @@ pub trait SaslMechanismFactory: Send + Sync {
 
     /// Creates a fresh session for one connection.
     ///
-    /// `host` is the unbracketed host of the endpoint this connection is
-    /// being made to. Mechanisms that expand `_HOST` use it; others can
-    /// ignore it.
+    /// The context carries the unbracketed endpoint host and the configured
+    /// [`QopPolicy`]. Mechanisms that expand `_HOST` use the host; others can
+    /// ignore it. The policy is the same value already passed to
+    /// [`SaslMechanismFactory::validate_config`], so implementations should not
+    /// keep a second policy on the factory.
     ///
     /// When [`SaslMechanismFactory::blocking_io`] returns `true`, the
     /// transport calls this method on Tokio's blocking pool. Implementations
     /// must therefore keep per-session state in the returned session and must
     /// not assume they run on an async worker thread.
-    fn create_session(&self, host: &str) -> Result<Box<dyn SaslSession>, Error>;
+    fn create_session(&self, ctx: &SaslSessionContext<'_>) -> Result<Box<dyn SaslSession>, Error>;
 }
 
 /// One connection's SASL mechanism state.
@@ -579,9 +618,11 @@ impl SaslConfig {
     /// `true` use this pool. A permit is held until the blocking call really
     /// finishes, even when the connection future was cancelled by a deadline;
     /// retries therefore wait for capacity instead of accumulating unbounded
-    /// work. Zero is treated as one.
+    /// work. The valid range is `1..=Semaphore::MAX_PERMITS`; zero is treated
+    /// as one and values above the semaphore maximum are clamped to that
+    /// maximum.
     pub fn with_max_blocking_tasks(mut self, max_blocking_tasks: usize) -> Self {
-        let max_blocking_tasks = max_blocking_tasks.max(1);
+        let max_blocking_tasks = max_blocking_tasks.clamp(1, Semaphore::MAX_PERMITS);
         self.max_blocking_tasks = max_blocking_tasks;
         self.blocking_limit = Arc::new(Semaphore::new(max_blocking_tasks));
         self
@@ -667,7 +708,7 @@ impl SaslConfig {
                 limit: self.max_handshake_payload,
             }));
         }
-        self.factory.validate_config()
+        self.factory.validate_config(self.qop_policy)
     }
 }
 

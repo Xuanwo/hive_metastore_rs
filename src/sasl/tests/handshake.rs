@@ -384,6 +384,35 @@ async fn fresh_sessions_are_created_for_each_connection() {
 }
 
 #[tokio::test]
+async fn session_context_carries_the_configured_qop_policy() {
+    let (client_io, mut server) = duplex(64 * 1024);
+    let factory = Arc::new(MockFactory::new(
+        "MOCK",
+        b"".to_vec(),
+        vec![b"final".to_vec()],
+        Qop::AuthConf,
+    ));
+    let policy = QopPolicy::AtLeast(Qop::AuthInt);
+    let config = SaslConfig::from_shared(factory.clone()).with_qop_policy(policy);
+
+    let server_task = tokio::spawn(async move {
+        one_round_handshake(&mut server, "MOCK", b"", b"c1", b"final").await;
+    });
+
+    let transport = SaslTransport::over_io(
+        client_io,
+        "metastore.example",
+        LinkSecurity::Plaintext,
+        &config,
+    )
+    .await
+    .expect("the stronger negotiated layer satisfies the policy");
+    assert_eq!(transport.qop(), Qop::AuthConf);
+    assert_eq!(factory.qop_policies(), vec![policy]);
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
 async fn connect_rejects_a_noauth_transport_config() {
     let config = SaslConfig::new(MockFactory::new(
         "MOCK",

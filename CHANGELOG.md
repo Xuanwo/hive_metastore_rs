@@ -30,6 +30,14 @@ semantic versioning with the pre-1.0 compatibility rules described in
   `AsRef<str>` keys.
 - Scalar and concrete model setters take `bool`, `i32`, `i64`, models, and
   enums directly instead of redundant `impl Into<T>` bounds.
+- SASL quality of protection is configured only on `SaslConfig`.
+  `KerberosMechanism::with_qop_policy` and `KerberosMechanism::qop_policy` were
+  removed; call `SaslConfig::with_qop_policy` after constructing the
+  mechanism. Custom `SaslMechanismFactory` implementations receive the
+  configured `QopPolicy` in `validate_config` and a `SaslSessionContext` with
+  the endpoint host and the same policy in `create_session`.
+- `SaslConfig::with_max_blocking_tasks` clamps its value to
+  `1..=tokio::sync::Semaphore::MAX_PERMITS`.
 - `StorageDescriptor.location` is `Option<String>`. `None` omits the field, so
   physical table and partition creation can use the IDL default location and a
   virtual view can keep it absent, while `Some(uri)` preserves an explicit
@@ -38,6 +46,20 @@ semantic versioning with the pre-1.0 compatibility rules described in
 - `SerDeInfo.name` is `Option<String>`. `None` omits the field, and HMS may
   leave the name absent; `SerDeInfo::new(..)` sets an explicit name, and
   `SerDeInfo::with_serialization_lib(..)` omits it.
+
+### Fixed
+
+- PLAIN rejects a quality-of-protection policy stronger than `auth` during
+  client build or before dialing, instead of sending credentials and failing
+  after the handshake.
+- Kerberos validates its service-principal template (including rejecting a
+  realm with an unescaped separator or a trailing escape), receive buffer,
+  credential paths, and keytab initiator principal locally during client build.
+  Static validation, endpoint expansion, and default-realm selection now use
+  one escape-aware parsed representation, so an escaped `@` in a component does
+  not suppress default-realm lookup. Raw default-realm data is encoded as
+  principal text before target construction, so literal separators survive
+  import unchanged.
 
 ## [0.4.0] - 2026-12-03
 

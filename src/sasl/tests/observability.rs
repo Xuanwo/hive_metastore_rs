@@ -198,7 +198,7 @@ impl crate::sasl::SaslMechanismFactory for MarkerMechanism {
 
     fn create_session(
         &self,
-        _host: &str,
+        _ctx: &crate::sasl::SaslSessionContext<'_>,
     ) -> Result<Box<dyn crate::sasl::SaslSession>, crate::Error> {
         unreachable!("the invalid mechanism name must fail validation first")
     }

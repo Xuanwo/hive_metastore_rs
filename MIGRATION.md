@@ -448,6 +448,26 @@ rustls process default.
 Kerberos/GSSAPI lives in the separate `hive_metastore_kerberos` crate. The core
 crate never links a Kerberos library.
 
+Quality-of-protection policy belongs to `SaslConfig`, not to an individual
+mechanism. Configure it once after constructing the mechanism:
+
+```rust
+use hive_metastore::sasl::{PlainMechanism, Qop, QopPolicy, SaslConfig};
+
+let sasl = SaslConfig::new(
+    PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+)
+.with_qop_policy(QopPolicy::AtLeast(Qop::Auth));
+```
+
+`KerberosMechanism::with_qop_policy` and `KerberosMechanism::qop_policy` are not
+part of 0.4. Custom `SaslMechanismFactory` implementations now implement
+`validate_config(&self, QopPolicy)` and
+`create_session(&self, &SaslSessionContext<'_>)`; the context carries the
+endpoint host and the same configured policy. PLAIN rejects a policy stronger
+than `auth` before dialing, and the Kerberos companion rejects malformed local
+service-principal and credential configuration when the client is built.
+
 `set_ugi` is a client-level identity, not a per-call argument:
 
 ```rust

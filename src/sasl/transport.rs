@@ -11,7 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinError;
 
-use super::{LinkSecurity, Qop, SaslConfig, SaslLimits, SaslSession};
+use super::{LinkSecurity, Qop, SaslConfig, SaslLimits, SaslSession, SaslSessionContext};
 use crate::error::{
     AuthError, AuthErrorKind, ConfigError, Error, ProtocolError, ProtocolErrorKind, TransportError,
     TransportStage,
@@ -539,18 +539,20 @@ impl SessionRunner {
     async fn start(sasl: &SaslConfig, host: &str) -> Result<Self, Error> {
         let blocking = sasl.blocking_io();
         let limit = sasl.blocking_limit();
+        let qop_policy = sasl.qop_policy();
         let session = if blocking {
             let permit = acquire_blocking_permit(&limit).await?;
             let factory = sasl.shared_factory();
             let host = host.to_owned();
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                factory.create_session(&host)
+                factory.create_session(&SaslSessionContext::new(&host, qop_policy))
             })
             .await
             .map_err(blocking_task_error)??
         } else {
-            sasl.factory().create_session(host)?
+            sasl.factory()
+                .create_session(&SaslSessionContext::new(host, qop_policy))?
         };
         Ok(Self {
             session: Some(session),

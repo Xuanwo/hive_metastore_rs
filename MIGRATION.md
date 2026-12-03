@@ -223,15 +223,13 @@ directly. 0.4 keeps those fields and scopes routing with a handle:
   before sending anything.
 
 ```rust
-// 0.3 routing through raw request fields
-let request = GetTableRequest {
-    db_name: "@hive#analytics".into(),
-    tbl_name: "users".into(),
-    capabilities: None,
-};
-client.get_table_req(request).await?;
+// 0.3: routing was encoded into the database name, and the reply was a
+// MaybeException
+client
+    .get_table("@hive#analytics".into(), "users".into())
+    .await?;
 
-// 0.4 scoped routing
+// 0.4: a catalog handle names the catalog once and returns the table directly
 let table = client.catalog("hive").get_table("analytics", "users").await?;
 ```
 

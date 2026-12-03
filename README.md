@@ -89,13 +89,16 @@ adds its own catalog to an object that omitted one.
 | --- | --- | --- |
 | `create_catalog`, `get_catalog`, `get_catalogs`, `alter_catalog`, `drop_catalog` | N/A | Hive 3.1.3+/4.x native RPCs; Hive 2.3 returns `Unsupported` |
 | `create_database` | No `catalogName` | `Database.catalogName` |
-| `get_database`, `alter_database`, `drop_database`, `get_databases`, `get_all_databases`, `get_all_tables`, `get_table_objects_by_name`, `alter_table`, `drop_table` | Plain database name or pattern | `@catalog#database`, `@catalog#pattern`, or `@catalog#` |
+| `alter_database` | No `catalogName` | `@catalog#database` and `Database.catalogName` |
+| `get_database`, `drop_database`, `get_databases`, `get_all_databases`, `get_all_tables`, `get_table_objects_by_name`, `drop_table` | Plain database name or pattern | `@catalog#database`, `@catalog#pattern`, or `@catalog#` |
 | `get_table` | No `catName` | `GetTableRequest.catName` |
 | `create_table` | No `catName` | `Table.catName` |
+| `alter_table` | No `catName` | `@catalog#database` and `Table.catName` |
 | `alter_table_req` | No `catName` | `AlterTableRequest.catName` |
 | `get_table_statistics`, `get_partitions_statistics` | No `catName` | The request's `catName` field |
 | `update_*_column_statistics`, `update_*_column_statistics_req` | No `catName` | `ColumnStatistics.statsDesc.catName` |
-| `add_partition`, `add_partitions`, `alter_partition`, `alter_partitions` | No `catName` | `Partition.catName` |
+| `add_partition`, `add_partitions` | No `catName` | `Partition.catName` |
+| `alter_partition`, `alter_partitions` | No `catName` | `@catalog#database` and `Partition.catName` |
 | `get_partition`, `get_partitions`, `get_partition_names`, `get_partitions_by_names`, `get_partitions_by_filter`, `drop_partition` | Plain database name | `@catalog#database` |
 
 The catalog name is encoded as `@<catalog>#<database>` for the legacy

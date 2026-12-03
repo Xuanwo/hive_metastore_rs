@@ -479,13 +479,6 @@ impl<'a, R: AsyncBufRead + Send + Unpin> WireReader<'a, R> {
         Ok(recorder.bytes)
     }
 
-    pub(crate) async fn skip_struct(&mut self) -> Result<(), WireError> {
-        self.enter_struct()?;
-        self.skip_struct_body().await?;
-        self.leave_struct();
-        Ok(())
-    }
-
     async fn skip_struct_body(&mut self) -> Result<(), WireError> {
         while let Some(field) = self.read_field_begin().await? {
             let start = self.begin_field()?;

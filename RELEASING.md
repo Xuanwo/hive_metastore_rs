@@ -10,12 +10,12 @@ runs `.github/workflows/publish.yml`:
 
 ## Versions and tag
 
-The tag must be stable (`v0.4.0`, not `v0.4.0-alpha.1`) and must equal the
-`version` in both `Cargo.toml` files. The publish workflow rejects a mismatch
-before it requests a crates.io token.
+The tag must be stable (`v0.4.0`, not `v0.4.0-alpha.1`) and must equal
+`[workspace.package].version` in the root `Cargo.toml`. The publish workflow
+rejects a mismatch before it requests a crates.io token.
 
-Update both versions and the companion's `hive_metastore` requirement in the
-same commit. `0.4.0` is the current release line.
+Update the workspace version and the companion's `hive_metastore` requirement in
+the same commit. `0.4.0` is the current release line.
 
 ## crates.io trusted publisher identities
 
@@ -109,8 +109,17 @@ cargo test --workspace --all-targets --all-features
 cargo test --doc --workspace --all-features
 cargo doc -p hive_metastore --all-features --no-deps
 cargo package --workspace
+.github/scripts/test-package.sh
 .github/scripts/test-release.sh
+cargo deny --all-features check
+cargo +nightly miri test -p hive_metastore --lib "wire::"
+cargo +nightly update -Z minimal-versions
+cargo +stable check --workspace --all-targets --all-features
 ```
+
+The package check also verifies that the core archive contains no `tests/` or
+`thrift_idl/` payload and that both unpacked archives build outside the
+checkout.
 
 The core package must stay free of native Kerberos crates:
 
@@ -121,6 +130,12 @@ cargo tree -p hive_metastore -e normal,build --all-features --prefix none \
 
 The tag workflow runs the same package assembly and release-helper tests. It
 then checks the real crates.io sparse index, not a workspace `cargo info` path.
+
+CI checks the public API of both crates against the pull request merge base, or
+the previous `main` commit on a push. This baseline is intentional: the `0.4`
+API breaks from the published `0.3` API, so a crates.io `0.3.0` baseline would
+report the planned migration as a violation. Within `0.4`, breaking changes
+fail until the version is bumped to the next `0.x` minor release.
 
 ## After the tag
 

@@ -1,3 +1,4 @@
+#[cfg(test)]
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::config::WireConfig;
@@ -165,11 +166,13 @@ impl TBinaryEncoder {
 /// A message is encoded into one bounded buffer so the header and body are
 /// written together. The bytes are then handed to `AsyncWrite`, which keeps
 /// the transport free to decide between buffered and framed delivery.
+#[cfg(test)]
 pub(crate) struct TBinaryWriter<'a, W> {
     writer: &'a mut W,
     config: WireConfig,
 }
 
+#[cfg(test)]
 impl<'a, W: AsyncWrite + Unpin> TBinaryWriter<'a, W> {
     pub(crate) fn new(writer: &'a mut W, config: WireConfig) -> Self {
         Self { writer, config }

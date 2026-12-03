@@ -39,11 +39,12 @@ EOF
 chmod +x "$work/bin/curl"
 
 run_baseline() {
+    local crate="${1:-hive_metastore}"
     set +e
     output="$(CURL="$work/bin/curl" CRATES_IO_INDEX_BASE=http://fixture \
         FAKE_STATUS="${FAKE_STATUS:-200}" FAKE_BODY="${FAKE_BODY:-}" \
         FAKE_CURL_FAIL="${FAKE_CURL_FAIL:-0}" \
-        "$root/.github/scripts/semver-baseline.sh" hive_metastore \
+        "$root/.github/scripts/semver-baseline.sh" "$crate" \
         2>"$work/stderr")"
     status=$?
     set -e
@@ -51,13 +52,13 @@ run_baseline() {
 }
 
 assert_version() {
-    run_baseline
+    run_baseline "${2:-hive_metastore}"
     [ "$status" -eq 0 ] || fail "expected success, got $status: $error"
     [ "$output" = "$1" ] || fail "expected [$1], got [$output]"
 }
 
 assert_absent() {
-    run_baseline
+    run_baseline "${2:-hive_metastore}"
     [ "$status" -eq 0 ] || fail "expected absent success, got $status: $error"
     [ -z "$output" ] || fail "expected empty output, got [$output]"
     case "$error" in
@@ -67,7 +68,7 @@ assert_absent() {
 }
 
 assert_registry_error() {
-    run_baseline
+    run_baseline "${2:-hive_metastore}"
     [ "$status" -eq 2 ] || fail "expected registry error 2, got $status"
     [ -z "$output" ] || fail "registry error printed a version: [$output]"
     case "$error" in
@@ -82,9 +83,13 @@ make_index() {
     export FAKE_BODY
 }
 
+entry_named() {
+    printf '{"name":"%s","vers":"%s","deps":[],"cksum":"%s","features":{},"yanked":%s}' \
+        "$1" "$2" "$3" "$4"
+}
+
 entry() {
-    printf '{"name":"hive_metastore","vers":"%s","deps":[],"cksum":"%s","features":{},"yanked":%s}' \
-        "$1" "$2" "$3"
+    entry_named hive_metastore "$@"
 }
 
 make_index \
@@ -106,6 +111,9 @@ assert_version 0.3.0
 
 make_index "$(entry 0.4.0-alpha.0 a false)"
 assert_absent 'has no published stable'
+
+make_index "$(entry_named hive_metastore_kerberos 0.4.0 d false)"
+assert_version 0.4.0 hive_metastore_kerberos
 
 FAKE_STATUS=404 assert_absent 'is not published on crates.io'
 

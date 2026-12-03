@@ -65,8 +65,8 @@ impl StorageDescriptorBuilder {
     }
 
     /// Sets the column list.
-    pub fn columns(mut self, value: impl Into<Vec<FieldSchema>>) -> Self {
-        self.value.columns = value.into();
+    pub fn columns(mut self, value: impl IntoIterator<Item = FieldSchema>) -> Self {
+        self.value.columns = value.into_iter().collect();
         self
     }
 
@@ -89,38 +89,49 @@ impl StorageDescriptorBuilder {
     }
 
     /// Sets whether the data is compressed.
-    pub fn compressed(mut self, value: impl Into<bool>) -> Self {
-        self.value.compressed = value.into();
+    pub fn compressed(mut self, value: bool) -> Self {
+        self.value.compressed = value;
         self
     }
 
     /// Sets the bucket count.
-    pub fn num_buckets(mut self, value: impl Into<i32>) -> Self {
-        self.value.num_buckets = value.into();
+    pub fn num_buckets(mut self, value: i32) -> Self {
+        self.value.num_buckets = value;
         self
     }
 
     /// Sets the serializer metadata.
-    pub fn serde_info(mut self, value: impl Into<SerDeInfo>) -> Self {
-        self.value.serde_info = value.into();
+    pub fn serde_info(mut self, value: SerDeInfo) -> Self {
+        self.value.serde_info = value;
         self
     }
 
     /// Sets the bucket column list.
-    pub fn bucket_columns(mut self, value: impl Into<Vec<String>>) -> Self {
-        self.value.bucket_columns = value.into();
+    pub fn bucket_columns(mut self, value: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.value.bucket_columns = value.into_iter().map(Into::into).collect();
         self
     }
 
     /// Sets the sort column list.
-    pub fn sort_columns(mut self, value: impl Into<Vec<Order>>) -> Self {
-        self.value.sort_columns = value.into();
+    pub fn sort_columns(mut self, value: impl IntoIterator<Item = Order>) -> Self {
+        self.value.sort_columns = value.into_iter().collect();
         self
     }
 
     /// Replaces all storage parameters.
-    pub fn parameters(mut self, value: impl Into<BTreeMap<String, String>>) -> Self {
-        self.value.parameters = value.into();
+    ///
+    /// `entries` accepts any iterator of `(key, value)` pairs, including a
+    /// `HashMap`, a `BTreeMap`, or a literal array. Duplicate keys keep the
+    /// last value, matching [`Self::parameter`] and wire decoding.
+    pub fn parameters<K, V>(mut self, entries: impl IntoIterator<Item = (K, V)>) -> Self
+    where
+        K: Into<String>,
+        V: Into<String>,
+    {
+        self.value.parameters = entries
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect();
         self
     }
 
@@ -131,8 +142,8 @@ impl StorageDescriptorBuilder {
     }
 
     /// Sets the skew information.
-    pub fn skewed_info(mut self, value: impl Into<SkewedInfo>) -> Self {
-        self.value.skewed_info = Some(value.into());
+    pub fn skewed_info(mut self, value: SkewedInfo) -> Self {
+        self.value.skewed_info = Some(value);
         self
     }
 
@@ -143,8 +154,8 @@ impl StorageDescriptorBuilder {
     }
 
     /// Sets whether the table data is stored as subdirectories.
-    pub fn stored_as_subdirectories(mut self, value: impl Into<bool>) -> Self {
-        self.value.stored_as_subdirectories = Some(value.into());
+    pub fn stored_as_subdirectories(mut self, value: bool) -> Self {
+        self.value.stored_as_subdirectories = Some(value);
         self
     }
 

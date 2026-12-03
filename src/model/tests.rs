@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use crate::model::{
     AlterTableRequest, Catalog, DEFAULT_CATALOG_NAME, Database, DatabaseType, FieldSchema, Order,
@@ -34,7 +34,7 @@ async fn decode<T: ThriftValue>(bytes: &[u8]) -> T {
 
 fn storage_descriptor() -> StorageDescriptor {
     StorageDescriptor::builder()
-        .columns(vec![
+        .columns([
             FieldSchema::new("id", "bigint"),
             FieldSchema::new("data", "string"),
         ])
@@ -46,8 +46,8 @@ fn storage_descriptor() -> StorageDescriptor {
             "table",
             "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
         ))
-        .bucket_columns(vec!["id".to_owned()])
-        .sort_columns(vec![Order::new("id", 1)])
+        .bucket_columns(["id"])
+        .sort_columns([Order::new("id", 1)])
         .parameter("sd.param", "sd-value")
         .build()
 }
@@ -59,7 +59,7 @@ fn table() -> Table {
         .last_access_time(0)
         .retention(1234)
         .sd(storage_descriptor())
-        .partition_keys(vec![FieldSchema::new("dt", "string")])
+        .partition_keys([FieldSchema::new("dt", "string")])
         .parameter("table.param", "table-value")
         .table_type("EXTERNAL_TABLE")
         .temporary(false)
@@ -73,7 +73,7 @@ fn table() -> Table {
 }
 
 fn partition() -> Partition {
-    Partition::builder("analytics", "events", vec!["2026-12-02".to_owned()])
+    Partition::builder("analytics", "events", ["2026-12-02"])
         .create_time(1_700_000_100)
         .last_access_time(0)
         .sd(storage_descriptor())
@@ -268,68 +268,50 @@ async fn alter_request_keeps_expected_parameter() {
 }
 
 #[tokio::test]
-async fn map_duplicate_keys_keep_last_value_and_std_collection_api_works() {
-    let map: BTreeMap<String, String> = [
-        ("a".to_owned(), "one".to_owned()),
-        ("a".to_owned(), "two".to_owned()),
-        ("b".to_owned(), "three".to_owned()),
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(map.get("a").unwrap(), "two");
-    assert_eq!(map.len(), 2);
-    assert_eq!(
-        map.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["a", "b"]
-    );
+async fn map_builders_accept_iterators_and_keep_the_last_duplicate() {
+    let mut parameters = HashMap::new();
+    parameters.insert("a".to_owned(), "one".to_owned());
+    parameters.insert("b".to_owned(), "three".to_owned());
 
     let database = Database::builder("analytics")
-        .parameters(map)
+        .parameters(parameters)
+        .build();
+    assert_eq!(database.parameters["a"], "one");
+    assert_eq!(database.parameters["b"], "three");
+
+    let database = Database::builder("analytics")
+        .parameters([("a", "one"), ("a", "two"), ("b", "three")])
         .location_uri("file:/tmp/analytics")
         .build();
-    let mut database: Database = decode(&encode(&database)).await;
-    database
-        .parameters
-        .entry("a".to_owned())
-        .and_modify(|value| value.push_str("-mutated"));
-    database
-        .parameters
-        .get_mut("b")
-        .expect("existing parameter")
-        .push_str("-mutated");
-    database.parameters.extend([
-        ("c".to_owned(), "four".to_owned()),
-        ("d".to_owned(), "five".to_owned()),
-    ]);
+    assert_eq!(database.parameters["a"], "two");
 
     let roundtrip: Database = decode(&encode(&database)).await;
-    assert_eq!(
-        roundtrip.parameters.get("a").map(String::as_str),
-        Some("two-mutated")
-    );
-    assert_eq!(
-        roundtrip.parameters.get("b").map(String::as_str),
-        Some("three-mutated")
-    );
-    assert_eq!(
-        roundtrip.parameters.get("c").map(String::as_str),
-        Some("four")
-    );
-    assert_eq!(
-        roundtrip.parameters.get("d").map(String::as_str),
-        Some("five")
-    );
-    assert_eq!(
-        roundtrip
-            .parameters
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        ["a", "b", "c", "d"]
-    );
+    assert_eq!(roundtrip.parameters["a"], "two");
+    assert_eq!(roundtrip.parameters["b"], "three");
+}
 
-    database.parameters.clear();
-    assert!(database.parameters.is_empty());
+#[test]
+fn every_parameter_builder_accepts_a_literal_array() {
+    let entries = [("owner", "first"), ("owner", "last")];
+
+    let database = Database::builder("analytics").parameters(entries).build();
+    let table = Table::builder("analytics", "events")
+        .parameters(entries)
+        .build();
+    let storage = StorageDescriptor::builder().parameters(entries).build();
+    let partition = Partition::builder("analytics", "events", ["us"])
+        .parameters(entries)
+        .build();
+
+    for parameters in [
+        database.parameters,
+        table.parameters,
+        storage.parameters,
+        partition.parameters,
+    ] {
+        assert_eq!(parameters["owner"], "last");
+        assert_eq!(parameters.len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -468,15 +450,14 @@ async fn partition_keeps_optional_presence_and_nested_unknown_fields() {
 
 #[tokio::test]
 async fn partition_optional_fields_stay_absent() {
-    let partition =
-        Partition::builder("analytics", "events", vec!["2026-12-02".to_owned()]).build();
+    let partition = Partition::builder("analytics", "events", ["2026-12-02".to_owned()]).build();
     let decoded: Partition = decode(&encode(&partition)).await;
     assert_eq!(decoded.cat_name, None);
     assert_eq!(decoded.write_id, None);
     assert_eq!(decoded.is_stats_compliant, None);
     assert_eq!(decoded.privileges, None);
 
-    let explicit = Partition::builder("analytics", "events", vec!["2026-12-02".to_owned()])
+    let explicit = Partition::builder("analytics", "events", ["2026-12-02".to_owned()])
         .cat_name("")
         .is_stats_compliant(false)
         .build();
@@ -486,15 +467,51 @@ async fn partition_optional_fields_stay_absent() {
 }
 
 #[test]
+fn alter_request_distinguishes_empty_processor_capabilities_from_cleared() {
+    let empty = AlterTableRequest::builder("analytics", "events", table())
+        .processor_capabilities(std::iter::empty::<&str>())
+        .build();
+    assert_eq!(empty.processor_capabilities, Some(Vec::new()));
+
+    let populated = AlterTableRequest::builder("analytics", "events", table())
+        .processor_capabilities(["vectorized"])
+        .build();
+    assert_eq!(
+        populated.processor_capabilities,
+        Some(vec!["vectorized".to_owned()])
+    );
+
+    let cleared = AlterTableRequest::builder("analytics", "events", table())
+        .processor_capabilities(["vectorized"])
+        .clear_processor_capabilities()
+        .build();
+    assert_eq!(cleared.processor_capabilities, None);
+}
+
+#[test]
+fn partition_string_lists_accept_iterators() {
+    let partition = Partition::builder("analytics", "events", ["2026-12-02", "us"])
+        .values(["2026-12-03", "eu"])
+        .build();
+    assert_eq!(partition.values, ["2026-12-03", "eu"]);
+    assert_eq!(partition.name(["dt", "region"]), "dt=2026-12-03/region=eu");
+
+    let storage = StorageDescriptor::builder()
+        .bucket_columns(["dt", "region"])
+        .build();
+    assert_eq!(storage.bucket_columns, ["dt", "region"]);
+}
+
+#[test]
 fn partition_name_uses_the_table_key_order() {
     let partition = Partition::builder(
         "analytics",
         "events",
-        vec!["2026-12-02".to_owned(), "us".to_owned()],
+        ["2026-12-02".to_owned(), "us".to_owned()],
     )
     .build();
     assert_eq!(
-        partition.name(&["dt".to_owned(), "region".to_owned()]),
+        partition.name(["dt".to_owned(), "region".to_owned()]),
         "dt=2026-12-02/region=us"
     );
 }

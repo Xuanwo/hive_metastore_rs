@@ -113,38 +113,49 @@ impl TableBuilder {
     }
 
     /// Sets the creation time in seconds since the Unix epoch.
-    pub fn create_time(mut self, value: impl Into<i32>) -> Self {
-        self.value.create_time = value.into();
+    pub fn create_time(mut self, value: i32) -> Self {
+        self.value.create_time = value;
         self
     }
 
     /// Sets the last access time in seconds since the Unix epoch.
-    pub fn last_access_time(mut self, value: impl Into<i32>) -> Self {
-        self.value.last_access_time = value.into();
+    pub fn last_access_time(mut self, value: i32) -> Self {
+        self.value.last_access_time = value;
         self
     }
 
     /// Sets the retention time.
-    pub fn retention(mut self, value: impl Into<i32>) -> Self {
-        self.value.retention = value.into();
+    pub fn retention(mut self, value: i32) -> Self {
+        self.value.retention = value;
         self
     }
 
     /// Sets the storage descriptor.
-    pub fn sd(mut self, value: impl Into<StorageDescriptor>) -> Self {
-        self.value.sd = value.into();
+    pub fn sd(mut self, value: StorageDescriptor) -> Self {
+        self.value.sd = value;
         self
     }
 
     /// Sets the partition key list.
-    pub fn partition_keys(mut self, value: impl Into<Vec<FieldSchema>>) -> Self {
-        self.value.partition_keys = value.into();
+    pub fn partition_keys(mut self, value: impl IntoIterator<Item = FieldSchema>) -> Self {
+        self.value.partition_keys = value.into_iter().collect();
         self
     }
 
     /// Replaces all table parameters.
-    pub fn parameters(mut self, value: impl Into<BTreeMap<String, String>>) -> Self {
-        self.value.parameters = value.into();
+    ///
+    /// `entries` accepts any iterator of `(key, value)` pairs, including a
+    /// `HashMap`, a `BTreeMap`, or a literal array. Duplicate keys keep the
+    /// last value, matching [`Self::parameter`] and wire decoding.
+    pub fn parameters<K, V>(mut self, entries: impl IntoIterator<Item = (K, V)>) -> Self
+    where
+        K: Into<String>,
+        V: Into<String>,
+    {
+        self.value.parameters = entries
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect();
         self
     }
 
@@ -185,8 +196,8 @@ impl TableBuilder {
     }
 
     /// Sets the privileges.
-    pub fn privileges(mut self, value: impl Into<PrincipalPrivilegeSet>) -> Self {
-        self.value.privileges = Some(value.into());
+    pub fn privileges(mut self, value: PrincipalPrivilegeSet) -> Self {
+        self.value.privileges = Some(value);
         self
     }
 
@@ -197,8 +208,8 @@ impl TableBuilder {
     }
 
     /// Sets the temporary flag.
-    pub fn temporary(mut self, value: impl Into<bool>) -> Self {
-        self.value.temporary = Some(value.into());
+    pub fn temporary(mut self, value: bool) -> Self {
+        self.value.temporary = Some(value);
         self
     }
 
@@ -209,8 +220,8 @@ impl TableBuilder {
     }
 
     /// Sets the rewrite-enabled flag.
-    pub fn rewrite_enabled(mut self, value: impl Into<bool>) -> Self {
-        self.value.rewrite_enabled = Some(value.into());
+    pub fn rewrite_enabled(mut self, value: bool) -> Self {
+        self.value.rewrite_enabled = Some(value);
         self
     }
 
@@ -233,8 +244,8 @@ impl TableBuilder {
     }
 
     /// Sets the owner type.
-    pub fn owner_type(mut self, value: impl Into<PrincipalType>) -> Self {
-        self.value.owner_type = Some(value.into());
+    pub fn owner_type(mut self, value: PrincipalType) -> Self {
+        self.value.owner_type = Some(value);
         self
     }
 
@@ -245,8 +256,8 @@ impl TableBuilder {
     }
 
     /// Sets the write id.
-    pub fn write_id(mut self, value: impl Into<i64>) -> Self {
-        self.value.write_id = Some(value.into());
+    pub fn write_id(mut self, value: i64) -> Self {
+        self.value.write_id = Some(value);
         self
     }
 
@@ -257,8 +268,8 @@ impl TableBuilder {
     }
 
     /// Sets the statistics-compliant flag.
-    pub fn is_stats_compliant(mut self, value: impl Into<bool>) -> Self {
-        self.value.is_stats_compliant = Some(value.into());
+    pub fn is_stats_compliant(mut self, value: bool) -> Self {
+        self.value.is_stats_compliant = Some(value);
         self
     }
 
@@ -269,8 +280,8 @@ impl TableBuilder {
     }
 
     /// Sets the server-assigned table id.
-    pub fn id(mut self, value: impl Into<i64>) -> Self {
-        self.value.id = Some(value.into());
+    pub fn id(mut self, value: i64) -> Self {
+        self.value.id = Some(value);
         self
     }
 
@@ -281,8 +292,8 @@ impl TableBuilder {
     }
 
     /// Sets the transaction id.
-    pub fn transaction_id(mut self, value: impl Into<i64>) -> Self {
-        self.value.transaction_id = Some(value.into());
+    pub fn transaction_id(mut self, value: i64) -> Self {
+        self.value.transaction_id = Some(value);
         self
     }
 

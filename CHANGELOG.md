@@ -7,6 +7,20 @@ semantic versioning with the pre-1.0 compatibility rules described in
 
 ## [Unreleased]
 
+### Changed
+
+- Model builders and statistics constructors accept iterators for collection
+  fields. `parameters` takes `(K, V)` pairs from any `IntoIterator`, string
+  lists take `IntoIterator<Item = impl Into<String>>`, and model lists take
+  `IntoIterator<Item = T>`. Callers can pass a `HashMap`, `BTreeMap`, literal
+  array, or iterator chain without converting to `BTreeMap` or `Vec` first.
+  Duplicate parameter keys keep the last value, and an empty
+  `processor_capabilities` iterator stores an empty list while only the clear
+  method omits the field. `Partition::name` also accepts an iterator of
+  `AsRef<str>` keys.
+- Scalar and concrete model setters take `bool`, `i32`, `i64`, models, and
+  enums directly instead of redundant `impl Into<T>` bounds.
+
 ## [0.4.0] - 2026-12-03
 
 `0.4.0` is the native-client release. It replaces the generated `volo`,

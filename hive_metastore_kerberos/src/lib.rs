@@ -34,7 +34,7 @@
 //! | Service principal | `hive/_HOST@REALM`, `hive/_HOST` (realm from Kerberos configuration), or a fixed `service/host@REALM` |
 //! | Per-endpoint `_HOST` | every `_HOST` occurrence is replaced with the endpoint host used for that connection |
 //! | Negotiated QOP | `auth`, `auth-int`, or `auth-conf`; the strongest layer offered by both sides is selected |
-//! | Minimum QOP | [`QopPolicy::AtLeast`](hive_metastore::sasl::QopPolicy::AtLeast) fails during the handshake |
+//! | Minimum QOP | [`SaslConfig::with_qop_policy`](hive_metastore::sasl::SaslConfig::with_qop_policy) with [`QopPolicy::AtLeast`](hive_metastore::sasl::QopPolicy::AtLeast) fails during the handshake |
 //!
 //! Keytab and credential-cache files are read by the system GSSAPI library,
 //! never by this crate. An explicit [`KerberosCredential::CacheFile`] is

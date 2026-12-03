@@ -28,9 +28,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var("HIVE_METASTORE_URI").unwrap_or_else(|_| "thrift://127.0.0.1:9083".to_owned());
     let service = env::var("HIVE_KERBEROS_SERVICE").unwrap_or_else(|_| "hive/_HOST".to_owned());
 
-    let mut mechanism = KerberosMechanism::new()
-        .with_service_principal(service)
-        .with_qop_policy(QopPolicy::AtLeast(Qop::Auth));
+    let mut mechanism = KerberosMechanism::new().with_service_principal(service);
 
     if let (Ok(keytab), Ok(principal)) = (
         env::var("HIVE_KERBEROS_KEYTAB"),
@@ -41,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let client = Client::builder()
         .uri(uri)
-        .sasl(SaslConfig::new(mechanism))
+        .sasl(SaslConfig::new(mechanism).with_qop_policy(QopPolicy::AtLeast(Qop::Auth)))
         .build()?;
 
     let databases = client.get_all_databases().await?;

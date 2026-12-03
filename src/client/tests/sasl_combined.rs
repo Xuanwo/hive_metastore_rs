@@ -628,11 +628,30 @@ fn sasl_pool_identity_includes_directional_and_handshake_caps() {
     assert!(identity.ends_with("handshake=5"));
 }
 
-#[tokio::test]
-async fn sasl_qop_policy_is_enforced_on_every_failover_endpoint() {
-    let primary = SaslFakeHms::start().await;
-    let secondary = SaslFakeHms::start().await;
-    let client = builder(&[&primary.uri(), &secondary.uri()])
+#[test]
+fn sasl_pool_identity_includes_the_qop_policy() {
+    let transport = TransportConfig::builder()
+        .auth(AuthMode::Sasl)
+        .build()
+        .expect("SASL transport");
+    let config = SaslConfig::new(
+        PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
+    );
+
+    let negotiated = SaslConnector::new(transport.clone(), config.clone());
+    let at_least_auth = SaslConnector::new(
+        transport,
+        config.with_qop_policy(QopPolicy::AtLeast(Qop::Auth)),
+    );
+
+    assert_ne!(negotiated.identity(), at_least_auth.identity());
+    assert!(negotiated.identity().contains("qop=negotiated"));
+    assert!(at_least_auth.identity().contains("qop=at-least-auth"));
+}
+
+#[test]
+fn sasl_qop_policy_is_rejected_before_any_endpoint_is_contacted() {
+    let error = builder(&["thrift://127.0.0.1:1"])
         .sasl(
             SaslConfig::new(
                 PlainMechanism::new("alice", "secret").with_allow_plaintext_credentials(true),
@@ -640,18 +659,9 @@ async fn sasl_qop_policy_is_enforced_on_every_failover_endpoint() {
             .with_qop_policy(QopPolicy::AtLeast(Qop::AuthConf)),
         )
         .build()
-        .expect("client");
-
-    let error = echo(&client, "hello")
-        .await
         .expect_err("PLAIN cannot negotiate auth-conf");
     let Some(error) = error.auth_error() else {
         panic!("expected an authentication error, got {error}");
     };
     assert_eq!(error.kind(), AuthErrorKind::QualityOfProtection);
-
-    assert_eq!(primary.accepts(), 1);
-    assert_eq!(secondary.accepts(), 1);
-    assert_eq!(primary.echo_calls(), 0);
-    assert_eq!(secondary.echo_calls(), 0);
 }

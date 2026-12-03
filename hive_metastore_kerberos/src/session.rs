@@ -41,6 +41,7 @@ impl KerberosSession {
     pub(crate) fn open(
         mechanism: &KerberosMechanism,
         target: Target,
+        qop_policy: QopPolicy,
     ) -> Result<Box<dyn SaslSession>, Error> {
         let credential = Credential::acquire(credential_source(mechanism))
             .map_err(|err| auth_error("could not acquire Kerberos credentials", err))?;
@@ -63,7 +64,7 @@ impl KerberosSession {
                 | GSS_C_SEQUENCE_FLAG
                 | GSS_C_INTEG_FLAG
                 | GSS_C_CONF_FLAG,
-            qop_policy: mechanism.qop_policy(),
+            qop_policy,
             max_buffer_size: mechanism.max_buffer_size(),
             authorization_id: mechanism.authorization_id().to_vec(),
             started: false,

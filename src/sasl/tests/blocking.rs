@@ -3,8 +3,8 @@
 //! These use a synthetic mechanism only. No Kerberos credential or external
 //! service is involved.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
@@ -13,10 +13,14 @@ use tokio::net::TcpListener;
 use crate::Client;
 use crate::error::{Error, TimeoutStage};
 use crate::sasl::{
-    LinkSecurity, Qop, SaslConfig, SaslMechanismFactory, SaslSession, SaslTransport,
+    LinkSecurity, Qop, QopPolicy, SaslConfig, SaslMechanismFactory, SaslSession,
+    SaslSessionContext, SaslTransport,
 };
 use crate::transport::{AuthMode, TransportConfig};
 
+use super::support::{COMPLETE, expect_start, read_handshake_message, write_handshake_message};
+
+#[derive(Clone)]
 struct BlockingFactory {
     create_delay: Duration,
     initial_delay: Duration,
@@ -24,6 +28,7 @@ struct BlockingFactory {
     active: Arc<AtomicUsize>,
     max_active: Arc<AtomicUsize>,
     session_dropped: Arc<AtomicBool>,
+    qop_policies: Arc<Mutex<Vec<QopPolicy>>>,
 }
 
 impl BlockingFactory {
@@ -35,7 +40,12 @@ impl BlockingFactory {
             active: Arc::new(AtomicUsize::new(0)),
             max_active: Arc::new(AtomicUsize::new(0)),
             session_dropped: Arc::new(AtomicBool::new(false)),
+            qop_policies: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    fn qop_policies(&self) -> Vec<QopPolicy> {
+        self.qop_policies.lock().unwrap().clone()
     }
 }
 
@@ -48,8 +58,9 @@ impl SaslMechanismFactory for BlockingFactory {
         true
     }
 
-    fn create_session(&self, _host: &str) -> Result<Box<dyn SaslSession>, Error> {
+    fn create_session(&self, ctx: &SaslSessionContext<'_>) -> Result<Box<dyn SaslSession>, Error> {
         self.started.fetch_add(1, Ordering::SeqCst);
+        self.qop_policies.lock().unwrap().push(ctx.qop_policy());
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_active.fetch_max(active, Ordering::SeqCst);
         std::thread::sleep(self.create_delay);
@@ -93,6 +104,34 @@ impl Drop for BlockingSession {
 
 fn duplex_pair() -> (DuplexStream, DuplexStream) {
     duplex(4096)
+}
+
+#[tokio::test]
+async fn a_blocking_session_receives_the_configured_qop_policy() {
+    let factory = BlockingFactory::new(Duration::ZERO, Duration::ZERO);
+    let policy = QopPolicy::AtLeast(Qop::Auth);
+    let sasl = SaslConfig::new(factory.clone()).with_qop_policy(policy);
+    let (client_io, mut server) = duplex_pair();
+
+    let server_task = tokio::spawn(async move {
+        expect_start(&mut server, "MOCK-BLOCKING").await;
+        let (status, payload) = read_handshake_message(&mut server).await;
+        assert_eq!(status, COMPLETE);
+        assert!(payload.is_empty());
+        write_handshake_message(&mut server, COMPLETE, b"").await;
+    });
+
+    let transport = SaslTransport::over_io(
+        client_io,
+        "blocking.example",
+        LinkSecurity::Plaintext,
+        &sasl,
+    )
+    .await
+    .expect("the blocking handshake completes");
+    assert_eq!(transport.qop(), Qop::Auth);
+    assert_eq!(factory.qop_policies(), vec![policy]);
+    server_task.await.unwrap();
 }
 
 #[tokio::test(flavor = "current_thread")]

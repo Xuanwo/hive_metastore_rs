@@ -39,7 +39,7 @@ pub use tls::{ClientIdentity, TlsConfig};
 
 use std::io;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -252,6 +252,27 @@ enum Stream {
     Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
 }
 
+impl Stream {
+    /// Returns whether the socket has no pending readable state and is still
+    /// open.
+    ///
+    /// Plain TCP uses `peek`, so application bytes are never consumed. TLS
+    /// has no peek primitive; a one-byte read is used only to distinguish a
+    /// pending/open connection from EOF, an error, or buffered TLS records.
+    /// Any ready result for an idle connection means it cannot be reused, so
+    /// consuming that byte is safe: the whole connection is being discarded.
+    fn is_idle_reusable(&mut self) -> bool {
+        let mut byte = [0u8; 1];
+        let mut buf = ReadBuf::new(&mut byte);
+        let mut cx = Context::from_waker(Waker::noop());
+        match self {
+            Stream::Plain(stream) => stream.poll_peek(&mut cx, &mut buf).is_pending(),
+            #[cfg(feature = "tls")]
+            Stream::Tls(stream) => Pin::new(stream).poll_read(&mut cx, &mut buf).is_pending(),
+        }
+    }
+}
+
 impl Transport {
     /// Connects to `host:port` and applies `config`.
     ///
@@ -351,6 +372,18 @@ impl Transport {
         match &self.inner {
             TransportInner::Buffered(_) => true,
             TransportInner::Framed(framed) => framed.is_frame_exhausted(),
+        }
+    }
+
+    /// Returns whether this idle transport can serve another request.
+    ///
+    /// This is a non-blocking check for a peer-closed socket, buffered
+    /// transport state that is not at a message boundary, or unsolicited
+    /// readable bytes. It never writes and never waits.
+    pub(crate) fn is_idle_reusable(&mut self) -> bool {
+        match &mut self.inner {
+            TransportInner::Buffered(inner) => inner.is_idle_reusable(),
+            TransportInner::Framed(inner) => inner.is_idle_reusable(),
         }
     }
 

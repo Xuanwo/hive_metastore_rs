@@ -3,8 +3,10 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::time::Instant;
 
 use tokio::io::AsyncWriteExt;
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::error::{Error, ProtocolError, ProtocolErrorKind, TransportError, TransportStage};
 use crate::transport::Transport;
@@ -53,6 +55,15 @@ impl SendError {
 pub(crate) trait AuthenticatedMessageTransport: Send + 'static {
     fn send_message<'a>(&'a mut self, payload: &'a [u8]) -> BoxFuture<'a, Result<(), SendError>>;
     fn receive_message<'a>(&'a mut self) -> BoxFuture<'a, Result<Vec<u8>, Error>>;
+
+    /// Returns whether this idle transport can be reused for another request.
+    ///
+    /// Implementations that can inspect their underlying socket override
+    /// this. The default preserves the historical behaviour for custom test
+    /// transports.
+    fn is_reusable(&mut self) -> bool {
+        true
+    }
 }
 
 /// The transport shape of one connection.
@@ -84,6 +95,12 @@ pub(crate) struct Connection {
     kind: ConnectionKind,
     seqid: i32,
     dirty: bool,
+    created_at: Instant,
+    /// The concurrent-request slot held while this connection is in use.
+    ///
+    /// The pool drops this permit after the connection is returned, so an
+    /// idle connection does not consume a slot and a waiter can check it out.
+    connection_permit: Option<OwnedSemaphorePermit>,
     /// Catalog capability observed on this exact connection.
     ///
     /// The client probes `get_catalogs` before the first non-default catalog
@@ -101,12 +118,14 @@ pub(crate) struct Connection {
 }
 
 impl Connection {
-    pub(crate) fn new(key: PoolKey, kind: ConnectionKind) -> Self {
+    pub(crate) fn new(key: PoolKey, kind: ConnectionKind, created_at: Instant) -> Self {
         Self {
             key,
             kind,
             seqid: 0,
             dirty: false,
+            created_at,
+            connection_permit: None,
             catalog_support: None,
             hive4_stats_support: None,
         }
@@ -116,8 +135,42 @@ impl Connection {
         &self.key
     }
 
+    pub(crate) fn created_at(&self) -> Instant {
+        self.created_at
+    }
+
     pub(crate) fn is_clean(&self) -> bool {
         !self.dirty
+    }
+
+    /// Attaches the concurrent-request slot acquired for this connection.
+    pub(crate) fn attach_permit(&mut self, permit: OwnedSemaphorePermit) {
+        self.connection_permit = Some(permit);
+    }
+
+    /// Removes the concurrent-request slot, releasing it when the returned
+    /// value is dropped.
+    pub(crate) fn take_permit(&mut self) -> Option<OwnedSemaphorePermit> {
+        self.connection_permit.take()
+    }
+
+    /// Returns whether an idle connection can serve another request without
+    /// writing into a peer that has already closed it.
+    ///
+    /// This is a single non-blocking poll. Pending means the peer has not sent
+    /// anything and the connection is reusable. EOF, an I/O error, unsolicited
+    /// readable bytes, or a partially consumed transport all mean the
+    /// connection must be discarded. No application bytes are consumed by the
+    /// plain-TCP check.
+    pub(crate) fn is_reusable(&mut self) -> bool {
+        if !self.is_clean() {
+            return false;
+        }
+        match &mut self.kind {
+            ConnectionKind::Buffered(transport) => transport.is_idle_reusable(),
+            ConnectionKind::Framed(transport) => transport.is_idle_reusable(),
+            ConnectionKind::Authenticated(transport) => transport.is_reusable(),
+        }
     }
 
     /// Returns the catalog capability observed on this connection.

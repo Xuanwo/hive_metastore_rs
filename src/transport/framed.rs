@@ -8,6 +8,8 @@ use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::error::{ConfigError, Error};
 
+use super::Stream;
+
 /// The size of every read from the underlying stream while inside a frame.
 const READ_CHUNK_SIZE: usize = 8 * 1024;
 
@@ -241,6 +243,19 @@ impl<S> Framed<S> {
             }
             return Poll::Ready(Ok(HeaderRead::Frame(length)));
         }
+    }
+}
+
+impl Framed<Stream> {
+    /// Returns whether this idle framed transport can serve another request.
+    ///
+    /// A partially read frame, an unfinished write, or a socket that the peer
+    /// already closed all make the connection unsafe to reuse.
+    pub(crate) fn is_idle_reusable(&mut self) -> bool {
+        self.is_frame_exhausted()
+            && self.write_buf.is_empty()
+            && self.flush_buf.is_empty()
+            && self.inner.is_idle_reusable()
     }
 }
 

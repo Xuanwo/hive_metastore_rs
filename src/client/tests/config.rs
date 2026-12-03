@@ -103,6 +103,19 @@ fn no_endpoints_fails_build() {
 }
 
 #[test]
+fn zero_max_connections_per_endpoint_fails_build() {
+    let error = Client::builder()
+        .uri(URI)
+        .max_connections_per_endpoint(0)
+        .build()
+        .expect_err("a zero concurrent-connection limit cannot make progress");
+    assert!(matches!(
+        error.config_error(),
+        Some(ConfigError::ZeroMaxConnectionsPerEndpoint)
+    ));
+}
+
+#[test]
 fn sasl_config_alone_selects_the_sasl_transport() {
     let client = Client::builder()
         .uri(URI)

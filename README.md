@@ -210,6 +210,8 @@ The client retries only when it can do so safely:
 
 `connect_timeout`, `attempt_timeout`, and `request_timeout` bound one connection attempt, one request attempt, and the whole logical call across failover attempts.
 
+The idle pool is bounded and validated before reuse. `idle_timeout` and `max_lifetime` discard pooled connections by age, and a connection found closed by the peer is dropped before the next request is encoded, so a mutating RPC is never written into a stale socket. `max_connections_per_endpoint` bounds concurrent requests and connection setup per endpoint; idle pooled connections do not hold a slot.
+
 ## Workspace
 
 - `hive_metastore` — the core client. It stays pure Rust with no C or system Kerberos dependencies.

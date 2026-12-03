@@ -1,11 +1,13 @@
 //! Pool reuse and identity-initialization tests.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::client::TestClock;
 use crate::transport::Framing;
 
 use super::fake::FakeHms;
-use super::{builder, echo, framed_transport};
+use super::{builder, echo, framed_transport, write_once};
 
 #[tokio::test]
 async fn sequential_calls_reuse_one_clean_connection() {
@@ -111,4 +113,106 @@ async fn request_deadline_discards_a_connection_with_an_unread_reply() {
     server.set_echo_delay(Duration::ZERO);
     assert_eq!(echo(&client, "fresh").await.expect("fresh echo"), "fresh");
     assert_eq!(server.accepts(), 2);
+}
+
+#[tokio::test]
+async fn idle_timeout_evicts_a_pooled_connection() {
+    let server = FakeHms::start(Framing::Buffered).await;
+    let clock = Arc::new(TestClock::new());
+    let client = builder(&[&server.uri()])
+        .idle_timeout(Some(Duration::from_secs(10)))
+        .clock(clock.clone())
+        .build()
+        .expect("client");
+
+    assert_eq!(echo(&client, "first").await.expect("first echo"), "first");
+    clock.advance(Duration::from_secs(11));
+    assert_eq!(
+        echo(&client, "second").await.expect("second echo"),
+        "second"
+    );
+
+    assert_eq!(server.accepts(), 2);
+}
+
+#[tokio::test]
+async fn max_lifetime_retires_a_pooled_connection() {
+    let server = FakeHms::start(Framing::Buffered).await;
+    let clock = Arc::new(TestClock::new());
+    let client = builder(&[&server.uri()])
+        .max_lifetime(Some(Duration::from_secs(10)))
+        .clock(clock.clone())
+        .build()
+        .expect("client");
+
+    assert_eq!(echo(&client, "first").await.expect("first echo"), "first");
+    clock.advance(Duration::from_secs(11));
+    assert_eq!(
+        echo(&client, "second").await.expect("second echo"),
+        "second"
+    );
+
+    assert_eq!(server.accepts(), 2);
+}
+
+async fn assert_server_closed_idle_connection_is_evicted(framing: Framing) {
+    let server = FakeHms::start(framing).await;
+    server.close_after_reply(true);
+    let mut builder = builder(&[&server.uri()]);
+    if framing == Framing::Framed {
+        builder = builder.transport(framed_transport());
+    }
+    let client = builder.build().expect("client");
+
+    assert_eq!(echo(&client, "read").await.expect("read echo"), "read");
+    server.wait_for_closed_connection().await;
+    // Let the client observe the FIN that the fake server queued before it
+    // signaled the close.
+    tokio::task::yield_now().await;
+
+    write_once(&client, "mutation")
+        .await
+        .expect("a mutating RPC must use a fresh connection");
+
+    assert_eq!(server.accepts(), 2);
+    assert_eq!(server.echo_calls(), 1);
+    assert_eq!(server.write_calls(), 1);
+}
+
+#[tokio::test]
+async fn server_closed_buffered_idle_connection_is_evicted_before_a_mutating_request() {
+    assert_server_closed_idle_connection_is_evicted(Framing::Buffered).await;
+}
+
+#[tokio::test]
+async fn server_closed_framed_idle_connection_is_evicted_before_a_mutating_request() {
+    assert_server_closed_idle_connection_is_evicted(Framing::Framed).await;
+}
+
+#[tokio::test]
+async fn max_connections_per_endpoint_bounds_concurrent_connections() {
+    let server = FakeHms::start(Framing::Buffered).await;
+    server.set_echo_delay(Duration::from_millis(50));
+    let client = builder(&[&server.uri()])
+        .max_idle_connections_per_endpoint(1)
+        .max_connections_per_endpoint(1)
+        .build()
+        .expect("client");
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(4));
+    let mut tasks = Vec::new();
+    for index in 0..4 {
+        let client = client.clone();
+        let barrier = barrier.clone();
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            echo(&client, &format!("echo-{index}")).await
+        }));
+    }
+    for task in tasks {
+        task.await.expect("task").expect("echo");
+    }
+
+    assert_eq!(server.accepts(), 1);
+    assert_eq!(server.max_active_connections(), 1);
 }

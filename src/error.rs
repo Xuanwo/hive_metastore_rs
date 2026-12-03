@@ -355,6 +355,11 @@ pub enum ConfigError {
     SaslWithFramedTransport,
     /// The framed transport was configured with a zero maximum frame size.
     ZeroMaxFrameSize,
+    /// The client was configured with a zero concurrent connection limit.
+    ///
+    /// Zero would prevent every request from obtaining a connection, so the
+    /// limit must be positive or left unset.
+    ZeroMaxConnectionsPerEndpoint,
     /// TLS was enabled without a trusted root certificate.
     MissingTlsRoots,
     /// A client identity was configured without a certificate chain.
@@ -449,6 +454,10 @@ impl fmt::Display for ConfigError {
                  transport with SASL"
             ),
             Self::ZeroMaxFrameSize => write!(f, "maximum frame size must be greater than zero"),
+            Self::ZeroMaxConnectionsPerEndpoint => write!(
+                f,
+                "max_connections_per_endpoint must be greater than zero when set"
+            ),
             Self::MissingTlsRoots => {
                 write!(f, "TLS requires at least one trusted root certificate")
             }

@@ -161,4 +161,8 @@ impl AuthenticatedMessageTransport for SaslAdapter {
     fn receive_message<'a>(&'a mut self) -> BoxFuture<'a, Result<Vec<u8>, Error>> {
         Box::pin(self.inner.receive_message())
     }
+
+    fn is_reusable(&mut self) -> bool {
+        self.inner.is_idle_reusable()
+    }
 }

@@ -50,6 +50,21 @@ async fn auth_uses_plain_length_prefixed_records() {
 }
 
 #[tokio::test]
+async fn an_idle_authenticated_transport_detects_a_peer_close() {
+    let factory = Arc::new(MockFactory::new(
+        "MOCK",
+        b"".to_vec(),
+        vec![b"final".to_vec()],
+        Qop::Auth,
+    ));
+    let (mut transport, server) = handshake_with(factory, Qop::Auth).await;
+
+    assert!(transport.is_idle_reusable());
+    drop(server);
+    assert!(!transport.is_idle_reusable());
+}
+
+#[tokio::test]
 async fn auth_int_wraps_and_unwraps_records() {
     let factory = Arc::new(MockFactory::new(
         "MOCK",

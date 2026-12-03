@@ -3,9 +3,11 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Waker};
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinError;
 
@@ -276,6 +278,22 @@ impl SaslTransport {
     /// connections, the negotiated session limits.
     pub fn limits(&self) -> SaslLimits {
         self.limits
+    }
+
+    /// Returns whether this idle authenticated transport can serve another
+    /// request.
+    ///
+    /// A single non-blocking read distinguishes a live socket from EOF, an
+    /// I/O error, or bytes that do not belong to an idle connection. The read
+    /// never consumes a business request; any ready result means the whole
+    /// connection is discarded.
+    pub(crate) fn is_idle_reusable(&mut self) -> bool {
+        let mut byte = [0u8; 1];
+        let mut buf = ReadBuf::new(&mut byte);
+        let mut cx = Context::from_waker(Waker::noop());
+        Pin::new(self.io.as_mut())
+            .poll_read(&mut cx, &mut buf)
+            .is_pending()
     }
 
     /// Shuts down the underlying connection.

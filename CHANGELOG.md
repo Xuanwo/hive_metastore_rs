@@ -46,9 +46,10 @@ semantic versioning with the pre-1.0 compatibility rules described in
   after the handshake.
 - Kerberos validates its service-principal template (including rejecting a
   realm with an unescaped separator or a trailing escape), receive buffer,
-  credential paths, and keytab initiator principal locally during client build,
-  and uses the same principal grammar for static validation and endpoint
-  expansion.
+  credential paths, and keytab initiator principal locally during client build.
+  Static validation, endpoint expansion, and default-realm selection now use
+  one escape-aware parsed representation, so an escaped `@` in a component does
+  not suppress default-realm lookup.
 
 ## [0.4.0] - 2026-12-03
 

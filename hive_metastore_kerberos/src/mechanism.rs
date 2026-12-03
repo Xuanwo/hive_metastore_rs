@@ -90,9 +90,11 @@ impl KerberosCredential {
 ///   a DNS realm lookup for a short or loopback endpoint host.
 ///
 /// A template without `_HOST` is also allowed, for example
-/// `hive/hms.example.com@EXAMPLE.COM`. A realm must not contain an unescaped
-/// `/` or `@`; `\/`, `\@`, and `\\` are complete escape pairs, while a
-/// trailing escape is rejected.
+/// `hive/hms.example.com@EXAMPLE.COM`. Escapes are honored while finding the
+/// `/` and `@` separators: an escaped `\@` stays in its component and does not
+/// select an explicit realm. A realm must not contain an unescaped `/` or `@`;
+/// `\/`, `\@`, and `\\` are complete escape pairs, while a trailing or
+/// otherwise ambiguous escape is rejected during client build.
 ///
 /// # Negotiated quality of protection
 ///
@@ -236,7 +238,7 @@ impl SaslMechanismFactory for KerberosMechanism {
                 "the GSSAPI receive buffer must be greater than zero",
             )));
         }
-        validate_service_principal_template(&self.service_principal)?;
+        parse_service_principal_template(&self.service_principal)?;
         match &self.credential {
             KerberosCredential::DefaultCache => Ok(()),
             KerberosCredential::CacheFile(path) => {
@@ -270,9 +272,10 @@ impl SaslMechanismFactory for KerberosMechanism {
         #[cfg(target_os = "linux")]
         {
             // An explicit realm must not depend on the ambient Kerberos
-            // configuration. Consult the default realm only when the supplied
-            // service principal omitted one.
-            let default_realm = if self.service_principal.contains('@') {
+            // configuration. Use the parsed template rather than searching for
+            // a raw `@`, which may be escaped and belong to a component.
+            let template = parse_service_principal_template(&self.service_principal)?;
+            let default_realm = if template.has_explicit_realm() {
                 None
             } else {
                 Some(crate::gss::default_realm().map_err(|error| {
@@ -315,15 +318,21 @@ impl Target {
     }
 }
 
-struct ServicePrincipalParts<'a> {
+struct ServicePrincipal<'a> {
     service: &'a str,
     service_host: Option<&'a str>,
     realm: Option<&'a str>,
 }
 
-/// Parses one expanded service principal with the grammar shared by static
-/// validation and per-endpoint resolution.
-fn parse_service_principal(principal: &str) -> Result<ServicePrincipalParts<'_>, Error> {
+impl ServicePrincipal<'_> {
+    fn has_explicit_realm(&self) -> bool {
+        self.realm.is_some()
+    }
+}
+
+/// Parses one service principal with the grammar shared by static validation,
+/// endpoint expansion, and session creation.
+fn parse_service_principal(principal: &str) -> Result<ServicePrincipal<'_>, Error> {
     if principal.is_empty() {
         return Err(identity_error("the GSSAPI service principal is empty"));
     }
@@ -338,10 +347,9 @@ fn parse_service_principal(principal: &str) -> Result<ServicePrincipalParts<'_>,
         ));
     }
 
-    let (name, realm) = match principal.split_once('@') {
+    let (name, realm) = match split_once_unescaped(principal, '@') {
         Some((name, realm)) => {
-            if realm.is_empty() || contains_unescaped(realm, '@') || contains_unescaped(realm, '/')
-            {
+            if !valid_realm(realm) {
                 return Err(identity_error(format!(
                     "the GSSAPI service principal `{principal}` has an invalid realm"
                 )));
@@ -351,15 +359,19 @@ fn parse_service_principal(principal: &str) -> Result<ServicePrincipalParts<'_>,
         None => (principal, None),
     };
 
-    let mut components = name.split('/');
-    let service = components.next().unwrap_or_default();
-    let service_host = components.next();
-    if components.next().is_some() || service.is_empty() {
-        return Err(malformed_service_principal(principal));
-    }
-    if matches!(service_host, Some(host) if host.is_empty()) {
-        return Err(malformed_service_principal(principal));
-    }
+    let (service, service_host) = match split_once_unescaped(name, '/') {
+        Some((service, service_host)) => {
+            if service.is_empty()
+                || service_host.is_empty()
+                || contains_unescaped(service_host, '/')
+            {
+                return Err(malformed_service_principal(principal));
+            }
+            (service, Some(service_host))
+        }
+        None if name.is_empty() => return Err(malformed_service_principal(principal)),
+        None => (name, None),
+    };
     // A realm-qualified principal always names the service and the host. A
     // realm-less service-only template uses the endpoint host during
     // resolution instead.
@@ -367,19 +379,27 @@ fn parse_service_principal(principal: &str) -> Result<ServicePrincipalParts<'_>,
         return Err(malformed_service_principal(principal));
     }
 
-    Ok(ServicePrincipalParts {
+    Ok(ServicePrincipal {
         service,
         service_host,
         realm,
     })
 }
 
-fn validate_service_principal_template(template: &str) -> Result<(), Error> {
-    // `_HOST` can only expand to one endpoint host label sequence, never to an
-    // extra `/` or `@` separator, so a representative placeholder gives the
-    // same grammar that `resolve_service` applies after expansion.
-    const HOST_PLACEHOLDER: &str = "host";
-    parse_service_principal(&template.replace("_HOST", HOST_PLACEHOLDER)).map(|_| ())
+/// Parses one service-principal template before endpoint expansion.
+///
+/// `_HOST` contains no separator characters, so parsing the template directly
+/// and parsing the expanded principal use the same representation and grammar.
+fn parse_service_principal_template(template: &str) -> Result<ServicePrincipal<'_>, Error> {
+    parse_service_principal(template)
+}
+
+fn valid_realm(realm: &str) -> bool {
+    !realm.is_empty()
+        && !realm.contains('\0')
+        && !has_pending_escape(realm)
+        && !contains_unescaped(realm, '@')
+        && !contains_unescaped(realm, '/')
 }
 
 /// Returns whether a trailing backslash still has to escape another character.
@@ -395,19 +415,30 @@ fn has_pending_escape(value: &str) -> bool {
     escaped
 }
 
-/// Returns whether `value` contains `needle` outside a backslash escape.
-fn contains_unescaped(value: &str, needle: char) -> bool {
+/// Returns the byte index of the first `needle` outside a backslash escape.
+fn find_unescaped(value: &str, needle: char) -> Option<usize> {
     let mut escaped = false;
-    for ch in value.chars() {
+    for (index, ch) in value.char_indices() {
         if escaped {
             escaped = false;
         } else if ch == '\\' {
             escaped = true;
         } else if ch == needle {
-            return true;
+            return Some(index);
         }
     }
-    false
+    None
+}
+
+/// Splits at the first `needle` outside a backslash escape.
+fn split_once_unescaped(value: &str, needle: char) -> Option<(&str, &str)> {
+    let index = find_unescaped(value, needle)?;
+    Some((&value[..index], &value[index + needle.len_utf8()..]))
+}
+
+/// Returns whether `value` contains `needle` outside a backslash escape.
+fn contains_unescaped(value: &str, needle: char) -> bool {
+    find_unescaped(value, needle).is_some()
 }
 
 fn validate_credential_path(kind: &str, path: &Path) -> Result<(), Error> {
@@ -486,10 +517,7 @@ pub(crate) fn resolve_service(
                      available",
                 ));
             };
-            if default_realm.is_empty()
-                || default_realm.contains('@')
-                || default_realm.contains('\0')
-            {
+            if !valid_realm(default_realm) {
                 return Err(identity_error(
                     "the default Kerberos realm is empty or invalid",
                 ));
@@ -616,6 +644,7 @@ mod tests {
             "hive/a/b@EXAMPLE.COM",
             "hive/_HOST@EXAMPLE/COM",
             "hive/_HOST@EXAMPLE.COM/EXTRA",
+            "hive/_HOST\\@EXAMPLE.COM/EXTRA",
             "hive/_HOST@EXAMPLE\\",
             "hive/_HOST\\",
         ] {
@@ -645,6 +674,91 @@ mod tests {
                 .with_service_principal(template)
                 .validate_config(QopPolicy::AllowNegotiated)
                 .expect("a complete escape pair is part of the realm, not a separator");
+        }
+    }
+
+    #[test]
+    fn escaped_components_do_not_create_an_explicit_realm() {
+        let template = "hive/_HOST\\@EXAMPLE.COM";
+        let parsed = parse_service_principal_template(template).expect("escaped @ is valid");
+        assert!(!parsed.has_explicit_realm());
+        assert_eq!(parsed.service, "hive");
+        assert_eq!(parsed.service_host, Some("_HOST\\@EXAMPLE.COM"));
+        assert_eq!(parsed.realm, None);
+
+        KerberosMechanism::new()
+            .with_service_principal(template)
+            .validate_config(QopPolicy::AllowNegotiated)
+            .expect("the configuration is valid");
+
+        let error = resolve_service(template, "hms1", None)
+            .expect_err("a component-local escaped @ does not select a realm");
+        assert!(matches!(
+            error.auth_error(),
+            Some(auth) if auth.kind() == AuthErrorKind::Identity
+        ));
+        assert_eq!(
+            resolve_service(template, "hms1", Some(REALM))
+                .unwrap()
+                .as_str(),
+            "hive/hms1\\@EXAMPLE.COM@EXAMPLE.COM"
+        );
+    }
+
+    #[test]
+    fn parsed_realm_decides_between_configured_and_default_realms() {
+        for (template, explicit_realm, expected) in [
+            ("hive/_HOST@REALM", true, "hive/hms1@REALM"),
+            ("hive/_HOST", false, "hive/hms1@DEFAULT"),
+            (
+                "hive/_HOST\\@EXAMPLE.COM",
+                false,
+                "hive/hms1\\@EXAMPLE.COM@DEFAULT",
+            ),
+            ("hive/_HOST\\\\@REALM", true, "hive/hms1\\\\@REALM"),
+            (
+                "hive/_HOST\\@EXAMPLE.COM@REALM",
+                true,
+                "hive/hms1\\@EXAMPLE.COM@REALM",
+            ),
+            ("hive/ho\\/st@REALM", true, "hive/ho\\/st@REALM"),
+            ("hi\\/ve/host@REALM", true, "hi\\/ve/host@REALM"),
+        ] {
+            let parsed = parse_service_principal_template(template).expect("valid template");
+            assert_eq!(parsed.has_explicit_realm(), explicit_realm, "{template:?}");
+
+            KerberosMechanism::new()
+                .with_service_principal(template)
+                .validate_config(QopPolicy::AllowNegotiated)
+                .expect("valid configuration");
+
+            let default_realm = if explicit_realm {
+                None
+            } else {
+                Some("DEFAULT")
+            };
+            assert_eq!(
+                resolve_service(template, "hms1", default_realm)
+                    .unwrap()
+                    .as_str(),
+                expected,
+                "{template:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_realm_uses_the_same_realm_grammar() {
+        for default_realm in ["", "EXAMPLE/COM", "EXAMPLE@COM", "EXAMPLE\\"] {
+            let error = resolve_service("hive/_HOST", "hms1", Some(default_realm))
+                .expect_err("an invalid default realm must be rejected");
+            assert!(
+                matches!(
+                    error.auth_error(),
+                    Some(auth) if auth.kind() == AuthErrorKind::Identity
+                ),
+                "{default_realm:?} must be rejected"
+            );
         }
     }
 
@@ -694,6 +808,7 @@ mod tests {
             "hive/a/b@EXAMPLE.COM",
             "hive/_HOST@EXAMPLE/COM",
             "hive/_HOST@EXAMPLE.COM/EXTRA",
+            "hive/_HOST\\@EXAMPLE.COM/EXTRA",
             "hive/_HOST@EXAMPLE\\",
             "hive/_HOST\\",
             "hive/\0host@EXAMPLE.COM",

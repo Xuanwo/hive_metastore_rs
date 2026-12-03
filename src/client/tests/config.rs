@@ -507,8 +507,6 @@ fn mtls_identity_without_a_determined_provider_builds() {
 #[cfg(feature = "tls")]
 #[test]
 fn mtls_identity_is_validated_when_a_provider_is_determined() {
-    use std::sync::Arc;
-
     use rustls::pki_types::CertificateDer;
 
     use crate::transport::{ClientIdentity, TlsConfig};
@@ -519,7 +517,7 @@ fn mtls_identity_is_validated_when_a_provider_is_determined() {
     let tls = TlsConfig::new()
         .with_root_certificate(CertificateDer::from(root.cert.der().to_vec()))
         .with_client_identity(ClientIdentity::new(vec![certificate], key))
-        .with_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()));
+        .with_crypto_provider(crate::test_support::ring_provider());
     TransportConfig::builder()
         .tls(tls)
         .build()
@@ -529,8 +527,6 @@ fn mtls_identity_is_validated_when_a_provider_is_determined() {
 #[cfg(feature = "tls")]
 #[test]
 fn mtls_identity_mismatch_fails_when_a_provider_is_determined() {
-    use std::sync::Arc;
-
     use rustls::pki_types::CertificateDer;
 
     use crate::error::TlsErrorKind;
@@ -543,7 +539,7 @@ fn mtls_identity_mismatch_fails_when_a_provider_is_determined() {
     let tls = TlsConfig::new()
         .with_root_certificate(CertificateDer::from(root.cert.der().to_vec()))
         .with_client_identity(ClientIdentity::new(vec![certificate], other_key))
-        .with_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()));
+        .with_crypto_provider(crate::test_support::ring_provider());
     let error = TransportConfig::builder()
         .tls(tls)
         .build()

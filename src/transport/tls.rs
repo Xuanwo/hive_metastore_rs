@@ -72,8 +72,11 @@ use crate::error::{ConfigError, Error, TlsError, TlsErrorKind};
 /// ```
 ///
 /// Applications using rustls's `ring` feature can pass
-/// `rustls::crypto::ring::default_provider()` instead. Building `ring`
-/// requires a C compiler for its vendored C and assembly code.
+/// `rustls::crypto::ring::default_provider()` instead. rustls deprecated that
+/// provider in 0.23.48 because *ring* has no post-quantum key exchange, so use
+/// it only when the application accepts that limit; rustls's `aws-lc-rs`
+/// provider is not deprecated. Building `ring` requires a C compiler for its
+/// vendored C and assembly code.
 #[derive(Debug, Clone)]
 #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
 pub struct TlsConfig {

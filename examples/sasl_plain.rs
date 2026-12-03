@@ -41,10 +41,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let mut tls = None;
         if let Some(ca) = env::var_os("HIVE_TLS_CA").filter(|value| !value.is_empty()) {
             let ca = CertificateDer::from(std::fs::read(ca)?);
+            #[allow(deprecated)] // *ring* has no post-quantum key exchange.
+            let provider = Arc::new(ring::default_provider());
             tls = Some(
                 TlsConfig::new()
                     .with_root_certificate(ca)
-                    .with_crypto_provider(Arc::new(ring::default_provider())),
+                    .with_crypto_provider(provider),
             );
         } else if !plaintext_opt_in() {
             return Err(

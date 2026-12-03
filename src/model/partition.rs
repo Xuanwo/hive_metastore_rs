@@ -54,7 +54,7 @@ impl Partition {
     /// let partition = Partition::builder(
     ///     "analytics",
     ///     "events",
-    ///     vec!["2026-12-02".to_owned(), "us-east".to_owned()],
+    ///     ["2026-12-02", "us-east"],
     /// )
     ///     .sd(
     ///         StorageDescriptor::builder()
@@ -64,19 +64,19 @@ impl Partition {
     ///     .build();
     /// assert_eq!(partition.values, ["2026-12-02", "us-east"]);
     /// assert_eq!(
-    ///     partition.name(&["dt".to_owned(), "region".to_owned()]),
+    ///     partition.name(["dt", "region"]),
     ///     "dt=2026-12-02/region=us-east",
     /// );
     /// ```
     pub fn builder(
         db_name: impl Into<String>,
         table_name: impl Into<String>,
-        values: impl Into<Vec<String>>,
+        values: impl IntoIterator<Item = impl Into<String>>,
     ) -> PartitionBuilder {
         let value = Self {
             db_name: db_name.into(),
             table_name: table_name.into(),
-            values: values.into(),
+            values: values.into_iter().map(Into::into).collect(),
             ..Self::default()
         };
         PartitionBuilder { value }
@@ -88,11 +88,11 @@ impl Partition {
     /// partition-key names from the table definition and URL-encoded values;
     /// callers that use non-ASCII or reserved characters should percent-encode
     /// each value before calling this helper.
-    pub fn name(&self, partition_keys: &[String]) -> String {
+    pub fn name(&self, partition_keys: impl IntoIterator<Item = impl AsRef<str>>) -> String {
         partition_keys
-            .iter()
+            .into_iter()
             .zip(&self.values)
-            .map(|(key, value)| format!("{key}={value}"))
+            .map(|(key, value)| format!("{}={value}", key.as_ref()))
             .collect::<Vec<_>>()
             .join("/")
     }
@@ -115,8 +115,8 @@ impl PartitionBuilder {
     }
 
     /// Sets the partition values in table partition-key order.
-    pub fn values(mut self, value: impl Into<Vec<String>>) -> Self {
-        self.value.values = value.into();
+    pub fn values(mut self, value: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.value.values = value.into_iter().map(Into::into).collect();
         self
     }
 
@@ -133,26 +133,39 @@ impl PartitionBuilder {
     }
 
     /// Sets the creation time in seconds since the Unix epoch.
-    pub fn create_time(mut self, value: impl Into<i32>) -> Self {
-        self.value.create_time = value.into();
+    pub fn create_time(mut self, value: i32) -> Self {
+        self.value.create_time = value;
         self
     }
 
     /// Sets the last access time in seconds since the Unix epoch.
-    pub fn last_access_time(mut self, value: impl Into<i32>) -> Self {
-        self.value.last_access_time = value.into();
+    pub fn last_access_time(mut self, value: i32) -> Self {
+        self.value.last_access_time = value;
         self
     }
 
     /// Sets the partition storage descriptor.
-    pub fn sd(mut self, value: impl Into<StorageDescriptor>) -> Self {
-        self.value.sd = value.into();
+    pub fn sd(mut self, value: StorageDescriptor) -> Self {
+        self.value.sd = value;
         self
     }
 
     /// Replaces all partition parameters.
-    pub fn parameters(mut self, value: impl Into<BTreeMap<String, String>>) -> Self {
-        self.value.parameters = value.into();
+    ///
+    /// `entries` accepts any iterator of `(key, value)` pairs, including a
+    /// `HashMap`, a `BTreeMap`, or a literal array. Entries are inserted in
+    /// iteration order, so duplicate keys keep the last value, matching
+    /// [`Self::parameter`] and wire decoding.
+    pub fn parameters<K, V>(mut self, entries: impl IntoIterator<Item = (K, V)>) -> Self
+    where
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let mut parameters = BTreeMap::new();
+        for (key, value) in entries {
+            parameters.insert(key.into(), value.into());
+        }
+        self.value.parameters = parameters;
         self
     }
 
@@ -163,8 +176,8 @@ impl PartitionBuilder {
     }
 
     /// Sets the partition privileges.
-    pub fn privileges(mut self, value: impl Into<PrincipalPrivilegeSet>) -> Self {
-        self.value.privileges = Some(value.into());
+    pub fn privileges(mut self, value: PrincipalPrivilegeSet) -> Self {
+        self.value.privileges = Some(value);
         self
     }
 
@@ -187,8 +200,8 @@ impl PartitionBuilder {
     }
 
     /// Sets the transactional write id.
-    pub fn write_id(mut self, value: impl Into<i64>) -> Self {
-        self.value.write_id = Some(value.into());
+    pub fn write_id(mut self, value: i64) -> Self {
+        self.value.write_id = Some(value);
         self
     }
 
@@ -199,8 +212,8 @@ impl PartitionBuilder {
     }
 
     /// Sets whether the partition is statistics compliant.
-    pub fn is_stats_compliant(mut self, value: impl Into<bool>) -> Self {
-        self.value.is_stats_compliant = Some(value.into());
+    pub fn is_stats_compliant(mut self, value: bool) -> Self {
+        self.value.is_stats_compliant = Some(value);
         self
     }
 

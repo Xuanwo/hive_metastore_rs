@@ -170,25 +170,23 @@ async fn catalog_crud_workflow() {
     let database_a = catalog_database(&catalog_a, &database_name, "A");
     let database_b = catalog_database(&catalog_b, &database_name, "B");
     client
-        .create_database_in(&catalog_a, &database_a)
+        .catalog(&catalog_a)
+        .create_database(&database_a)
         .await
         .expect("create database in catalog A");
     client
-        .create_database_in(&catalog_b, &database_b)
+        .catalog(&catalog_b)
+        .create_database(&database_b)
         .await
         .expect("create database in catalog B");
     client
-        .create_database_in(
-            &catalog_a,
-            &catalog_database(&catalog_a, &only_a_database, "only-a"),
-        )
+        .catalog(&catalog_a)
+        .create_database(&catalog_database(&catalog_a, &only_a_database, "only-a"))
         .await
         .expect("create only-A database");
     client
-        .create_database_in(
-            &catalog_b,
-            &catalog_database(&catalog_b, &only_b_database, "only-b"),
-        )
+        .catalog(&catalog_b)
+        .create_database(&catalog_database(&catalog_b, &only_b_database, "only-b"))
         .await
         .expect("create only-B database");
 
@@ -197,7 +195,8 @@ async fn catalog_crud_workflow() {
         (&catalog_b, "B", &only_b_database, &only_a_database),
     ] {
         let databases = client
-            .get_all_databases_in(catalog)
+            .catalog(catalog)
+            .get_all_databases()
             .await
             .expect("list databases in catalog");
         assert!(
@@ -213,7 +212,8 @@ async fn catalog_crud_workflow() {
             "catalog {catalog} must not list {other} from another catalog"
         );
         let read = client
-            .get_database_in(catalog, &database_name)
+            .catalog(catalog)
+            .get_database(&database_name)
             .await
             .expect("get database in catalog");
         assert_eq!(read.catalog_name.as_deref(), Some(catalog.as_str()));
@@ -224,7 +224,8 @@ async fn catalog_crud_workflow() {
 
         let pattern = format!("{own}*");
         let matched = client
-            .get_databases_in(catalog, &pattern)
+            .catalog(catalog)
+            .get_databases(&pattern)
             .await
             .expect("match database pattern in catalog");
         assert_eq!(
@@ -252,7 +253,8 @@ async fn catalog_crud_workflow() {
     );
 
     let mut altered_a = client
-        .get_database_in(&catalog_a, &database_name)
+        .catalog(&catalog_a)
+        .get_database(&database_name)
         .await
         .expect("read database A");
     altered_a
@@ -266,7 +268,8 @@ async fn catalog_crud_workflow() {
         .expect("alter database A through its embedded catalog");
     assert_eq!(
         client
-            .get_database_in(&catalog_a, &database_name)
+            .catalog(&catalog_a)
+            .get_database(&database_name)
             .await
             .expect("read altered database A")
             .parameters
@@ -275,7 +278,8 @@ async fn catalog_crud_workflow() {
     );
     assert_eq!(
         client
-            .get_database_in(&catalog_b, &database_name)
+            .catalog(&catalog_b)
+            .get_database(&database_name)
             .await
             .expect("read database B")
             .parameters
@@ -287,25 +291,23 @@ async fn catalog_crud_workflow() {
     let table_a = catalog_table(&database_name, &table_name, "A");
     let table_b = catalog_table(&database_name, &table_name, "B");
     client
-        .create_table_in(&catalog_a, &table_a)
+        .catalog(&catalog_a)
+        .create_table(&table_a)
         .await
         .expect("create table in catalog A");
     client
-        .create_table_in(&catalog_b, &table_b)
+        .catalog(&catalog_b)
+        .create_table(&table_b)
         .await
         .expect("create table in catalog B");
     client
-        .create_table_in(
-            &catalog_a,
-            &catalog_table(&database_name, &only_a_table, "A-only"),
-        )
+        .catalog(&catalog_a)
+        .create_table(&catalog_table(&database_name, &only_a_table, "A-only"))
         .await
         .expect("create only-A table");
     client
-        .create_table_in(
-            &catalog_b,
-            &catalog_table(&database_name, &only_b_table, "B-only"),
-        )
+        .catalog(&catalog_b)
+        .create_table(&catalog_table(&database_name, &only_b_table, "B-only"))
         .await
         .expect("create only-B table");
 
@@ -314,7 +316,8 @@ async fn catalog_crud_workflow() {
         (&catalog_b, "B", &only_b_table, &only_a_table),
     ] {
         let tables = client
-            .get_all_tables_in(catalog, &database_name)
+            .catalog(catalog)
+            .get_all_tables(&database_name)
             .await
             .expect("list tables");
         assert!(
@@ -330,7 +333,8 @@ async fn catalog_crud_workflow() {
             "catalog {catalog} must not list {other} from another catalog"
         );
         let read = client
-            .get_table_in(catalog, &database_name, &table_name)
+            .catalog(catalog)
+            .get_table(&database_name, &table_name)
             .await
             .expect("get table in catalog");
         assert_eq!(read.cat_name.as_deref(), Some(catalog.as_str()));
@@ -339,11 +343,8 @@ async fn catalog_crud_workflow() {
             Some(&marker.to_owned())
         );
         let by_name = client
-            .get_table_objects_by_name_in(
-                catalog,
-                &database_name,
-                std::slice::from_ref(&table_name),
-            )
+            .catalog(catalog)
+            .get_table_objects_by_name(&database_name, std::slice::from_ref(&table_name))
             .await
             .expect("get tables by name in catalog");
         assert_eq!(by_name.len(), 1);
@@ -354,7 +355,8 @@ async fn catalog_crud_workflow() {
     }
 
     let mut altered_table = client
-        .get_table_in(&catalog_a, &database_name, &table_name)
+        .catalog(&catalog_a)
+        .get_table(&database_name, &table_name)
         .await
         .expect("read table A");
     altered_table
@@ -368,7 +370,8 @@ async fn catalog_crud_workflow() {
         .expect("alter table A through its embedded catalog");
     assert_eq!(
         client
-            .get_table_in(&catalog_a, &database_name, &table_name)
+            .catalog(&catalog_a)
+            .get_table(&database_name, &table_name)
             .await
             .expect("read altered table A")
             .parameters
@@ -377,7 +380,8 @@ async fn catalog_crud_workflow() {
     );
     assert_eq!(
         client
-            .get_table_in(&catalog_b, &database_name, &table_name)
+            .catalog(&catalog_b)
+            .get_table(&database_name, &table_name)
             .await
             .expect("read table B")
             .parameters
@@ -390,19 +394,22 @@ async fn catalog_crud_workflow() {
         // A conditional alter built from a read-back table has no explicit
         // request catalog, but Table.cat_name still identifies catalog A.
         let mut condition = client
-            .get_table_in(&catalog_a, &database_name, &table_name)
+            .catalog(&catalog_a)
+            .get_table(&database_name, &table_name)
             .await
             .expect("read table A before conditional alter");
         condition
             .parameters
             .insert("catalog.condition".to_owned(), "old".to_owned());
         client
-            .alter_table_in(&catalog_a, &database_name, &table_name, &condition)
+            .catalog(&catalog_a)
+            .alter_table(&database_name, &table_name, &condition)
             .await
             .expect("set conditional parameter in catalog A");
 
         let mut condition = client
-            .get_table_in(&catalog_a, &database_name, &table_name)
+            .catalog(&catalog_a)
+            .get_table(&database_name, &table_name)
             .await
             .expect("read conditional table A");
         condition
@@ -418,7 +425,8 @@ async fn catalog_crud_workflow() {
             .expect("conditional alter routes through Table.cat_name");
         assert_eq!(
             client
-                .get_table_in(&catalog_a, &database_name, &table_name)
+                .catalog(&catalog_a)
+                .get_table(&database_name, &table_name)
                 .await
                 .expect("read conditionally altered table A")
                 .parameters
@@ -428,18 +436,21 @@ async fn catalog_crud_workflow() {
     }
 
     client
-        .drop_table_in(&catalog_a, &database_name, &table_name, false)
+        .catalog(&catalog_a)
+        .drop_table(&database_name, &table_name, false)
         .await
         .expect("drop table A");
     assert_no_such_object(
         &client
-            .get_table_in(&catalog_a, &database_name, &table_name)
+            .catalog(&catalog_a)
+            .get_table(&database_name, &table_name)
             .await
             .expect_err("dropped table A must be gone"),
     );
     assert_eq!(
         client
-            .get_table_in(&catalog_b, &database_name, &table_name)
+            .catalog(&catalog_b)
+            .get_table(&database_name, &table_name)
             .await
             .expect("table B survives table A drop")
             .parameters
@@ -448,18 +459,21 @@ async fn catalog_crud_workflow() {
     );
 
     client
-        .drop_database_in(&catalog_a, &database_name, false, true)
+        .catalog(&catalog_a)
+        .drop_database(&database_name, false, true)
         .await
         .expect("drop database A");
     assert_no_such_object(
         &client
-            .get_database_in(&catalog_a, &database_name)
+            .catalog(&catalog_a)
+            .get_database(&database_name)
             .await
             .expect_err("dropped database A must be gone"),
     );
     assert_eq!(
         client
-            .get_table_in(&catalog_b, &database_name, &table_name)
+            .catalog(&catalog_b)
+            .get_table(&database_name, &table_name)
             .await
             .expect("table B survives database A drop")
             .parameters
@@ -468,7 +482,8 @@ async fn catalog_crud_workflow() {
     );
 
     client
-        .drop_database_in(&catalog_a, &only_a_database, false, true)
+        .catalog(&catalog_a)
+        .drop_database(&only_a_database, false, true)
         .await
         .expect("drop only-A database");
     client
@@ -483,7 +498,8 @@ async fn catalog_crud_workflow() {
     );
     assert_eq!(
         client
-            .get_table_in(&catalog_b, &database_name, &table_name)
+            .catalog(&catalog_b)
+            .get_table(&database_name, &table_name)
             .await
             .expect("catalog B survives catalog A drop")
             .parameters
@@ -492,15 +508,18 @@ async fn catalog_crud_workflow() {
     );
 
     client
-        .drop_table_in(&catalog_b, &database_name, &table_name, false)
+        .catalog(&catalog_b)
+        .drop_table(&database_name, &table_name, false)
         .await
         .expect("drop table B");
     client
-        .drop_database_in(&catalog_b, &database_name, false, true)
+        .catalog(&catalog_b)
+        .drop_database(&database_name, false, true)
         .await
         .expect("drop database B");
     client
-        .drop_database_in(&catalog_b, &only_b_database, false, true)
+        .catalog(&catalog_b)
+        .drop_database(&only_b_database, false, true)
         .await
         .expect("drop only-B database");
     client
@@ -573,25 +592,29 @@ async fn non_default_catalog_is_unsupported_on_hive_2_3() {
 
     assert_unsupported(
         &client
-            .get_all_databases_in(&other_catalog)
+            .catalog(&other_catalog)
+            .get_all_databases()
             .await
             .expect_err("Hive 2.3 cannot list another catalog"),
     );
     assert_unsupported(
         &client
-            .get_databases_in(&other_catalog, "*")
+            .catalog(&other_catalog)
+            .get_databases("*")
             .await
             .expect_err("Hive 2.3 cannot list another catalog"),
     );
     assert_unsupported(
         &client
-            .get_database_in(&other_catalog, &db_name)
+            .catalog(&other_catalog)
+            .get_database(&db_name)
             .await
             .expect_err("Hive 2.3 cannot read another catalog"),
     );
     assert_unsupported(
         &client
-            .create_database_in(&other_catalog, &Database::builder("must_not_exist").build())
+            .catalog(&other_catalog)
+            .create_database(&Database::builder("must_not_exist").build())
             .await
             .expect_err("Hive 2.3 cannot create in another catalog"),
     );
@@ -603,49 +626,44 @@ async fn non_default_catalog_is_unsupported_on_hive_2_3() {
     );
     assert_unsupported(
         &client
-            .alter_database_in(
-                &other_catalog,
-                &db_name,
-                &Database::builder(db_name.clone()).build(),
-            )
+            .catalog(&other_catalog)
+            .alter_database(&db_name, &Database::builder(db_name.clone()).build())
             .await
             .expect_err("Hive 2.3 cannot alter in another catalog"),
     );
     assert_unsupported(
         &client
-            .drop_database_in(&other_catalog, &db_name, false, true)
+            .catalog(&other_catalog)
+            .drop_database(&db_name, false, true)
             .await
             .expect_err("Hive 2.3 cannot drop in another catalog"),
     );
 
     assert_unsupported(
         &client
-            .get_all_tables_in(&other_catalog, &db_name)
+            .catalog(&other_catalog)
+            .get_all_tables(&db_name)
             .await
             .expect_err("Hive 2.3 cannot list tables in another catalog"),
     );
     assert_unsupported(
         &client
-            .get_table_in(&other_catalog, &db_name, &table_name)
+            .catalog(&other_catalog)
+            .get_table(&db_name, &table_name)
             .await
             .expect_err("Hive 2.3 cannot read a table in another catalog"),
     );
     assert_unsupported(
         &client
-            .get_table_objects_by_name_in(
-                &other_catalog,
-                &db_name,
-                std::slice::from_ref(&table_name),
-            )
+            .catalog(&other_catalog)
+            .get_table_objects_by_name(&db_name, std::slice::from_ref(&table_name))
             .await
             .expect_err("Hive 2.3 cannot read tables in another catalog"),
     );
     assert_unsupported(
         &client
-            .create_table_in(
-                &other_catalog,
-                &catalog_table(&db_name, "must_not_exist_table", "other"),
-            )
+            .catalog(&other_catalog)
+            .create_table(&catalog_table(&db_name, "must_not_exist_table", "other"))
             .await
             .expect_err("Hive 2.3 cannot create a table in another catalog"),
     );
@@ -657,13 +675,15 @@ async fn non_default_catalog_is_unsupported_on_hive_2_3() {
     );
     assert_unsupported(
         &client
-            .alter_table_in(&other_catalog, &db_name, &table_name, &table)
+            .catalog(&other_catalog)
+            .alter_table(&db_name, &table_name, &table)
             .await
             .expect_err("Hive 2.3 cannot alter a table in another catalog"),
     );
     assert_unsupported(
         &client
-            .drop_table_in(&other_catalog, &db_name, &table_name, false)
+            .catalog(&other_catalog)
+            .drop_table(&db_name, &table_name, false)
             .await
             .expect_err("Hive 2.3 cannot drop a table in another catalog"),
     );

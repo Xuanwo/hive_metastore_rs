@@ -4,14 +4,15 @@ use tokio::io::BufReader;
 use tokio::net::TcpListener;
 
 use crate::client::rpc::{
-    AlterTableArgs, AlterTableReqArgs, AlterTableReqResult, AlterTableResult,
-    DeletePartitionColumnStatisticsArgs, DeletePartitionColumnStatisticsResult,
+    AlterTableArgs, AlterTableReqArgs, AlterTableReqResult, AlterTableResult, CreateTableArgs,
+    CreateTableResult, DeletePartitionColumnStatisticsArgs, DeletePartitionColumnStatisticsResult,
     DeleteTableColumnStatisticsArgs, DeleteTableColumnStatisticsResult, DropTableArgs,
     DropTableError, DropTableResult, GetDatabaseProbeArgs, GetDatabaseProbeError,
     GetDatabaseProbeResult, GetTableColumnStatisticsArgs, GetTableColumnStatisticsResult,
-    GetTableReqArgs, GetTableReqResult, GetTableResult, GetTableStatisticsArgs,
-    GetTableStatisticsResult, UpdatePartitionColumnStatisticsReqArgs,
-    UpdateTableColumnStatisticsReqArgs, UpdateTableColumnStatisticsReqResult,
+    GetTableObjectsByNameArgs, GetTableObjectsByNameResult, GetTableReqArgs, GetTableReqResult,
+    GetTableResult, GetTableStatisticsArgs, GetTableStatisticsResult,
+    UpdatePartitionColumnStatisticsReqArgs, UpdateTableColumnStatisticsReqArgs,
+    UpdateTableColumnStatisticsReqResult,
 };
 use crate::error::{ConfigError, Error, ServerError};
 use crate::model::{
@@ -25,7 +26,7 @@ use crate::wire::{
     write_application_exception, write_response,
 };
 
-use super::builder;
+use super::{builder, serve_after_catalog_probe};
 
 fn config() -> WireConfig {
     WireConfig::default()
@@ -515,7 +516,7 @@ async fn get_table_statistics_sends_engine_and_write_id() {
         client.get_table_statistics(&request),
     );
     assert!(result.expect("get table stats").table_stats.is_empty());
-    assert_eq!(args.request, request);
+    assert_eq!(args.request.as_ref(), &request);
 }
 
 #[tokio::test]
@@ -671,4 +672,183 @@ async fn scoped_statistics_read_fails_over_from_hive3_to_hive4() {
     );
     let result = result.expect("the Hive 4 endpoint must serve the probe and request");
     assert!(result.table_stats.is_empty());
+}
+
+#[tokio::test]
+async fn scoped_get_table_sends_the_catalog_in_the_request() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let spark = client.catalog("spark");
+
+    let (args, table) = tokio::join!(
+        serve_after_catalog_probe::<GetTableReqArgs, _>(
+            listener,
+            "get_table_req",
+            GetTableReqResult::success(GetTableResult {
+                table: table(),
+                unknown_fields: Default::default(),
+            }),
+        ),
+        spark.get_table("analytics", "events"),
+    );
+    assert_eq!(table.expect("table").table_name, "events");
+    assert_eq!(
+        args.req.cat_name.as_deref(),
+        Some("spark"),
+        "the cross-version request form carries the catalog in catName, not in dbName"
+    );
+    assert_eq!(args.req.db_name, "analytics");
+}
+
+#[tokio::test]
+async fn scoped_create_table_fills_an_omitted_catalog() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let spark = client.catalog("spark");
+    let table = table();
+
+    let (args, result) = tokio::join!(
+        serve_after_catalog_probe::<CreateTableArgs, _>(
+            listener,
+            "create_table",
+            CreateTableResult::empty(),
+        ),
+        spark.create_table(&table),
+    );
+    result.expect("create table");
+    assert_eq!(args.table.cat_name.as_deref(), Some("spark"));
+    assert_eq!(args.table.db_name, "analytics");
+}
+
+#[tokio::test]
+async fn scoped_create_table_keeps_the_catalog_the_caller_named() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let spark = client.catalog("spark");
+    let mut table = table();
+    table.cat_name = Some("spark".to_owned());
+
+    let (args, result) = tokio::join!(
+        serve_after_catalog_probe::<CreateTableArgs, _>(
+            listener,
+            "create_table",
+            CreateTableResult::empty(),
+        ),
+        spark.create_table(&table),
+    );
+    result.expect("create table");
+    assert_eq!(args.table.as_ref(), &table);
+}
+
+#[tokio::test]
+async fn scoped_create_table_rejects_a_mismatched_catalog_before_connecting() {
+    let client = builder(&["thrift://127.0.0.1:19083"])
+        .build()
+        .expect("client");
+    let mut table = table();
+    table.cat_name = Some("hive".to_owned());
+
+    let error = client
+        .catalog("spark")
+        .create_table(&table)
+        .await
+        .expect_err("a table that names another catalog must be rejected");
+    assert!(
+        matches!(
+            error,
+            Error::Config(ConfigError::InvalidCatalogRoute { .. })
+        ),
+        "got {error}"
+    );
+}
+
+#[tokio::test]
+async fn scoped_table_objects_accept_literal_names() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let spark = client.catalog("spark");
+
+    let (args, result) = tokio::join!(
+        serve_after_catalog_probe::<GetTableObjectsByNameArgs, _>(
+            listener,
+            "get_table_objects_by_name",
+            GetTableObjectsByNameResult::success(Vec::new()),
+        ),
+        spark.get_table_objects_by_name("analytics", ["events", "users"]),
+    );
+    assert!(result.expect("table objects").is_empty());
+    assert_eq!(args.db_name, "@spark#analytics");
+    assert_eq!(
+        args.table_names,
+        vec!["events".to_owned(), "users".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn scoped_table_statistics_fills_an_omitted_catalog() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let spark = client.catalog("spark");
+    let request = TableStatsRequest::new("analytics", "events", vec!["id".to_owned()]);
+
+    let (args, result) = tokio::join!(
+        serve_after_catalog_probe::<GetTableStatisticsArgs, _>(
+            listener,
+            "get_table_statistics_req",
+            GetTableStatisticsResult::success(TableStatsResult::new(Vec::new())),
+        ),
+        spark.get_table_statistics(&request),
+    );
+    assert!(result.expect("table statistics").table_stats.is_empty());
+    assert_eq!(args.request.cat_name.as_deref(), Some("spark"));
+    assert_eq!(args.request.db_name, "analytics");
+}
+
+#[tokio::test]
+async fn scoped_statistics_update_fills_each_nested_catalog() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let spark = client.catalog("spark");
+    let request = SetPartitionsStatsRequest::new(column_statistics());
+
+    let (args, result) = tokio::join!(
+        serve_after_catalog_probe::<UpdateTableColumnStatisticsReqArgs, _>(
+            listener,
+            "update_table_column_statistics_req",
+            UpdateTableColumnStatisticsReqResult::success(SetPartitionsStatsResponse {
+                result: true,
+                unknown_fields: Default::default(),
+            }),
+        ),
+        spark.update_table_column_statistics_req(&request),
+    );
+    assert!(result.expect("statistics update"));
+    assert_eq!(
+        args.req.col_stats[0].stats_desc.cat_name.as_deref(),
+        Some("spark"),
+        "the Hive 4 update carries the catalog on the nested statistics descriptor"
+    );
+}
+
+#[tokio::test]
+async fn scoped_statistics_update_rejects_a_mismatched_nested_catalog() {
+    let client = builder(&["thrift://127.0.0.1:19083"])
+        .build()
+        .expect("client");
+    let mut stats = column_statistics();
+    stats.stats_desc.cat_name = Some("hive".to_owned());
+    let request = SetPartitionsStatsRequest::new(stats);
+
+    let error = client
+        .catalog("spark")
+        .update_table_column_statistics_req(&request)
+        .await
+        .expect_err("a statistics object that names another catalog must be rejected");
+    assert!(
+        matches!(
+            error,
+            Error::Config(ConfigError::InvalidCatalogRoute { .. })
+        ),
+        "got {error}"
+    );
 }

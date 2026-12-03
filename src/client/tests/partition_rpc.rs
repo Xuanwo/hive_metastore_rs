@@ -21,7 +21,7 @@ use crate::wire::{
     write_application_exception, write_response,
 };
 
-use super::builder;
+use super::{builder, serve_after_catalog_probe};
 
 fn config() -> WireConfig {
     WireConfig::default()
@@ -52,47 +52,6 @@ where
     assert_eq!(header.method, method);
     let mut stream = reader.into_inner();
     write_response(&mut stream, config(), method, header.seqid, &result)
-        .await
-        .expect("write reply");
-    request
-}
-
-/// Serves the one-time `get_catalogs` probe and then the requested RPC on the
-/// same pooled connection.
-async fn serve_after_catalog_probe<Args, Res>(
-    listener: TcpListener,
-    method: &'static str,
-    result: Res,
-) -> Args
-where
-    Args: ThriftValue,
-    Res: ThriftValue,
-{
-    let (stream, _) = listener.accept().await.expect("accept one connection");
-    let mut reader = BufReader::new(stream);
-
-    let (probe, _) = read_request::<_, GetCatalogsArgs>(&mut reader, config())
-        .await
-        .expect("decode catalog probe");
-    assert_eq!(probe.method, "get_catalogs");
-    write_response(
-        reader.get_mut(),
-        config(),
-        "get_catalogs",
-        probe.seqid,
-        &GetCatalogsResult::success(GetCatalogsResponse {
-            names: vec!["catalog".to_owned()],
-            unknown_fields: Default::default(),
-        }),
-    )
-    .await
-    .expect("write catalog probe reply");
-
-    let (header, request) = read_request::<_, Args>(&mut reader, config())
-        .await
-        .expect("decode request");
-    assert_eq!(header.method, method);
-    write_response(reader.get_mut(), config(), method, header.seqid, &result)
         .await
         .expect("write reply");
     request
@@ -252,18 +211,19 @@ where
 }
 
 #[tokio::test]
-async fn add_partition_in_sets_the_catalog_on_the_partition() {
+async fn scoped_add_partition_sets_the_catalog_on_the_partition() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
     let partition = partition("analytics", "events", "2026-12-02");
 
+    let catalog = client.catalog("catalog");
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<AddPartitionArgs, _>(
             listener,
             "add_partition",
             AddPartitionResult::success(partition.clone()),
         ),
-        client.add_partition_in("catalog", &partition),
+        catalog.add_partition(&partition),
     );
     result.expect("add partition");
     assert_eq!(args.new_part.db_name, "analytics");
@@ -273,19 +233,20 @@ async fn add_partition_in_sets_the_catalog_on_the_partition() {
 }
 
 #[tokio::test]
-async fn get_partition_in_qualifies_the_database() {
+async fn scoped_get_partition_qualifies_the_database() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
     let partition = partition("analytics", "events", "2026-12-02");
     let values = vec!["2026-12-02".to_owned()];
 
+    let catalog = client.catalog("catalog");
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<GetPartitionArgs, _>(
             listener,
             "get_partition",
             GetPartitionResult::success(partition),
         ),
-        client.get_partition_in("catalog", "analytics", "events", &values),
+        catalog.get_partition("analytics", "events", &values),
     );
     result.expect("get partition");
     assert_eq!(args.db_name, "@catalog#analytics");
@@ -293,23 +254,18 @@ async fn get_partition_in_qualifies_the_database() {
 }
 
 #[tokio::test]
-async fn get_partitions_by_filter_in_qualifies_the_database() {
+async fn scoped_get_partitions_by_filter_qualifies_the_database() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
 
+    let catalog = client.catalog("catalog");
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<GetPartitionsByFilterArgs, _>(
             listener,
             "get_partitions_by_filter",
             GetPartitionsByFilterResult::success(Vec::new()),
         ),
-        client.get_partitions_by_filter_in(
-            "catalog",
-            "analytics",
-            "events",
-            "dt = '2026-12-02'",
-            7,
-        ),
+        catalog.get_partitions_by_filter("analytics", "events", "dt = '2026-12-02'", 7),
     );
     result.expect("get partitions by filter");
     assert_eq!(args.db_name, "@catalog#analytics");
@@ -319,18 +275,19 @@ async fn get_partitions_by_filter_in_qualifies_the_database() {
 }
 
 #[tokio::test]
-async fn alter_partitions_in_qualifies_the_database_and_sets_the_catalog() {
+async fn scoped_alter_partitions_qualifies_the_database_and_sets_the_catalog() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
     let partitions = vec![partition("analytics", "events", "2026-12-02")];
 
+    let catalog = client.catalog("catalog");
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<AlterPartitionsArgs, _>(
             listener,
             "alter_partitions",
             AlterPartitionsResult::empty(),
         ),
-        client.alter_partitions_in("catalog", "analytics", "events", &partitions),
+        catalog.alter_partitions("analytics", "events", &partitions),
     );
     result.expect("alter partitions");
     assert_eq!(args.db_name, "@catalog#analytics");
@@ -340,10 +297,11 @@ async fn alter_partitions_in_qualifies_the_database_and_sets_the_catalog() {
 }
 
 #[tokio::test]
-async fn drop_partition_in_qualifies_the_database() {
+async fn scoped_drop_partition_qualifies_the_database() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
     let values = vec!["2026-12-02".to_owned()];
+    let catalog = client.catalog("catalog");
 
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<DropPartitionArgs, _>(
@@ -351,12 +309,100 @@ async fn drop_partition_in_qualifies_the_database() {
             "drop_partition",
             DropPartitionResult::success(true),
         ),
-        client.drop_partition_in("catalog", "analytics", "events", &values, false),
+        catalog.drop_partition("analytics", "events", &values, false),
     );
     assert!(result.expect("drop partition"));
     assert_eq!(args.db_name, "@catalog#analytics");
     assert_eq!(args.table_name, "events");
     assert!(!args.delete_data);
+}
+
+#[tokio::test]
+async fn scoped_partition_values_accept_string_literals() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let partition = partition("analytics", "events", "2026-12-02");
+
+    let catalog = client.catalog("catalog");
+    let (args, result) = tokio::join!(
+        serve_after_catalog_probe::<GetPartitionArgs, _>(
+            listener,
+            "get_partition",
+            GetPartitionResult::success(partition),
+        ),
+        catalog.get_partition("analytics", "events", ["2026-12-02"]),
+    );
+    result.expect("get partition");
+    assert_eq!(args.part_vals, vec!["2026-12-02".to_owned()]);
+}
+
+#[tokio::test]
+async fn scoped_add_partitions_fills_an_omitted_batch_catalog() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let partitions = vec![
+        partition("analytics", "events", "2026-12-02"),
+        partition("analytics", "events", "2026-12-03"),
+    ];
+
+    let catalog = client.catalog("catalog");
+    let (args, result) = tokio::join!(
+        serve_after_catalog_probe::<AddPartitionsArgs, _>(
+            listener,
+            "add_partitions",
+            AddPartitionsResult::success(2),
+        ),
+        catalog.add_partitions(&partitions),
+    );
+    assert_eq!(result.expect("add partitions"), 2);
+    assert_eq!(args.new_parts.len(), 2);
+    for partition in args.new_parts.iter() {
+        assert_eq!(partition.cat_name.as_deref(), Some("catalog"));
+    }
+}
+
+#[tokio::test]
+async fn scoped_batch_keeps_an_embedded_catalog_it_already_has() {
+    let (listener, uri) = bind().await;
+    let client = builder(&[&uri]).build().expect("client");
+    let mut embedded = partition("analytics", "events", "2026-12-02");
+    // Hive compares catalog identifiers case-insensitively, so the route accepts
+    // this partition and the caller's own spelling is what goes on the wire.
+    embedded.cat_name = Some("CATALOG".to_owned());
+
+    let catalog = client.catalog("catalog");
+    let (args, result) = tokio::join!(
+        serve_after_catalog_probe::<AddPartitionArgs, _>(
+            listener,
+            "add_partition",
+            AddPartitionResult::success(embedded.clone()),
+        ),
+        catalog.add_partition(&embedded),
+    );
+    result.expect("add partition");
+    assert_eq!(args.new_part.cat_name.as_deref(), Some("CATALOG"));
+}
+
+#[tokio::test]
+async fn scoped_route_rejects_a_mismatched_partition_before_connecting() {
+    let client = builder(&["thrift://127.0.0.1:19083"])
+        .build()
+        .expect("client");
+    let mut partition = partition("analytics", "events", "2026-12-02");
+    partition.cat_name = Some("other".to_owned());
+
+    let error = client
+        .catalog("catalog")
+        .add_partition(&partition)
+        .await
+        .expect_err("a partition that names another catalog must be rejected");
+    assert!(
+        matches!(
+            error,
+            Error::Config(ConfigError::InvalidCatalogRoute { .. })
+        ),
+        "got {error}"
+    );
 }
 
 #[tokio::test]
@@ -383,10 +429,11 @@ async fn non_default_partition_calls_probe_catalogs_first() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
     let values = vec!["2026-12-02".to_owned()];
+    let catalog = client.catalog("catalog");
 
     let (_args, error) = tokio::join!(
         serve_unknown_method::<GetCatalogsArgs>(listener, "get_catalogs"),
-        client.get_partition_in("catalog", "analytics", "events", &values),
+        catalog.get_partition("analytics", "events", &values),
     );
     assert!(
         matches!(
@@ -402,13 +449,14 @@ async fn explicit_hive_catalog_is_qualified_on_a_modern_hms() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
 
+    let hive = client.catalog("hive");
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<GetPartitionNamesArgs, _>(
             listener,
             "get_partition_names",
             GetPartitionNamesResult::success(Vec::new()),
         ),
-        client.get_partition_names_in("hive", "analytics", "events", -1),
+        hive.get_partition_names("analytics", "events", -1),
     );
     result.expect("get partition names");
     assert_eq!(
@@ -422,6 +470,7 @@ async fn explicit_hive_add_sets_the_catalog_on_the_partition() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
     let partition = partition("analytics", "events", "2026-12-02");
+    let hive = client.catalog("hive");
 
     let (args, result) = tokio::join!(
         serve_after_catalog_probe::<AddPartitionArgs, _>(
@@ -429,7 +478,7 @@ async fn explicit_hive_add_sets_the_catalog_on_the_partition() {
             "add_partition",
             AddPartitionResult::success(partition.clone()),
         ),
-        client.add_partition_in("hive", &partition),
+        hive.add_partition(&partition),
     );
     result.expect("add partition");
     assert_eq!(args.new_part.cat_name.as_deref(), Some("hive"));
@@ -603,7 +652,8 @@ async fn partition_names_reuses_declared_probe_error_evidence() {
         },
         async {
             let explicit = client
-                .get_partition_names_in("archive", "analytics", "events", -1)
+                .catalog("archive")
+                .get_partition_names("analytics", "events", -1)
                 .await;
             assert!(
                 matches!(explicit, Err(Error::Server(crate::error::ServerError::MetaException { ref message })) if message == "catalog access denied"),
@@ -804,13 +854,14 @@ async fn hive4_partition_fields_survive_get_mutate_alter() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
     let values = vec!["a".to_owned()];
+    let archive = client.catalog("archive");
     let (_, result) = tokio::join!(
         serve_after_catalog_probe::<GetPartitionArgs, _>(
             listener,
             "get_partition",
             GetPartitionResult::success(from_hive),
         ),
-        client.get_partition_in("archive", "analytics", "events", &values),
+        archive.get_partition("analytics", "events", &values),
     );
     let mut read = result.expect("get partition");
     read.parameters
@@ -863,13 +914,14 @@ async fn partition_names_modern_field_one_preserves_missing_table() {
         },
     ));
 
+    let archive = client.catalog("archive");
     let (args, actual) = tokio::join!(
         serve_after_catalog_probe::<GetPartitionNamesArgs, _>(
             listener,
             "get_partition_names",
             result,
         ),
-        client.get_partition_names_in("archive", "analytics", "events", -1),
+        archive.get_partition_names("analytics", "events", -1),
     );
     assert_eq!(args.db_name, "@archive#analytics");
     match actual {
@@ -890,13 +942,14 @@ async fn partition_names_modern_field_two_preserves_meta_exception() {
             unknown_fields: Default::default(),
         }));
 
+    let archive = client.catalog("archive");
     let (_, actual) = tokio::join!(
         serve_after_catalog_probe::<GetPartitionNamesArgs, _>(
             listener,
             "get_partition_names",
             result,
         ),
-        client.get_partition_names_in("archive", "analytics", "events", -1),
+        archive.get_partition_names("analytics", "events", -1),
     );
     match actual {
         Err(Error::Server(crate::error::ServerError::MetaException { message })) => {
@@ -964,7 +1017,7 @@ async fn within_batch_accepts_hive_identifier_case() {
 }
 
 #[tokio::test]
-async fn batch_add_accepts_catalog_case_variants() {
+async fn batch_add_preserves_an_embedded_catalog_spelling() {
     let (listener, uri) = bind().await;
     let client = builder(&[&uri]).build().expect("client");
     let mut first = partition("analytics", "events", "old");
@@ -985,8 +1038,11 @@ async fn batch_add_accepts_catalog_case_variants() {
         result.expect("add partitions with catalog case variants"),
         2
     );
+    // Hive compares catalog identifiers case-insensitively, so the batch is
+    // accepted, and the client encodes each partition as the caller wrote it
+    // instead of copying the batch to stamp one spelling.
     assert_eq!(args.new_parts[0].cat_name.as_deref(), Some("Archive"));
-    assert_eq!(args.new_parts[1].cat_name.as_deref(), Some("Archive"));
+    assert_eq!(args.new_parts[1].cat_name.as_deref(), Some("archive"));
 }
 
 #[tokio::test]

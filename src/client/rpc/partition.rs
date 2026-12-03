@@ -26,6 +26,9 @@
 //! | `alter_partition`, `alter_partitions` | `@catalog#database` and `Partition.cat_name` |
 //! | `drop_partition` | `@catalog#database` |
 
+use std::borrow::Cow;
+
+use crate::client::CatalogClient;
 use crate::client::Client;
 use crate::client::RpcSemantics;
 use crate::client::rpc::catalog::{CatalogRoute, catalog_db_name};
@@ -37,7 +40,7 @@ use crate::client::rpc::{
     GetPartitionNamesArgs, GetPartitionNamesError, GetPartitionNamesResult, GetPartitionResult,
     GetPartitionsArgs, GetPartitionsByFilterArgs, GetPartitionsByFilterError,
     GetPartitionsByFilterResult, GetPartitionsByNamesArgs, GetPartitionsByNamesError,
-    GetPartitionsByNamesResult, GetPartitionsError, GetPartitionsResult, server_error,
+    GetPartitionsByNamesResult, GetPartitionsError, GetPartitionsResult, server_error, string_list,
 };
 use crate::error::{ConfigError, Error, Result, ServerError};
 use crate::model::Partition;
@@ -55,16 +58,6 @@ impl Client {
         self.add_partition_routed(route, partition).await
     }
 
-    /// Adds one partition in `catalog`.
-    pub async fn add_partition_in(
-        &self,
-        catalog: &str,
-        partition: &Partition,
-    ) -> Result<Partition> {
-        self.add_partition_routed(CatalogRoute::Explicit(catalog), partition)
-            .await
-    }
-
     async fn add_partition_routed(
         &self,
         route: CatalogRoute<'_>,
@@ -72,10 +65,16 @@ impl Client {
     ) -> Result<Partition> {
         ensure_partition_catalog_matches(route, partition.cat_name.as_deref())?;
 
-        let mut partition = partition.clone();
-        if let CatalogRoute::Explicit(catalog) = route {
-            partition.cat_name = Some(catalog.to_owned());
-        }
+        // A partition that already names a catalog is encoded from the
+        // caller's value; only an omitted catalog needs a rewritten copy.
+        let partition = match (route, partition.cat_name.is_none()) {
+            (CatalogRoute::Explicit(catalog), true) => {
+                let mut owned = partition.clone();
+                owned.cat_name = Some(catalog.to_owned());
+                Cow::Owned(owned)
+            }
+            _ => Cow::Borrowed(partition),
+        };
         let args = AddPartitionArgs {
             new_part: partition,
             unknown_fields: Default::default(),
@@ -105,7 +104,9 @@ impl Client {
     ///
     /// Hive determines the target table from the first partition, so every
     /// partition must name the same database, table, and catalog. A mixed batch
-    /// is rejected before sending.
+    /// is rejected before sending. A partition that omits `cat_name` is given
+    /// the first partition's catalog; a catalog the caller named is encoded
+    /// exactly as written.
     pub async fn add_partitions(&self, partitions: &[Partition]) -> Result<i32> {
         validate_implicit_batch_catalog("add_partitions", partitions)?;
         let route = CatalogRoute::from_object(
@@ -116,15 +117,6 @@ impl Client {
         self.add_partitions_routed(route, partitions).await
     }
 
-    /// Adds a batch of partitions in `catalog`.
-    ///
-    /// Hive validates the batch before inserting. A rejected batch does not
-    /// partially add rows.
-    pub async fn add_partitions_in(&self, catalog: &str, partitions: &[Partition]) -> Result<i32> {
-        self.add_partitions_routed(CatalogRoute::Explicit(catalog), partitions)
-            .await
-    }
-
     async fn add_partitions_routed(
         &self,
         route: CatalogRoute<'_>,
@@ -132,12 +124,7 @@ impl Client {
     ) -> Result<i32> {
         validate_partition_batch("add_partitions", route, partitions)?;
 
-        let mut partitions = partitions.to_vec();
-        if let CatalogRoute::Explicit(catalog) = route {
-            for partition in &mut partitions {
-                partition.cat_name = Some(catalog.to_owned());
-            }
-        }
+        let partitions = routed_partitions(route, partitions);
         let args = AddPartitionsArgs {
             new_parts: partitions,
             unknown_fields: Default::default(),
@@ -168,25 +155,15 @@ impl Client {
         &self,
         db_name: &str,
         table_name: &str,
-        values: &[String],
+        values: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<Partition> {
-        self.get_partition_routed(CatalogRoute::Default, db_name, table_name, values)
-            .await
-    }
-
-    /// Reads one partition by its values in `catalog`.
-    ///
-    /// An explicit catalog is sent as `@catalog#database` and requires Hive
-    /// 3.1.3 or later.
-    pub async fn get_partition_in(
-        &self,
-        catalog: &str,
-        db_name: &str,
-        table_name: &str,
-        values: &[String],
-    ) -> Result<Partition> {
-        self.get_partition_routed(CatalogRoute::Explicit(catalog), db_name, table_name, values)
-            .await
+        self.get_partition_routed(
+            CatalogRoute::Default,
+            db_name,
+            table_name,
+            string_list(values),
+        )
+        .await
     }
 
     async fn get_partition_routed(
@@ -194,13 +171,13 @@ impl Client {
         route: CatalogRoute<'_>,
         db_name: &str,
         table_name: &str,
-        values: &[String],
+        values: Vec<String>,
     ) -> Result<Partition> {
         let db_name = catalog_db_name(route, db_name)?;
         let args = GetPartitionArgs {
             db_name: db_name.into_owned(),
             table_name: table_name.to_owned(),
-            part_vals: values.to_vec(),
+            part_vals: values,
             unknown_fields: Default::default(),
         };
         match self
@@ -232,23 +209,6 @@ impl Client {
     ) -> Result<Vec<Partition>> {
         self.get_partitions_routed(CatalogRoute::Default, db_name, table_name, max_parts)
             .await
-    }
-
-    /// Lists the partitions of a table in `catalog`.
-    pub async fn get_partitions_in(
-        &self,
-        catalog: &str,
-        db_name: &str,
-        table_name: &str,
-        max_parts: i16,
-    ) -> Result<Vec<Partition>> {
-        self.get_partitions_routed(
-            CatalogRoute::Explicit(catalog),
-            db_name,
-            table_name,
-            max_parts,
-        )
-        .await
     }
 
     async fn get_partitions_routed(
@@ -292,23 +252,6 @@ impl Client {
     ) -> Result<Vec<String>> {
         self.get_partition_names_routed(CatalogRoute::Default, db_name, table_name, max_parts)
             .await
-    }
-
-    /// Lists partition names of a table in `catalog`.
-    pub async fn get_partition_names_in(
-        &self,
-        catalog: &str,
-        db_name: &str,
-        table_name: &str,
-        max_parts: i16,
-    ) -> Result<Vec<String>> {
-        self.get_partition_names_routed(
-            CatalogRoute::Explicit(catalog),
-            db_name,
-            table_name,
-            max_parts,
-        )
-        .await
     }
 
     async fn get_partition_names_routed(
@@ -372,25 +315,13 @@ impl Client {
         &self,
         db_name: &str,
         table_name: &str,
-        names: &[String],
-    ) -> Result<Vec<Partition>> {
-        self.get_partitions_by_names_routed(CatalogRoute::Default, db_name, table_name, names)
-            .await
-    }
-
-    /// Reads several partitions by name in `catalog`.
-    pub async fn get_partitions_by_names_in(
-        &self,
-        catalog: &str,
-        db_name: &str,
-        table_name: &str,
-        names: &[String],
+        names: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<Vec<Partition>> {
         self.get_partitions_by_names_routed(
-            CatalogRoute::Explicit(catalog),
+            CatalogRoute::Default,
             db_name,
             table_name,
-            names,
+            string_list(names),
         )
         .await
     }
@@ -400,13 +331,13 @@ impl Client {
         route: CatalogRoute<'_>,
         db_name: &str,
         table_name: &str,
-        names: &[String],
+        names: Vec<String>,
     ) -> Result<Vec<Partition>> {
         let db_name = catalog_db_name(route, db_name)?;
         let args = GetPartitionsByNamesArgs {
             db_name: db_name.into_owned(),
             table_name: table_name.to_owned(),
-            names: names.to_vec(),
+            names,
             unknown_fields: Default::default(),
         };
         match self
@@ -446,25 +377,6 @@ impl Client {
     ) -> Result<Vec<Partition>> {
         self.get_partitions_by_filter_routed(
             CatalogRoute::Default,
-            db_name,
-            table_name,
-            filter,
-            max_parts,
-        )
-        .await
-    }
-
-    /// Lists partitions matching a Hive filter in `catalog`.
-    pub async fn get_partitions_by_filter_in(
-        &self,
-        catalog: &str,
-        db_name: &str,
-        table_name: &str,
-        filter: &str,
-        max_parts: i16,
-    ) -> Result<Vec<Partition>> {
-        self.get_partitions_by_filter_routed(
-            CatalogRoute::Explicit(catalog),
             db_name,
             table_name,
             filter,
@@ -524,23 +436,6 @@ impl Client {
             .await
     }
 
-    /// Applies a partition alter in `catalog`.
-    pub async fn alter_partition_in(
-        &self,
-        catalog: &str,
-        db_name: &str,
-        table_name: &str,
-        partition: &Partition,
-    ) -> Result<()> {
-        self.alter_partition_routed(
-            CatalogRoute::Explicit(catalog),
-            db_name,
-            table_name,
-            partition,
-        )
-        .await
-    }
-
     async fn alter_partition_routed(
         &self,
         route: CatalogRoute<'_>,
@@ -557,10 +452,14 @@ impl Client {
         )?;
         let db_name = catalog_db_name(route, db_name)?;
 
-        let mut partition = partition.clone();
-        if let CatalogRoute::Explicit(catalog) = route {
-            partition.cat_name = Some(catalog.to_owned());
-        }
+        let partition = match (route, partition.cat_name.is_none()) {
+            (CatalogRoute::Explicit(catalog), true) => {
+                let mut owned = partition.clone();
+                owned.cat_name = Some(catalog.to_owned());
+                Cow::Owned(owned)
+            }
+            _ => Cow::Borrowed(partition),
+        };
         let args = AlterPartitionArgs {
             db_name: db_name.into_owned(),
             table_name: table_name.to_owned(),
@@ -606,26 +505,6 @@ impl Client {
             .await
     }
 
-    /// Applies several partition alters atomically in `catalog`.
-    ///
-    /// Hive applies all pre-hooks, the changes, and all post-hooks as one
-    /// operation.
-    pub async fn alter_partitions_in(
-        &self,
-        catalog: &str,
-        db_name: &str,
-        table_name: &str,
-        partitions: &[Partition],
-    ) -> Result<()> {
-        self.alter_partitions_routed(
-            CatalogRoute::Explicit(catalog),
-            db_name,
-            table_name,
-            partitions,
-        )
-        .await
-    }
-
     async fn alter_partitions_routed(
         &self,
         route: CatalogRoute<'_>,
@@ -637,12 +516,7 @@ impl Client {
         validate_partition_scope("alter_partitions", db_name, table_name, partitions)?;
         let db_name = catalog_db_name(route, db_name)?;
 
-        let mut partitions = partitions.to_vec();
-        if let CatalogRoute::Explicit(catalog) = route {
-            for partition in &mut partitions {
-                partition.cat_name = Some(catalog.to_owned());
-            }
-        }
+        let partitions = routed_partitions(route, partitions);
         let args = AlterPartitionsArgs {
             db_name: db_name.into_owned(),
             table_name: table_name.to_owned(),
@@ -675,33 +549,14 @@ impl Client {
         &self,
         db_name: &str,
         table_name: &str,
-        values: &[String],
+        values: impl IntoIterator<Item = impl AsRef<str>>,
         delete_data: bool,
     ) -> Result<bool> {
         self.drop_partition_routed(
             CatalogRoute::Default,
             db_name,
             table_name,
-            values,
-            delete_data,
-        )
-        .await
-    }
-
-    /// Drops one partition in `catalog`.
-    pub async fn drop_partition_in(
-        &self,
-        catalog: &str,
-        db_name: &str,
-        table_name: &str,
-        values: &[String],
-        delete_data: bool,
-    ) -> Result<bool> {
-        self.drop_partition_routed(
-            CatalogRoute::Explicit(catalog),
-            db_name,
-            table_name,
-            values,
+            string_list(values),
             delete_data,
         )
         .await
@@ -712,14 +567,14 @@ impl Client {
         route: CatalogRoute<'_>,
         db_name: &str,
         table_name: &str,
-        values: &[String],
+        values: Vec<String>,
         delete_data: bool,
     ) -> Result<bool> {
         let db_name = catalog_db_name(route, db_name)?;
         let args = DropPartitionArgs {
             db_name: db_name.into_owned(),
             table_name: table_name.to_owned(),
-            part_vals: values.to_vec(),
+            part_vals: values,
             delete_data,
             unknown_fields: Default::default(),
         };
@@ -742,12 +597,189 @@ impl Client {
     }
 }
 
+impl CatalogClient<'_> {
+    /// Adds one partition in this handle's catalog.
+    ///
+    /// A partition that omits `cat_name` is added to this handle's catalog; a
+    /// partition that names a different catalog is rejected before any request
+    /// is sent. Hive 2.3 returns [`Error::Unsupported`](crate::Error::Unsupported)
+    /// instead of adding the partition to its default catalog.
+    pub async fn add_partition(&self, partition: &Partition) -> Result<Partition> {
+        self.client()
+            .add_partition_routed(self.route(), partition)
+            .await
+    }
+
+    /// Adds a batch of partitions in this handle's catalog.
+    ///
+    /// Every partition must name the same database, table, and catalog. Hive
+    /// determines the target table from the first partition, so a mixed batch
+    /// is rejected before sending. Hive validates the batch before inserting;
+    /// a rejected batch does not partially add rows.
+    pub async fn add_partitions(&self, partitions: &[Partition]) -> Result<i32> {
+        self.client()
+            .add_partitions_routed(self.route(), partitions)
+            .await
+    }
+
+    /// Reads one partition by its values from this handle's catalog.
+    pub async fn get_partition(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        values: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<Partition> {
+        self.client()
+            .get_partition_routed(self.route(), db_name, table_name, string_list(values))
+            .await
+    }
+
+    /// Lists the partitions of a table in this handle's catalog.
+    ///
+    /// `max_parts` is passed to Hive as-is; `-1` asks for Hive's default.
+    pub async fn get_partitions(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        max_parts: i16,
+    ) -> Result<Vec<Partition>> {
+        self.client()
+            .get_partitions_routed(self.route(), db_name, table_name, max_parts)
+            .await
+    }
+
+    /// Lists partition names of a table in this handle's catalog.
+    pub async fn get_partition_names(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        max_parts: i16,
+    ) -> Result<Vec<String>> {
+        self.client()
+            .get_partition_names_routed(self.route(), db_name, table_name, max_parts)
+            .await
+    }
+
+    /// Reads several partitions by name from this handle's catalog.
+    ///
+    /// Names use Hive's `key=value/key=value` form. Hive returns only the
+    /// partitions that exist and does not preserve the requested order.
+    pub async fn get_partitions_by_names(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        names: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<Vec<Partition>> {
+        self.client()
+            .get_partitions_by_names_routed(self.route(), db_name, table_name, string_list(names))
+            .await
+    }
+
+    /// Lists partitions matching a Hive filter in this handle's catalog.
+    ///
+    /// The filter uses Hive's JDO push-down syntax, for example
+    /// `dt = '2026-12-02'`. `max_parts` is passed as-is; `-1` uses Hive's
+    /// default.
+    pub async fn get_partitions_by_filter(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        filter: &str,
+        max_parts: i16,
+    ) -> Result<Vec<Partition>> {
+        self.client()
+            .get_partitions_by_filter_routed(self.route(), db_name, table_name, filter, max_parts)
+            .await
+    }
+
+    /// Applies a partition alter in this handle's catalog.
+    ///
+    /// Mutate the object returned by [`Client::get_partition`] or
+    /// [`CatalogClient::get_partition`] so unmodelled fields and optional-field
+    /// presence survive the round trip.
+    pub async fn alter_partition(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        partition: &Partition,
+    ) -> Result<()> {
+        self.client()
+            .alter_partition_routed(self.route(), db_name, table_name, partition)
+            .await
+    }
+
+    /// Applies several partition alters atomically in this handle's catalog.
+    ///
+    /// Every partition must name the same database, table, and catalog. Hive
+    /// applies all pre-hooks, the changes, and all post-hooks as one operation.
+    pub async fn alter_partitions(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        partitions: &[Partition],
+    ) -> Result<()> {
+        self.client()
+            .alter_partitions_routed(self.route(), db_name, table_name, partitions)
+            .await
+    }
+
+    /// Drops one partition from this handle's catalog.
+    ///
+    /// Returns Hive's boolean result. When `delete_data` is true, Hive deletes
+    /// the partition directory as part of the same operation.
+    pub async fn drop_partition(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        values: impl IntoIterator<Item = impl AsRef<str>>,
+        delete_data: bool,
+    ) -> Result<bool> {
+        self.client()
+            .drop_partition_routed(
+                self.route(),
+                db_name,
+                table_name,
+                string_list(values),
+                delete_data,
+            )
+            .await
+    }
+}
+
 /// Returns `true` when a declared `get_partition_names` reply needs catalog
 /// capability evidence to choose between Hive 2.3's and Hive 3.1.3+'s field-1
 /// exception type. Field 2 is unambiguously `MetaException` on every version
 /// that sends it.
 fn partition_names_needs_classification(error: &GetPartitionNamesError) -> bool {
     matches!(error, GetPartitionNamesError::FieldOne(_))
+}
+
+/// Borrows a partition batch unless some member has to be given the route's
+/// catalog.
+///
+/// `validate_partition_batch` has already rejected a partition that names a
+/// different catalog, so a rewrite only fills an omitted catalog and every
+/// catalog the caller wrote keeps its own spelling.
+fn routed_partitions<'a>(
+    route: CatalogRoute<'_>,
+    partitions: &'a [Partition],
+) -> Cow<'a, [Partition]> {
+    let CatalogRoute::Explicit(catalog) = route else {
+        return Cow::Borrowed(partitions);
+    };
+    if partitions
+        .iter()
+        .all(|partition| partition.cat_name.is_some())
+    {
+        return Cow::Borrowed(partitions);
+    }
+    let mut owned = partitions.to_vec();
+    for partition in &mut owned {
+        if partition.cat_name.is_none() {
+            partition.cat_name = Some(catalog.to_owned());
+        }
+    }
+    Cow::Owned(owned)
 }
 
 /// Applies Hive's identifier normalization to a catalog, database, or table

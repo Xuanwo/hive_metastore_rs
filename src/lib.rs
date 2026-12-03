@@ -40,7 +40,8 @@
 //! # Domains
 //!
 //! - [`client`] provides Database, Table, Catalog, Partition, column-statistics,
-//!   and lock RPCs.
+//!   and lock RPCs. [`Client::catalog`] scopes the database, table, partition,
+//!   and statistics RPCs to one explicit catalog.
 //! - [`model`] contains the typed models. They follow the Hive 4.0.0 IDL,
 //!   preserve unknown fields as exact wire bytes, and allow in-place mutation of
 //!   objects read back from HMS.
@@ -56,8 +57,9 @@
 //! # Hive compatibility
 //!
 //! `0.4` supports Hive 2.3, 3.1.3, and 4.0.0. Catalog RPCs and explicit
-//! catalog routing require Hive 3.1.3 or later; Hive 2.3 returns
-//! [`Error::Unsupported`] instead of silently using its default catalog.
+//! catalog routing through [`Client::catalog`] require Hive 3.1.3 or later;
+//! Hive 2.3 returns [`Error::Unsupported`] instead of silently using its
+//! default catalog.
 //! `get_table` uses `get_table_req`, which is available on all three versions.
 //!
 //! # Features
@@ -89,7 +91,7 @@ pub mod model;
 pub mod sasl;
 pub mod transport;
 
-pub use client::{Client, ClientBuilder, Endpoint, Ugi};
+pub use client::{CatalogClient, Client, ClientBuilder, Endpoint, Ugi};
 pub use error::Error;
 pub use model::DEFAULT_CATALOG_NAME;
 

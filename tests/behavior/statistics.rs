@@ -756,7 +756,8 @@ async fn hive2_3_rejects_explicit_catalog_statistics_without_touching_default() 
     assert!(matches!(error, Error::Unsupported(_)), "got {error}");
 
     let error = client
-        .get_table_column_statistics_in("other_catalog", &db, "events", "id")
+        .catalog("other_catalog")
+        .get_table_column_statistics(&db, "events", "id")
         .await
         .expect_err("Hive 2.3 must not read an explicit catalog");
     assert!(matches!(error, Error::Unsupported(_)), "got {error}");
@@ -770,7 +771,8 @@ async fn hive2_3_rejects_explicit_catalog_statistics_without_touching_default() 
     assert!(matches!(error, Error::Unsupported(_)), "got {error}");
 
     let error = client
-        .delete_table_column_statistics_in("other_catalog", &db, "events", "id", None)
+        .catalog("other_catalog")
+        .delete_table_column_statistics(&db, "events", "id", None)
         .await
         .expect_err("Hive 2.3 must not delete in an explicit catalog");
     assert!(matches!(error, Error::Unsupported(_)), "got {error}");
@@ -809,8 +811,8 @@ async fn statistics_are_isolated_between_catalogs() {
             .await
             .expect("create catalog");
         client
-            .create_database_in(
-                catalog,
+            .catalog(catalog)
+            .create_database(
                 &hive_metastore::model::Database::builder(db.clone())
                     .description(format!("statistics database {marker}"))
                     .location_uri(format!("file:/tmp/hive_metastore_rs/{catalog}/{db}"))
@@ -820,7 +822,8 @@ async fn statistics_are_isolated_between_catalogs() {
             .await
             .expect("create database in catalog");
         client
-            .create_table_in(catalog, &stats_table(&db, "events", false))
+            .catalog(catalog)
+            .create_table(&stats_table(&db, "events", false))
             .await
             .expect("create table in catalog");
     }
@@ -850,29 +853,65 @@ async fn statistics_are_isolated_between_catalogs() {
         assert_eq!(stats.num_nulls, num_nulls);
         assert_eq!(stats.num_dvs, num_dvs);
         let legacy = client
-            .get_table_column_statistics_in(catalog, &db, "events", "id")
+            .catalog(catalog)
+            .get_table_column_statistics(&db, "events", "id")
             .await
             .expect("legacy catalog-scoped read");
         assert_eq!(long_branch(&legacy).num_nulls, num_nulls);
     }
 
+    // A scoped handle adds its catalog to an update that omits one, and the
+    // other catalog must not see the result.
+    let filled = table_stats(&db, "events", 11, 4);
+    assert!(filled.stats_desc.cat_name.is_none());
+    client
+        .catalog(&catalog_a)
+        .update_table_column_statistics(&filled)
+        .await
+        .expect("scoped update fills an omitted catalog");
+    assert_eq!(
+        long_branch(
+            &client
+                .catalog(&catalog_a)
+                .get_table_column_statistics(&db, "events", "id")
+                .await
+                .expect("read the filled statistics")
+        )
+        .num_nulls,
+        11
+    );
+    assert_eq!(
+        long_branch(
+            &client
+                .catalog(&catalog_b)
+                .get_table_column_statistics(&db, "events", "id")
+                .await
+                .expect("catalog B statistics must not change")
+        )
+        .num_nulls,
+        7
+    );
+
     assert!(
         client
-            .delete_table_column_statistics_in(&catalog_a, &db, "events", "id", None)
+            .catalog(&catalog_a)
+            .delete_table_column_statistics(&db, "events", "id", None)
             .await
             .expect("catalog-scoped delete"),
         "Hive must report a completed delete"
     );
     assert_no_such_object(
         &client
-            .get_table_column_statistics_in(&catalog_a, &db, "events", "id")
+            .catalog(&catalog_a)
+            .get_table_column_statistics(&db, "events", "id")
             .await
             .expect_err("catalog A stats must be gone"),
     );
     assert_eq!(
         long_branch(
             &client
-                .get_table_column_statistics_in(&catalog_b, &db, "events", "id")
+                .catalog(&catalog_b)
+                .get_table_column_statistics(&db, "events", "id")
                 .await
                 .expect("catalog B stats must remain")
         )
@@ -882,11 +921,13 @@ async fn statistics_are_isolated_between_catalogs() {
 
     for catalog in [&catalog_a, &catalog_b] {
         client
-            .drop_table_in(catalog, &db, "events", false)
+            .catalog(catalog)
+            .drop_table(&db, "events", false)
             .await
             .expect("drop table in catalog");
         client
-            .drop_database_in(catalog, &db, false, true)
+            .catalog(catalog)
+            .drop_database(&db, false, true)
             .await
             .expect("drop database in catalog");
         client.drop_catalog(catalog).await.expect("drop catalog");

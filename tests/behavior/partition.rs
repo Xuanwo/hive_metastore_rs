@@ -414,7 +414,8 @@ async fn partition_default_catalog_helpers_match_legacy_calls() {
 
     let missing_catalog = unique_name("missing_catalog");
     match client
-        .get_partition_names_in(&missing_catalog, &db, &table_name, -1)
+        .catalog(&missing_catalog)
+        .get_partition_names(&db, &table_name, -1)
         .await
     {
         Ok(names) => assert!(
@@ -458,12 +459,13 @@ async fn partition_non_default_catalog_never_reads_the_default_catalog() {
         .expect("add partition");
     let catalog = unique_name("missing_catalog");
 
-    // `get_partition_in_catalog` must either reach the Hive 4 request form
+    // A catalog handle must either reach the catalog-qualified request form
     // (and fail because the catalog does not exist) or report Unsupported on a
     // server without that method. Either way it must not return the partition
     // from the default catalog.
     let error = client
-        .get_partition_in(&catalog, &db, &table_name, &values.map(str::to_owned))
+        .catalog(&catalog)
+        .get_partition(&db, &table_name, &values.map(str::to_owned))
         .await
         .expect_err("a missing catalog must not resolve to the default catalog");
     assert!(
@@ -472,7 +474,8 @@ async fn partition_non_default_catalog_never_reads_the_default_catalog() {
     );
 
     let error = client
-        .add_partition_in(&catalog, &partition_for(&table, &["2026-12-03", "us"]))
+        .catalog(&catalog)
+        .add_partition(&partition_for(&table, &["2026-12-03", "us"]))
         .await
         .expect_err("a missing catalog must not resolve to the default catalog");
     assert!(
@@ -512,7 +515,8 @@ async fn partition_explicit_hive_catalog_keeps_its_identity() {
         .expect("add partition");
 
     let read = client
-        .get_partition_in("hive", &db, &table_name, &values.map(str::to_owned))
+        .catalog("hive")
+        .get_partition(&db, &table_name, &values.map(str::to_owned))
         .await;
     if config
         .capabilities
@@ -522,7 +526,8 @@ async fn partition_explicit_hive_catalog_keeps_its_identity() {
         assert_eq!(read.expect("explicit hive lookup").values, values);
         assert!(
             client
-                .get_partition_names_in("hive", &db, &table_name, -1)
+                .catalog("hive")
+                .get_partition_names(&db, &table_name, -1)
                 .await
                 .expect("explicit hive name listing")
                 .contains(&name)
@@ -592,7 +597,8 @@ async fn partition_cross_catalog_isolation() {
         ))
         .build();
     client
-        .create_database_in(&catalog_name, &catalog_db)
+        .catalog(&catalog_name)
+        .create_database(&catalog_db)
         .await
         .expect("create catalog database");
 
@@ -603,13 +609,15 @@ async fn partition_cross_catalog_isolation() {
         .await
         .expect("create default-catalog table");
     client
-        .create_table_in(&catalog_name, &catalog_table)
+        .catalog(&catalog_name)
+        .create_table(&catalog_table)
         .await
         .expect("create catalog table");
 
     let values = ["2026-12-02", "us"];
     client
-        .add_partition_in(&catalog_name, &partition_for(&catalog_table, &values))
+        .catalog(&catalog_name)
+        .add_partition(&partition_for(&catalog_table, &values))
         .await
         .expect("add partition in the catalog");
 
@@ -623,12 +631,8 @@ async fn partition_cross_catalog_isolation() {
     );
     assert_eq!(
         client
-            .get_partition_in(
-                &catalog_name,
-                &db_name,
-                table_name,
-                &values.map(str::to_owned)
-            )
+            .catalog(&catalog_name)
+            .get_partition(&db_name, table_name, &values.map(str::to_owned))
             .await
             .expect("get catalog partition")
             .values,
@@ -636,7 +640,8 @@ async fn partition_cross_catalog_isolation() {
     );
     assert_eq!(
         client
-            .get_partitions_in(&catalog_name, &db_name, table_name, -1)
+            .catalog(&catalog_name)
+            .get_partitions(&db_name, table_name, -1)
             .await
             .expect("list catalog partitions")
             .len(),
@@ -645,19 +650,16 @@ async fn partition_cross_catalog_isolation() {
     let name = partition_name(&values);
     assert!(
         client
-            .get_partition_names_in(&catalog_name, &db_name, table_name, -1)
+            .catalog(&catalog_name)
+            .get_partition_names(&db_name, table_name, -1)
             .await
             .expect("list catalog partition names")
             .contains(&name)
     );
     assert_eq!(
         client
-            .get_partitions_by_names_in(
-                &catalog_name,
-                &db_name,
-                table_name,
-                std::slice::from_ref(&name)
-            )
+            .catalog(&catalog_name)
+            .get_partitions_by_names(&db_name, table_name, std::slice::from_ref(&name))
             .await
             .expect("get catalog partitions by name")
             .len(),
@@ -665,13 +667,8 @@ async fn partition_cross_catalog_isolation() {
     );
     assert_eq!(
         client
-            .get_partitions_by_filter_in(
-                &catalog_name,
-                &db_name,
-                table_name,
-                &format!("dt = '{}'", values[0]),
-                -1
-            )
+            .catalog(&catalog_name)
+            .get_partitions_by_filter(&db_name, table_name, &format!("dt = '{}'", values[0]), -1)
             .await
             .expect("filter catalog partitions")
             .len(),
@@ -679,29 +676,22 @@ async fn partition_cross_catalog_isolation() {
     );
 
     let mut read = client
-        .get_partition_in(
-            &catalog_name,
-            &db_name,
-            table_name,
-            &values.map(str::to_owned),
-        )
+        .catalog(&catalog_name)
+        .get_partition(&db_name, table_name, &values.map(str::to_owned))
         .await
         .expect("get catalog partition for alter");
     read.parameters
         .insert("hmrs.catalog".to_owned(), "yes".to_owned());
     client
-        .alter_partition_in(&catalog_name, &db_name, table_name, &read)
+        .catalog(&catalog_name)
+        .alter_partition(&db_name, table_name, &read)
         .await
         .expect("alter catalog partition");
     assert_eq!(
         parameter(
             &client
-                .get_partition_in(
-                    &catalog_name,
-                    &db_name,
-                    table_name,
-                    &values.map(str::to_owned)
-                )
+                .catalog(&catalog_name)
+                .get_partition(&db_name, table_name, &values.map(str::to_owned))
                 .await
                 .expect("get altered catalog partition"),
             "hmrs.catalog"
@@ -711,18 +701,14 @@ async fn partition_cross_catalog_isolation() {
 
     assert!(
         client
-            .drop_partition_in(
-                &catalog_name,
-                &db_name,
-                table_name,
-                &values.map(str::to_owned),
-                false
-            )
+            .catalog(&catalog_name)
+            .drop_partition(&db_name, table_name, &values.map(str::to_owned), false)
             .await
             .expect("drop catalog partition")
     );
     client
-        .drop_table_in(&catalog_name, &db_name, table_name, false)
+        .catalog(&catalog_name)
+        .drop_table(&db_name, table_name, false)
         .await
         .expect("drop catalog table");
     client
@@ -730,7 +716,8 @@ async fn partition_cross_catalog_isolation() {
         .await
         .expect("drop default-catalog table");
     client
-        .drop_database_in(&catalog_name, &db_name, false, true)
+        .catalog(&catalog_name)
+        .drop_database(&db_name, false, true)
         .await
         .expect("drop catalog database");
     client

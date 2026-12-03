@@ -90,7 +90,7 @@ macro_rules! thrift_enum {
 macro_rules! thrift_struct {
     (
         $(#[$meta:meta])*
-        $vis:vis struct $name:ident {
+        $vis:vis struct $name:ident $(< $($lifetime:lifetime),+ $(,)? >)? {
             $(
                 $(#[$field_meta:meta])*
                 $id:literal : $presence:ident $field:ident : $ty:ty
@@ -100,7 +100,7 @@ macro_rules! thrift_struct {
         $(#[$meta])*
         #[derive(Clone, Debug, PartialEq)]
         #[allow(non_snake_case)]
-        $vis struct $name {
+        $vis struct $name $(< $($lifetime),+ >)? {
             $(
                 $(#[$field_meta])*
                 $vis $field: $crate::wire::__thrift_field_type!($presence $ty),
@@ -108,14 +108,14 @@ macro_rules! thrift_struct {
             pub(crate) unknown_fields: $crate::wire::UnknownFields,
         }
 
-        impl $name {
+        impl $(< $($lifetime),+ >)? $name $(< $($lifetime),+ >)? {
             #[allow(dead_code)]
             pub(crate) fn unknown_fields(&self) -> &$crate::wire::UnknownFields {
                 &self.unknown_fields
             }
         }
 
-        impl $crate::wire::ThriftValue for $name {
+        impl $(< $($lifetime),+ >)? $crate::wire::ThriftValue for $name $(< $($lifetime),+ >)? {
             const WIRE_TYPE: $crate::wire::WireType = $crate::wire::WireType::Struct;
 
             fn encode(

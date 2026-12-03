@@ -188,8 +188,8 @@ handled declared Thrift exceptions themselves.
 - Transport, protocol, timeout, and authentication failures use their own
   `Error` variants instead of `volo_thrift::ClientError`.
 
-String and list arguments use `&str` and slices rather than `FastStr` and
-`Vec<FastStr>`:
+String and list arguments use `&str`, optional `Vec<String>`, and iterators of
+`AsRef<str>` rather than `FastStr` and `Vec<FastStr>`:
 
 ```rust
 // 0.3
@@ -210,20 +210,46 @@ Methods that create or alter objects take a reference to the typed model:
 
 0.3 exposed raw IDL model fields such as `Database.catalog_name` and
 `Table.cat_name`, and callers used the `@catalog#database` string convention
-directly. 0.4 keeps those fields and adds explicit routing methods:
+directly. 0.4 keeps those fields and scopes routing with a handle:
 
-- `get_database` / `create_table` and other convenience methods omit the
+- `get_database`, `create_table`, and other convenience methods omit the
   catalog and use the server's configured default catalog.
-- `get_database_in("hive", "analytics")` and the other `*_in` methods always
-  name a catalog.
+- `client.catalog("hive")` returns a `CatalogClient` whose database, table,
+  partition, and column-statistics RPCs always name that catalog. It borrows
+  the client and shares its pool, so it is cheap to hold and clone.
 - A model read back from a catalog carries `catalog_name` / `cat_name`; the
   convenience methods honor it so a read/modify/write cycle stays in the same
-  catalog.
+  catalog. A catalog handle rejects a model that names a different catalog
+  before sending anything.
+
+```rust
+// 0.3 routing through raw request fields
+let request = GetTableRequest {
+    db_name: "@hive#analytics".into(),
+    tbl_name: "users".into(),
+    capabilities: None,
+};
+client.get_table_req(request).await?;
+
+// 0.4 scoped routing
+let table = client.catalog("hive").get_table("analytics", "users").await?;
+```
 
 Catalog RPCs and explicit routing require Hive 3.1.3 or later. Hive 2.3 returns
 `Error::Unsupported` before a database or table request is sent. Do not pass an
-already encoded `@catalog#database` string to an `*_in` method: the client owns
+already encoded `@catalog#database` string to a catalog handle: the client owns
 that encoding and rejects empty or delimiter-containing values.
+
+String-list arguments (`get_table_objects_by_name`, `get_partition`,
+`get_partitions_by_names`, `drop_partition`, and their scoped counterparts)
+accept any iterator of `AsRef<str>`, so a literal slice needs no `Vec<String>`:
+
+```rust
+client
+    .catalog("hive")
+    .drop_partition("analytics", "events", [value.as_str()], false)
+    .await?;
+```
 
 ## Authentication and TLS
 
@@ -289,7 +315,8 @@ the remaining request deadline.
 
 `0.4` implements the following domains:
 
-- Database: create, get, list, alter, drop, and catalog-qualified forms.
+- Database: create, get, list, alter, and drop, plus the same RPCs scoped to an
+  explicit catalog through `client.catalog(...)`.
 - Table: create, get (`get_table_req`), get by name, list, alter, rename through
   `alter_table`, conditional `alter_table_req`, and drop.
 - Catalog: create, get, list, alter, and drop.

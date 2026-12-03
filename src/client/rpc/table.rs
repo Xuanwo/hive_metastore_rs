@@ -1,5 +1,8 @@
 //! Table RPCs and catalog routing.
 
+use std::borrow::Cow;
+
+use crate::client::CatalogClient;
 use crate::client::Client;
 use crate::client::RpcSemantics;
 use crate::client::rpc::catalog::{
@@ -11,7 +14,7 @@ use crate::client::rpc::{
     DropTableError, DropTableResult, GetAllTablesArgs, GetAllTablesError, GetAllTablesResult,
     GetTableObjectsByNameArgs, GetTableObjectsByNameError, GetTableObjectsByNameResult,
     GetTableReqArgs, GetTableReqError, GetTableReqResult, GetTableRequest, is_unknown_method,
-    server_error,
+    server_error, string_list,
 };
 use crate::error::{Error, Result, Unsupported};
 use crate::model::{AlterTableRequest, Table};
@@ -21,12 +24,6 @@ impl Client {
     /// Lists every table name in a database in the server's default catalog.
     pub async fn get_all_tables(&self, db_name: &str) -> Result<Vec<String>> {
         self.get_all_tables_routed(CatalogRoute::Default, db_name)
-            .await
-    }
-
-    /// Lists every table name in a database in an explicit `catalog`.
-    pub async fn get_all_tables_in(&self, catalog: &str, db_name: &str) -> Result<Vec<String>> {
-        self.get_all_tables_routed(CatalogRoute::Explicit(catalog), db_name)
             .await
     }
 
@@ -64,22 +61,20 @@ impl Client {
         self.create_table_routed(route, table).await
     }
 
-    /// Creates a table in an explicit `catalog`.
-    pub async fn create_table_in(&self, catalog: &str, table: &Table) -> Result<()> {
-        self.create_table_routed(CatalogRoute::Explicit(catalog), table)
-            .await
-    }
-
     async fn create_table_routed(&self, route: CatalogRoute<'_>, table: &Table) -> Result<()> {
         ensure_catalog_matches("Table.cat_name", route.name(), table.cat_name.as_deref())?;
         validate_db_name(&table.db_name)?;
 
-        let mut table = table.clone();
-        if let CatalogRoute::Explicit(catalog) = route {
-            if table.cat_name.is_none() {
-                table.cat_name = Some(catalog.to_owned());
+        // Only an omitted catalog on the explicit route needs a rewritten copy;
+        // a table that already names its catalog is encoded as borrowed.
+        let table = match (route, table.cat_name.is_none()) {
+            (CatalogRoute::Explicit(catalog), true) => {
+                let mut owned = table.clone();
+                owned.cat_name = Some(catalog.to_owned());
+                Cow::Owned(owned)
             }
-        }
+            _ => Cow::Borrowed(table),
+        };
         let args = CreateTableArgs {
             table,
             unknown_fields: Default::default(),
@@ -115,17 +110,6 @@ impl Client {
     /// 3.x, and 4.x. The deprecated `get_table` RPC is never called.
     pub async fn get_table(&self, db_name: &str, table_name: &str) -> Result<Table> {
         self.get_table_routed(CatalogRoute::Default, db_name, table_name)
-            .await
-    }
-
-    /// Reads one table from an explicit `catalog` through `get_table_req`.
-    pub async fn get_table_in(
-        &self,
-        catalog: &str,
-        db_name: &str,
-        table_name: &str,
-    ) -> Result<Table> {
-        self.get_table_routed(CatalogRoute::Explicit(catalog), db_name, table_name)
             .await
     }
 
@@ -167,24 +151,14 @@ impl Client {
     /// Reads several tables by name from the server's default catalog.
     ///
     /// Hive returns only the tables that exist; it does not preserve the order
-    /// of `table_names`.
+    /// of `table_names`. Pass `["a", "b"]`, `&["a", "b"]`, or any iterator of
+    /// `AsRef<str>`.
     pub async fn get_table_objects_by_name(
         &self,
         db_name: &str,
-        table_names: &[String],
+        table_names: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<Vec<Table>> {
         self.get_table_objects_by_name_routed(CatalogRoute::Default, db_name, table_names)
-            .await
-    }
-
-    /// Reads several tables by name from an explicit `catalog`.
-    pub async fn get_table_objects_by_name_in(
-        &self,
-        catalog: &str,
-        db_name: &str,
-        table_names: &[String],
-    ) -> Result<Vec<Table>> {
-        self.get_table_objects_by_name_routed(CatalogRoute::Explicit(catalog), db_name, table_names)
             .await
     }
 
@@ -192,12 +166,12 @@ impl Client {
         &self,
         route: CatalogRoute<'_>,
         db_name: &str,
-        table_names: &[String],
+        table_names: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<Vec<Table>> {
         let db_name = catalog_db_name(route, db_name)?;
         let args = GetTableObjectsByNameArgs {
             db_name: db_name.into_owned(),
-            table_names: table_names.to_vec(),
+            table_names: string_list(table_names),
             unknown_fields: Default::default(),
         };
         match self
@@ -238,18 +212,6 @@ impl Client {
             .await
     }
 
-    /// Applies an unconditional table alter in an explicit `catalog`.
-    pub async fn alter_table_in(
-        &self,
-        catalog: &str,
-        db_name: &str,
-        table_name: &str,
-        table: &Table,
-    ) -> Result<()> {
-        self.alter_table_routed(CatalogRoute::Explicit(catalog), db_name, table_name, table)
-            .await
-    }
-
     async fn alter_table_routed(
         &self,
         route: CatalogRoute<'_>,
@@ -260,12 +222,14 @@ impl Client {
         ensure_catalog_matches("Table.cat_name", route.name(), table.cat_name.as_deref())?;
 
         let db_name = catalog_db_name(route, db_name)?;
-        let mut table = table.clone();
-        if let CatalogRoute::Explicit(catalog) = route {
-            if table.cat_name.is_none() {
-                table.cat_name = Some(catalog.to_owned());
+        let table = match (route, table.cat_name.is_none()) {
+            (CatalogRoute::Explicit(catalog), true) => {
+                let mut owned = table.clone();
+                owned.cat_name = Some(catalog.to_owned());
+                Cow::Owned(owned)
             }
-        }
+            _ => Cow::Borrowed(table),
+        };
         let args = AlterTableArgs {
             db_name: db_name.into_owned(),
             table_name: table_name.to_owned(),
@@ -309,17 +273,6 @@ impl Client {
         self.alter_table_req_routed(route, request).await
     }
 
-    /// Applies a table alter through Hive 4's `alter_table_req` in an explicit
-    /// `catalog`.
-    pub async fn alter_table_req_in(
-        &self,
-        catalog: &str,
-        request: &AlterTableRequest,
-    ) -> Result<()> {
-        self.alter_table_req_routed(CatalogRoute::Explicit(catalog), request)
-            .await
-    }
-
     async fn alter_table_req_routed(
         &self,
         route: CatalogRoute<'_>,
@@ -338,15 +291,24 @@ impl Client {
         )?;
         validate_db_name(&request.db_name)?;
 
-        let mut request = request.clone();
-        if let CatalogRoute::Explicit(catalog) = route {
-            if request.cat_name.is_none() {
-                request.cat_name = Some(catalog.to_owned());
+        // Hive reads the catalog from the request field, so a request that
+        // names it is encoded as borrowed even when its nested table omits it.
+        // Filling that nested field is only worthwhile when this request must
+        // be rewritten anyway.
+        let request = match (route, request.cat_name.is_none()) {
+            (CatalogRoute::Explicit(catalog), true) => {
+                let mut owned = request.clone();
+                let catalog = catalog.to_owned();
+                if owned.cat_name.is_none() {
+                    owned.cat_name = Some(catalog.clone());
+                }
+                if owned.table.cat_name.is_none() {
+                    owned.table.cat_name = Some(catalog);
+                }
+                Cow::Owned(owned)
             }
-            if request.table.cat_name.is_none() {
-                request.table.cat_name = Some(catalog.to_owned());
-            }
-        }
+            _ => Cow::Borrowed(request),
+        };
         let args = AlterTableReqArgs {
             req: request,
             unknown_fields: Default::default(),
@@ -390,23 +352,6 @@ impl Client {
             .await
     }
 
-    /// Drops a table from an explicit `catalog`.
-    pub async fn drop_table_in(
-        &self,
-        catalog: &str,
-        db_name: &str,
-        table_name: &str,
-        delete_data: bool,
-    ) -> Result<()> {
-        self.drop_table_routed(
-            CatalogRoute::Explicit(catalog),
-            db_name,
-            table_name,
-            delete_data,
-        )
-        .await
-    }
-
     async fn drop_table_routed(
         &self,
         route: CatalogRoute<'_>,
@@ -437,5 +382,81 @@ impl Client {
             }
             Reply::Declared(DropTableError::Meta(exception)) => Err(server_error(exception)),
         }
+    }
+}
+
+impl CatalogClient<'_> {
+    /// Lists every table name in a database in this handle's catalog.
+    pub async fn get_all_tables(&self, db_name: &str) -> Result<Vec<String>> {
+        self.client()
+            .get_all_tables_routed(self.route(), db_name)
+            .await
+    }
+
+    /// Creates a table in this handle's catalog.
+    ///
+    /// A table that omits `cat_name` is created in this handle's catalog; a
+    /// table that names a different catalog is rejected before any request is
+    /// sent.
+    pub async fn create_table(&self, table: &Table) -> Result<()> {
+        self.client().create_table_routed(self.route(), table).await
+    }
+
+    /// Reads one table from this handle's catalog through `get_table_req`.
+    pub async fn get_table(&self, db_name: &str, table_name: &str) -> Result<Table> {
+        self.client()
+            .get_table_routed(self.route(), db_name, table_name)
+            .await
+    }
+
+    /// Reads several tables by name from this handle's catalog.
+    ///
+    /// Hive returns only the tables that exist; it does not preserve the order
+    /// of `table_names`. Pass `["a", "b"]`, `&["a", "b"]`, or any iterator of
+    /// `AsRef<str>`.
+    pub async fn get_table_objects_by_name(
+        &self,
+        db_name: &str,
+        table_names: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<Vec<Table>> {
+        self.client()
+            .get_table_objects_by_name_routed(self.route(), db_name, table_names)
+            .await
+    }
+
+    /// Applies an unconditional table alter in this handle's catalog through
+    /// the legacy `alter_table` RPC.
+    ///
+    /// A table that omits `cat_name` is written to this handle's catalog; a
+    /// table that names a different catalog is rejected before any request is
+    /// sent.
+    pub async fn alter_table(&self, db_name: &str, table_name: &str, table: &Table) -> Result<()> {
+        self.client()
+            .alter_table_routed(self.route(), db_name, table_name, table)
+            .await
+    }
+
+    /// Applies a table alter through Hive 4's `alter_table_req` in this
+    /// handle's catalog.
+    ///
+    /// If the server does not implement `alter_table_req`, this returns
+    /// [`Error::Unsupported`]; it never degrades to the legacy `alter_table`
+    /// RPC and drops a condition.
+    pub async fn alter_table_req(&self, request: &AlterTableRequest) -> Result<()> {
+        self.client()
+            .alter_table_req_routed(self.route(), request)
+            .await
+    }
+
+    /// Drops a table from this handle's catalog.
+    pub async fn drop_table(
+        &self,
+        db_name: &str,
+        table_name: &str,
+        delete_data: bool,
+    ) -> Result<()> {
+        self.client()
+            .drop_table_routed(self.route(), db_name, table_name, delete_data)
+            .await
     }
 }

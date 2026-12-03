@@ -370,16 +370,23 @@ split by input shape: `uri` takes one URI or a comma-separated list, `uris`
 takes an iterator of strings, and `endpoint` / `endpoints` take already-parsed
 `Endpoint` values.
 
-Every public builder is `Clone`. Optional fields use one convention: a setter
-takes the value and stores it, and a matching `clear_<field>` method removes
-it. `AlterTableRequestBuilder` follows the same rule and takes the value
-directly, not `impl Into<Option<T>>`:
+Model and request builders are `Clone`, and their optional fields use one
+convention: a setter takes the value and stores it, and a matching
+`clear_<field>` method removes it. `AlterTableRequestBuilder` follows the same
+rule and takes the value directly, not `impl Into<Option<T>>`:
 
 | Builder method | 0.4 setter | Clear with |
 | --- | --- | --- |
 | `cat_name` | `cat_name(impl Into<String>)` | `clear_cat_name()` |
 | `environment_context` | `environment_context(impl Into<EnvironmentContext>)` | `clear_environment_context()` |
 | `processor_capabilities` | `processor_capabilities(impl Into<Vec<String>>)` | `clear_processor_capabilities()` |
+
+`ClientBuilder` and `TransportConfigBuilder` follow a different shape: every
+setting has a definite default, so there are no `clear_*` methods. Deadline
+setters take a `Duration`; the pool eviction setters `idle_timeout` and
+`max_lifetime` take an `Option<Duration>`, where `None` disables the eviction;
+and `TransportConfigBuilder::tls` takes a `TlsConfig` — there is no
+`clear_tls()`, and calling `build` without it yields a plaintext transport.
 
 ## RPC coverage
 

@@ -15,10 +15,13 @@ The tag must be stable (`v0.4.0`, not `v0.4.0-alpha.1`) and must equal
 rejects a mismatch before it requests a crates.io token.
 
 Update the workspace version and the companion's `hive_metastore` requirement in
-the same commit. `0.4.0` is the current release line. In the tagged commit,
-replace the changelog's `unreleased` marker with the release date and point the
-version's compare link at the new tag; the tag archive ships `CHANGELOG.md` as
-written.
+the same commit. `0.4.0` is the current release line.
+
+All archive-affecting edits — including the changelog's release date and
+compare link — happen before the pre-release checks run and before the release
+decision is requested. The checks below run on the exact commit that will be
+tagged, so the approved commit is tagged unchanged and the tag archive ships
+`CHANGELOG.md` as written.
 
 ## crates.io trusted publisher identities
 

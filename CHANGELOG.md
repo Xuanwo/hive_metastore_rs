@@ -102,6 +102,14 @@ optional `hive_metastore_kerberos` companion crate.
 - `Database.location_uri` is `Option<String>`. `None` omits the field so HMS
   chooses the database location, while `Some(uri)` preserves an explicit value,
   including an explicitly empty string.
+- `ColumnStatisticsData` encapsulates its union branches: the eight branch
+  fields are private, and the single-branch invariant is enforced through
+  constructors, `as_*` read accessors, the borrowed `ColumnStatisticsDataRef`
+  view, and `set_*` write accessors that replace the current branch. Its
+  `serde` representation is a single branch key; an unknown wire branch
+  serializes as `{"unknown": {"id", "type", "value"}}`, empty or
+  multi-branch maps are rejected, and an `unknown` entry is validated as a
+  complete payload for its declared wire type before it is accepted.
 - Catalog routing is explicit: `Client` addresses the server's default
   catalog, while `Client::catalog(name)` scopes database, table, partition,
   and statistics RPCs to one catalog. An omitted catalog and an explicit
@@ -132,6 +140,9 @@ optional `hive_metastore_kerberos` companion crate.
 - The `volo`, `volo-thrift`, and `pilota` dependency chain from the core.
 - The generated request/response API from `main`; the frozen `0.3` API remains
   available on `release/0.3`.
+- `Default` from `ColumnStatisticsData` and `ColumnStatisticsObj`: an empty
+  column-statistics union is unencodable, so there is no default value, and
+  `ColumnStatisticsObj` deserialization requires `stats_data`.
 
 ### Fixed
 

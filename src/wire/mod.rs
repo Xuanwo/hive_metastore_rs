@@ -105,6 +105,8 @@ pub(crate) use message::{
     write_request, write_response,
 };
 #[allow(unused_imports)]
+pub(crate) use raw::check_preserved_value;
+#[allow(unused_imports)]
 pub(crate) use reader::WireReader;
 #[allow(unused_imports)]
 pub(crate) use types::{MessageType, WireType};

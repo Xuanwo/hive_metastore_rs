@@ -7,7 +7,7 @@
 ///
 /// Both destructive flags default to `false`. For a native database, an
 /// unconfigured call drops only an empty database and requests no file
-/// cleanup. The flags are independent: `delete_data` requests data-file
+/// cleanup, and the flags are independent: `delete_data` requests data-file
 /// cleanup under HMS rules, while `cascade` controls whether HMS drops the
 /// objects that remain along with the database.
 ///
@@ -18,8 +18,11 @@
 /// remaining objects; it does not promise deletion of their physical files.
 ///
 /// In Hive 4, a `REMOTE` database takes a separate path: the drop removes its
-/// local registration, ignores both flags and the native contents checks, and
-/// does not remove tables from the remote system.
+/// local registration and bypasses the native contents checks and connector
+/// table enumeration and deletion, so `cascade` does not control that path.
+/// `delete_data` still selects whether HMS attempts its post-commit database
+/// directory cleanup: `false` skips that attempt, while `true` can trigger it
+/// after the metadata commit.
 ///
 /// ```
 /// use hive_metastore::DropDatabaseOptions;
@@ -49,12 +52,14 @@ impl DropDatabaseOptions {
         Self::default()
     }
 
-    /// Sets whether HMS requests cleanup of the dropped database's data files
-    /// under its data-deletion rules.
+    /// Sets whether to request cleanup of the dropped database's data files
+    /// under HMS data-deletion rules.
     ///
     /// This does not make a non-empty native drop valid; a native database must
     /// already be empty unless [`Self::cascade`] is enabled. It does not remove
-    /// tables, and HMS ignores it for a Hive 4 `REMOTE` database.
+    /// tables. For a Hive 4 `REMOTE` database, `false` skips HMS's post-commit
+    /// directory cleanup attempt, while `true` can trigger it after the
+    /// metadata commit.
     pub fn delete_data(mut self, delete_data: bool) -> Self {
         self.delete_data = delete_data;
         self
@@ -65,20 +70,20 @@ impl DropDatabaseOptions {
     ///
     /// Without this, a native database must already be empty. This does not
     /// promise deletion of physical files; use [`Self::delete_data`] to request
-    /// cleanup. HMS ignores it for a Hive 4 `REMOTE` database.
+    /// cleanup. For a Hive 4 `REMOTE` database this flag does not control the
+    /// drop, which bypasses the native contents checks and connector table
+    /// enumeration and deletion.
     pub fn cascade(mut self, cascade: bool) -> Self {
         self.cascade = cascade;
         self
     }
 
-    /// Returns whether HMS will request cleanup of the dropped database's data
-    /// files.
+    /// Returns the requested `delete_data` flag.
     pub fn is_delete_data(&self) -> bool {
         self.delete_data
     }
 
-    /// Returns whether HMS will drop the objects that remain along with the
-    /// database.
+    /// Returns the requested `cascade` flag.
     pub fn is_cascade(&self) -> bool {
         self.cascade
     }

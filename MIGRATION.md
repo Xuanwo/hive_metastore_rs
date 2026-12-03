@@ -410,19 +410,22 @@ client
     .await?;
 ```
 
-`delete_data` and `cascade` are independent. `delete_data(true)` requests
-data-file cleanup under HMS rules; it does not remove tables. `cascade(true)`
-lets HMS drop the remaining objects together with the database, without
-promising physical file deletion. For a native database without `cascade`, the
-database must already be empty: Hive rejects the drop when tables or
-functions remain, and Hive 4 also checks procedures and packages.
+For a native database, `delete_data` and `cascade` are independent.
+`delete_data(true)` requests data-file cleanup under HMS rules; it does not
+remove tables. `cascade(true)` lets HMS drop the remaining objects together
+with the database, without promising physical file deletion. For a native
+database without `cascade`, the database must already be empty: Hive rejects
+the drop when tables or functions remain, and Hive 4 also checks
+procedures and packages.
 `delete_data(true)` does not change that requirement. In Hive 4, a `REMOTE`
-database takes a separate path: the drop removes its local registration,
-ignores both flags and the native contents checks, and does not remove tables
-from the remote system. `Client::drop_database` and
-`CatalogClient::drop_database` take the same options; catalog routing is
-unchanged. `drop_table` keeps its single `delete_data` boolean because it has
-no second flag to confuse it with.
+database takes a separate path: the drop removes its local registration and
+bypasses the native contents checks and connector table enumeration and
+deletion, so `cascade` does not control that path. `delete_data` still selects
+whether HMS attempts its post-commit database directory cleanup: `false` skips
+that attempt, while `true` can trigger it after the metadata commit.
+`Client::drop_database` and `CatalogClient::drop_database` take the same
+options; catalog routing is unchanged. `drop_table` keeps its single
+`delete_data` boolean because it has no second flag to confuse it with.
 
 ## Catalog routing
 

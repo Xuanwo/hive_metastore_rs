@@ -105,8 +105,9 @@ async fn exercise(client: &Client, database_name: &str) -> Result<(), hive_metas
 /// Removes only objects this execution confirmed it created.
 ///
 /// `table_created` is false when table creation failed or never ran. In that
-/// case the database is dropped without `cascade`, so an unconfirmed table or
-/// another actor's object is never deleted.
+/// case the native database is dropped without `cascade`, so an unconfirmed
+/// table or another actor's object is never deleted. The drop requests
+/// data-file cleanup under HMS rules.
 async fn cleanup_created(
     client: &Client,
     database_name: &str,

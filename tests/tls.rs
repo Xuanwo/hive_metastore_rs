@@ -27,6 +27,9 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 
+// rustls deprecated the `ring` provider in 0.23.48 because *ring* has no
+// post-quantum key exchange. The in-process TLS tests accept that limit.
+#[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

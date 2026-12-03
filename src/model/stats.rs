@@ -830,8 +830,8 @@ impl ColumnStatisticsBuilder {
     }
 
     /// Replaces all column statistics objects.
-    pub fn stats(mut self, value: impl Into<Vec<ColumnStatisticsObj>>) -> Self {
-        self.value.stats_obj = value.into();
+    pub fn stats(mut self, value: impl IntoIterator<Item = ColumnStatisticsObj>) -> Self {
+        self.value.stats_obj = value.into_iter().collect();
         self
     }
 
@@ -886,12 +886,12 @@ impl TableStatsRequest {
     pub fn new(
         db_name: impl Into<String>,
         tbl_name: impl Into<String>,
-        col_names: impl Into<Vec<String>>,
+        col_names: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         Self {
             db_name: db_name.into(),
             tbl_name: tbl_name.into(),
-            col_names: col_names.into(),
+            col_names: col_names.into_iter().map(Into::into).collect(),
             ..Self::default()
         }
     }
@@ -937,9 +937,9 @@ thrift_struct! {
 
 impl TableStatsResult {
     /// Creates a result containing `table_stats`.
-    pub fn new(table_stats: impl Into<Vec<ColumnStatisticsObj>>) -> Self {
+    pub fn new(table_stats: impl IntoIterator<Item = ColumnStatisticsObj>) -> Self {
         Self {
-            table_stats: table_stats.into(),
+            table_stats: table_stats.into_iter().collect(),
             ..Self::default()
         }
     }
@@ -971,14 +971,14 @@ impl PartitionsStatsRequest {
     pub fn new(
         db_name: impl Into<String>,
         tbl_name: impl Into<String>,
-        col_names: impl Into<Vec<String>>,
-        part_names: impl Into<Vec<String>>,
+        col_names: impl IntoIterator<Item = impl Into<String>>,
+        part_names: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         Self {
             db_name: db_name.into(),
             tbl_name: tbl_name.into(),
-            col_names: col_names.into(),
-            part_names: part_names.into(),
+            col_names: col_names.into_iter().map(Into::into).collect(),
+            part_names: part_names.into_iter().map(Into::into).collect(),
             ..Self::default()
         }
     }
@@ -1018,9 +1018,19 @@ thrift_struct! {
 
 impl PartitionsStatsResult {
     /// Creates a result containing `part_stats`.
-    pub fn new(part_stats: impl Into<BTreeMap<String, Vec<ColumnStatisticsObj>>>) -> Self {
+    ///
+    /// Duplicate partition names are inserted in iteration order, so the last
+    /// value wins, matching map decoding.
+    pub fn new<K>(entries: impl IntoIterator<Item = (K, Vec<ColumnStatisticsObj>)>) -> Self
+    where
+        K: Into<String>,
+    {
+        let mut part_stats = BTreeMap::new();
+        for (partition, stats) in entries {
+            part_stats.insert(partition.into(), stats);
+        }
         Self {
-            part_stats: part_stats.into(),
+            part_stats,
             ..Self::default()
         }
     }
@@ -1058,9 +1068,9 @@ impl SetPartitionsStatsRequest {
     }
 
     /// Creates a request containing `stats`.
-    pub fn from_stats(stats: impl Into<Vec<ColumnStatistics>>) -> Self {
+    pub fn from_stats(stats: impl IntoIterator<Item = ColumnStatistics>) -> Self {
         Self {
-            col_stats: stats.into(),
+            col_stats: stats.into_iter().collect(),
             ..Self::default()
         }
     }

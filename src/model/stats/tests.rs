@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use crate::model::{
     BooleanColumnStatsData, ColumnStatistics, ColumnStatisticsData, ColumnStatisticsDataRef,
     ColumnStatisticsDesc, ColumnStatisticsObj, Date, DateColumnStatsData, Decimal,
@@ -176,7 +174,7 @@ async fn hive4_engine_and_compliance_presence_survive_roundtrip() {
 
 #[tokio::test]
 async fn table_and_partition_requests_keep_hive4_preconditions() {
-    let table = TableStatsRequest::new("analytics", "events", vec!["id".to_owned()])
+    let table = TableStatsRequest::new("analytics", "events", ["id"])
         .cat_name("hive")
         .valid_write_id_list("1:1:")
         .engine("spark")
@@ -184,15 +182,10 @@ async fn table_and_partition_requests_keep_hive4_preconditions() {
     let decoded: TableStatsRequest = decode(&encode(&table)).await;
     assert_eq!(decoded, table);
 
-    let partitions = PartitionsStatsRequest::new(
-        "analytics",
-        "events",
-        vec!["id".to_owned()],
-        vec!["dt=2026-12-02".to_owned()],
-    )
-    .cat_name("hive")
-    .valid_write_id_list("1:1:")
-    .engine("spark");
+    let partitions = PartitionsStatsRequest::new("analytics", "events", ["id"], ["dt=2026-12-02"])
+        .cat_name("hive")
+        .valid_write_id_list("1:1:")
+        .engine("spark");
     let decoded: PartitionsStatsRequest = decode(&encode(&partitions)).await;
     assert_eq!(decoded, partitions);
 
@@ -205,7 +198,7 @@ async fn table_and_partition_requests_keep_hive4_preconditions() {
     let decoded: SetPartitionsStatsRequest = decode(&encode(&update)).await;
     assert_eq!(decoded, update);
 
-    let result = TableStatsResult::new(vec![ColumnStatisticsObj::new(
+    let result = TableStatsResult::new([ColumnStatisticsObj::new(
         "id",
         "bigint",
         ColumnStatisticsData::long(LongColumnStatsData::new(0, 1)),
@@ -213,18 +206,49 @@ async fn table_and_partition_requests_keep_hive4_preconditions() {
     let decoded: TableStatsResult = decode(&encode(&result)).await;
     assert_eq!(decoded, result);
 
-    let mut part_stats = BTreeMap::new();
-    part_stats.insert(
-        "dt=2026-12-02".to_owned(),
+    let result = PartitionsStatsResult::new([(
+        "dt=2026-12-02",
         vec![ColumnStatisticsObj::new(
             "id",
             "bigint",
             ColumnStatisticsData::long(LongColumnStatsData::new(0, 1)),
         )],
-    );
-    let result = PartitionsStatsResult::new(part_stats);
+    )]);
     let decoded: PartitionsStatsResult = decode(&encode(&result)).await;
     assert_eq!(decoded, result);
+}
+
+#[test]
+fn statistics_model_builders_accept_iterators() {
+    let first = ColumnStatisticsObj::new(
+        "id",
+        "bigint",
+        ColumnStatisticsData::long(LongColumnStatsData::new(0, 1)),
+    );
+    let second = ColumnStatisticsObj::new(
+        "data",
+        "string",
+        ColumnStatisticsData::string(StringColumnStatsData::new(1, 1.0, 0, 1)),
+    );
+
+    let statistics = ColumnStatistics::builder(ColumnStatisticsDesc::table("analytics", "events"))
+        .stats([first.clone(), second.clone()])
+        .build();
+    assert_eq!(statistics.stats_obj, [first.clone(), second.clone()]);
+
+    let table_result = TableStatsResult::new([first.clone(), second.clone()]);
+    assert_eq!(table_result.table_stats, [first.clone(), second.clone()]);
+
+    let update = SetPartitionsStatsRequest::from_stats([statistics.clone()]);
+    assert_eq!(update.col_stats, [statistics]);
+
+    let partitions = PartitionsStatsResult::new([
+        ("dt=2026-12-02".to_owned(), Vec::new()),
+        ("dt=2026-12-02".to_owned(), vec![first]),
+        ("dt=2026-12-03".to_owned(), Vec::new()),
+    ]);
+    assert_eq!(partitions.part_stats.len(), 2);
+    assert_eq!(partitions.part_stats["dt=2026-12-02"].len(), 1);
 }
 
 #[tokio::test]

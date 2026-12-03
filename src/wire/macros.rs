@@ -424,6 +424,14 @@ macro_rules! thrift_union {
                 &self.unknown_fields
             }
 
+            /// Returns whether `(id, ty)` would decode as a known branch.
+            #[allow(dead_code)]
+            pub(crate) fn is_known_branch(id: i16, ty: $crate::wire::WireType) -> bool {
+                false $(
+                    || (id == $id && ty == <$ty as $crate::wire::ThriftValue>::WIRE_TYPE)
+                )*
+            }
+
             fn clear_known(&mut self) {
                 $(
                     self.$field = None;

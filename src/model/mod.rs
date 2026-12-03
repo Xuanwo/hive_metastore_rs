@@ -8,11 +8,13 @@
 //!
 //! # Field preservation
 //!
-//! Every model derives `Clone`, `Debug`, `PartialEq` and `Default`, except
-//! [`ColumnStatisticsData`]: that Thrift union holds exactly one branch and has
-//! no valid default value, so its branch fields are private and it is built
-//! and inspected through constructors and accessors instead. Fields are
-//! public so a caller can mutate an object read from HMS in place:
+//! Model structs derive `Clone`, `Debug`, `PartialEq` and `Default`, except
+//! the column-statistics pair [`ColumnStatisticsData`] and
+//! [`ColumnStatisticsObj`]: the union holds exactly one branch and has no valid
+//! default value, its branch fields are private, and the object's required
+//! `stats_data` field therefore has no default either. The union is built and
+//! inspected through constructors and accessors instead. Other models keep
+//! public fields so a caller can mutate an object read from HMS in place:
 //!
 //! ```no_run
 //! # async fn example(client: &hive_metastore::Client) -> Result<(), hive_metastore::Error> {

@@ -74,8 +74,9 @@ optional `hive_metastore_kerberos` companion crate.
   constructors, `as_*` read accessors, the borrowed `ColumnStatisticsDataRef`
   view, and `set_*` write accessors that replace the current branch. Its
   `serde` representation is a single branch key; an unknown wire branch
-  serializes as `{"unknown": {"id", "type", "value"}}`, and empty or
-  multi-branch maps are rejected.
+  serializes as `{"unknown": {"id", "type", "value"}}`, empty or
+  multi-branch maps are rejected, and an `unknown` entry is validated as a
+  complete payload for its declared wire type before it is accepted.
 - Catalog routing is explicit: `Client` addresses the server's default
   catalog, while `Client::catalog(name)` scopes database, table, partition,
   and statistics RPCs to one catalog. An omitted catalog and an explicit

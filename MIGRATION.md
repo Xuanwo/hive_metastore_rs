@@ -209,12 +209,12 @@ enforces the union invariant through its API instead of public fields.
   unencodable, so there is no default value. `ColumnStatisticsObj` loses
   `Default` with it.
 
-A read-only call that matches on the old public fields migrates to the typed
+A read-only call that used the 0.3 generated union enum migrates to the typed
 accessors:
 
 ```rust
-// 0.3
-if let Some(long) = &stat.stats_data.long_stats { ... }
+// 0.3 (generated ColumnStatisticsData enum)
+if let ColumnStatisticsData::LongStats(long) = &stat.stats_data { ... }
 
 // 0.4
 if let Some(long) = stat.stats_data.as_long() { ... }
@@ -232,7 +232,10 @@ branch key:
   name), as before;
 - an unknown branch retained from the wire serializes as
   `{"unknown": {"id": 99, "type": "struct", "value": [ ... ]}}`, where
-  `value` is the exact captured wire payload;
+  `value` is the exact captured wire payload. Deserialization validates the
+  payload as a complete value for the declared wire type using the default
+  wire budgets, and rejects an `unknown` entry whose field id and wire type
+  would read back as a known branch;
 - `{}` and maps with more than one branch key are rejected on deserialization,
   and `ColumnStatisticsObj` requires `stats_data` because no default union
   value exists.

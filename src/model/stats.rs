@@ -43,7 +43,9 @@
 //! Unknown fields and unknown [`ColumnStatisticsData`] branches are retained
 //! as exact wire bytes by the generated codecs. A statistics object read from
 //! a server that uses a newer branch can be written back without losing that
-//! branch.
+//! branch: re-encoding scans the retained value against the active wire
+//! budgets, and the serde `unknown` representation scans it against the
+//! default budgets when it is read.
 //!
 //! # RPC downgrade policy
 //!
@@ -375,7 +377,8 @@ thrift_union! {
     /// unknown branch has no known branch: every `as_*` accessor returns
     /// `None`, [`Self::view`] returns [`ColumnStatisticsDataRef::Unknown`],
     /// and the serde representation carries the retained branch under the
-    /// `unknown` key.
+    /// `unknown` key after validating its declared wire type and payload
+    /// against the default wire budgets.
     #[non_exhaustive]
     pub private union ColumnStatisticsData {
         1: optional boolean_stats: BooleanColumnStatsData,
@@ -416,8 +419,10 @@ pub enum ColumnStatisticsDataRef<'a> {
     Timestamp(&'a TimestampColumnStatsData),
     /// A branch this Hive 4.0.0 model does not know.
     ///
-    /// The exact wire bytes are retained and re-emitted by the Thrift codec,
-    /// and the serde representation carries them under the `unknown` key.
+    /// The exact wire bytes are retained and re-emitted by the Thrift codec.
+    /// The serde representation carries them under the `unknown` key after
+    /// validating the declared wire type and payload against the default wire
+    /// budgets.
     Unknown,
 }
 
@@ -1118,7 +1123,9 @@ impl SetPartitionsStatsResponse {
 /// branch is serialized as exactly one map entry under the `unknown` key,
 /// with the retained field id, wire type name, and value bytes. The value
 /// bytes are the payload captured by the Thrift decoder, without the field
-/// header.
+/// header. Deserialization validates the declared wire type and payload with
+/// the same scan applied when a retained value is re-encoded; the scan uses
+/// the default wire budgets because serde carries no client configuration.
 #[cfg(feature = "serde")]
 #[derive(::serde::Serialize)]
 struct UnknownUnionBranch<'a> {
@@ -1255,6 +1262,29 @@ impl<'de> ::serde::Deserialize<'de> for ColumnStatisticsData {
                                         wire.ty
                                     ))
                                 })?;
+                            // An unknown branch must stay unknown after a wire round
+                            // trip. A known branch id with its declared wire type
+                            // would read back as that known branch (or fail when the
+                            // payload does not decode as it), so reject it here.
+                            if ColumnStatisticsData::is_known_branch(wire.id, ty) {
+                                return Err(::serde::de::Error::custom(format_args!(
+                                    "unknown column-statistics branch uses field id {} with \
+                                     wire type {}, which reads back as a known branch",
+                                    wire.id, ty
+                                )));
+                            }
+                            // Validate the captured payload with the same wire scan
+                            // applied when a retained value is re-encoded: the value
+                            // must be complete, fit the default budgets, and contain
+                            // no trailing bytes. It is a field value inside the
+                            // union struct, so the scan starts at depth 1.
+                            crate::wire::check_preserved_value(
+                                ty,
+                                &wire.value,
+                                crate::wire::WireConfig::default(),
+                                1,
+                            )
+                            .map_err(::serde::de::Error::custom)?;
                             let mut unknown = UnknownFields::default();
                             unknown
                                 .insert(wire.id, ty, wire.value)
@@ -1352,7 +1382,11 @@ impl<'de> ::serde::Deserialize<'de> for ColumnStatisticsObj {
             }
         }
 
-        deserializer.deserialize_map(ColumnStatisticsObjVisitor)
+        deserializer.deserialize_struct(
+            "ColumnStatisticsObj",
+            &["col_name", "col_type", "stats_data"],
+            ColumnStatisticsObjVisitor,
+        )
     }
 }
 

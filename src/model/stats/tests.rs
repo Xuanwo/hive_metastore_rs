@@ -488,4 +488,93 @@ mod serde_representation {
             "unknown keys stay ignored like the derived impl"
         );
     }
+
+    #[test]
+    fn column_statistics_obj_round_trips_through_ron() {
+        let value = ColumnStatisticsObj::new(
+            "id",
+            "bigint",
+            ColumnStatisticsData::long(LongColumnStatsData::new(0, 1)),
+        );
+        let config = ron::ser::PrettyConfig::default().struct_names(true);
+        let encoded = ron::ser::to_string_pretty(&value, config).expect("serialize to RON");
+        assert!(
+            encoded.contains("ColumnStatisticsObj"),
+            "the RON form names the struct like the derived impl: {encoded}"
+        );
+        let decoded: ColumnStatisticsObj = ron::from_str(&encoded).expect("deserialize from RON");
+        assert_eq!(decoded, value);
+
+        let missing = ron::from_str::<ColumnStatisticsObj>(
+            r#"ColumnStatisticsObj(col_name: "id", col_type: "bigint")"#,
+        );
+        assert!(
+            missing.is_err(),
+            "RON deserialization requires stats_data as well"
+        );
+    }
+
+    #[test]
+    fn unknown_branches_are_validated_before_they_reach_the_wire() {
+        // Incomplete payload for the declared wire type.
+        for wire in [
+            r#"{"unknown": {"id": 99, "type": "i32", "value": [0, 0]}}"#,
+            // Trailing bytes after a complete value.
+            r#"{"unknown": {"id": 99, "type": "i32", "value": [0, 0, 0, 7, 0]}}"#,
+            // A string length longer than the payload.
+            r#"{"unknown": {"id": 99, "type": "string", "value": [0, 0, 0, 2, 65]}}"#,
+            // A list count the payload cannot satisfy.
+            r#"{"unknown": {"id": 99, "type": "list", "value": [8, 0, 0, 0, 2]}}"#,
+            // A map with an invalid element type.
+            r#"{"unknown": {"id": 99, "type": "map", "value": [0, 8, 0, 0, 0, 1]}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ColumnStatisticsData>(wire).is_err(),
+                "an invalid captured payload must be rejected: {wire}"
+            );
+        }
+
+        // A known field id with its branch wire type reads back as that known
+        // branch, so it is not a valid unknown branch. The payload itself is a
+        // well-formed empty struct and would pass the payload scan.
+        let known = r#"{"unknown": {"id": 1, "type": "struct", "value": [0]}}"#;
+        assert!(
+            serde_json::from_str::<ColumnStatisticsData>(known).is_err(),
+            "a known branch id with its branch wire type must not be accepted as unknown"
+        );
+    }
+
+    #[tokio::test]
+    async fn known_ids_with_a_different_wire_type_stay_unknown() {
+        // Field id 1 is the boolean branch id, but a string wire type does not
+        // match it, so the wire decoder keeps the field as the unknown branch.
+        let wire = r#"{"unknown": {"id": 1, "type": "string", "value": [0, 0, 0, 6, 102, 117, 116, 117, 114, 101]}}"#;
+        let branch: ColumnStatisticsData =
+            serde_json::from_str(wire).expect("deserialize unknown branch");
+        assert_eq!(branch.view(), ColumnStatisticsDataRef::Unknown);
+        assert_eq!(branch.unknown_fields().len(), 1);
+        assert_eq!(
+            branch.unknown_fields().get(1).unwrap().ty(),
+            WireType::String
+        );
+
+        // The wire round trip re-emits the branch verbatim and reads it back as
+        // the same unknown branch, not as the boolean branch at id 1.
+        let decoded: ColumnStatisticsData = decode(&encode(&branch)).await;
+        assert_eq!(decoded, branch);
+        assert_eq!(decoded.view(), ColumnStatisticsDataRef::Unknown);
+        let json = serde_json::to_value(&decoded).expect("serialize unknown branch");
+        assert_eq!(json["unknown"]["id"], 1);
+        assert_eq!(json["unknown"]["type"], "string");
+
+        // A serde-authored unknown branch with an unrecognised id round-trips
+        // through the wire as well.
+        let wire =
+            r#"{"unknown": {"id": 99, "type": "struct", "value": [8, 0, 1, 0, 0, 0, 7, 0]}}"#;
+        let branch: ColumnStatisticsData =
+            serde_json::from_str(wire).expect("deserialize unknown branch");
+        let decoded: ColumnStatisticsData = decode(&encode(&branch)).await;
+        assert_eq!(decoded, branch);
+        assert_eq!(decoded.view(), ColumnStatisticsDataRef::Unknown);
+    }
 }

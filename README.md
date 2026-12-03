@@ -54,7 +54,7 @@ client.alter_table("analytics", "events", &table).await?;
 # }
 ```
 
-Models follow the Hive 4.0.0 IDL and are `#[non_exhaustive]`. Known optional fields preserve `None` versus `Some(default)`, and fields this client does not model are retained as exact wire bytes across a read/modify/write cycle. Map and set fields use `std::collections::BTreeMap` and `BTreeSet`; Thrift `binary` fields use `Vec<u8>`, while a Thrift `list<byte>` remains `Vec<i8>`.
+Models follow the Hive 4.0.0 IDL and are `#[non_exhaustive]`. Known optional fields preserve `None` versus `Some(default)`, and fields this client does not model are retained as exact wire bytes across a read/modify/write cycle. `Database::builder` omits the location URI unless `.location_uri(...)` is called, so HMS chooses the database location. Map and set fields use `std::collections::BTreeMap` and `BTreeSet`; Thrift `binary` fields use `Vec<u8>`, while a Thrift `list<byte>` remains `Vec<i8>`.
 
 ## Domains
 

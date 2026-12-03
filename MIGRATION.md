@@ -125,7 +125,7 @@ that IDL-required fields are plain values and IDL-optional fields are `Option`.
 | 0.3 | 0.4 |
 | --- | --- |
 | `Database.name: Option<FastStr>` | `Database.name: String` |
-| `Database.location_uri: Option<FastStr>` | `Database.location_uri: String` |
+| `Database.location_uri: Option<FastStr>` | `Database.location_uri: Option<String>` |
 | `Database.parameters: Option<AHashMap<FastStr, FastStr>>` | `Database.parameters: BTreeMap<String, String>` |
 | `Table.table_name: Option<FastStr>` | `Table.table_name: String` |
 | `FieldSchema.r#type: Option<FastStr>` | `FieldSchema.field_type: String` |
@@ -169,19 +169,21 @@ as exact wire bytes. An edit therefore does not drop metadata written by a
 newer Hive release. Known optional fields distinguish absent from explicitly
 encoded default values.
 
-### Database location is required
+### Database location is optional
 
-`Database.location_uri` is a required IDL field and is a `String` in 0.4. It
-was optional in the generated 0.3 model. The client does not synthesize a
-location: Hive 3.1.3 rejects an empty value on `create_database` with
-`Can not create a Path from an empty string`. Supply an explicit location when
-the old code left it unset.
+`Database.location_uri` uses Thrift's default requiredness and is an
+`Option<String>` in 0.4. `None` omits field 3 and lets HMS choose the database
+location; `Some(uri)` sends that exact URI. An explicitly empty string stays an
+explicitly empty value and is not treated as absence: Hive 3.1.3 rejects it on
+`create_database` with `Can not create a Path from an empty string`.
 
-The migrated `iceberg-catalog-hms` downstream uses
-`<configured object-store URI>/<namespace>.db` when its own configuration has no
-namespace location, matching Iceberg Java's `databaseLocation`. That is a
-downstream application policy, not a Hive default; an explicitly configured
-location is preserved. The HMS client itself never chooses a location.
+Hive 3.1.3 and 4.0.0 accept an omitted location and return the server-selected
+root (the warehouse or catalog location) on read-back. The client never
+substitutes a location or rewrites an explicitly supplied URI. A downstream
+that needs its own layout can still set `location_uri`; the migrated
+`iceberg-catalog-hms` no longer has to synthesize
+`<configured object-store URI>/<namespace>.db` when its configuration has no
+namespace location.
 
 ## RPC signatures and return values
 

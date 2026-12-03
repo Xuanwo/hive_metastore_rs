@@ -52,8 +52,11 @@ Pinned images:
 seconds, so lock heartbeat expiry is observable in bounded time. It also adds
 the version-specific `AcidHouseKeeperService` to `metastore.task.threads.always`
 for Hive 4.0.0, where the standalone image does not start the remote task list
-by default. All full-scope matrix rows export the same short timeout. Lock
-scenarios live in `tests/behavior/lock.rs` and the `tests/behavior_lock.rs`
+by default. On every Hive version it points
+`hive.metastore.warehouse.dir` at `/tmp/hms-behavior-warehouse`, so a
+database created without an explicit location lands on a writable
+server-selected root. All full-scope matrix rows export the same short timeout.
+Lock scenarios live in `tests/behavior/lock.rs` and the `tests/behavior_lock.rs`
 target and use the same harness:
 
 ```rust
@@ -66,7 +69,9 @@ mod lock;
 ## Coverage
 
 - Database create/get/list/alter/drop and `NoSuchObjectException` /
-  `AlreadyExistsException` behavior.
+  `AlreadyExistsException` behavior. On Hive 3.1.3 and 4.0.0, a database
+  created without `location_uri` reads back the server-selected location, and
+  an explicit URI is preserved across create, read, and alter.
 - Table create/get/list/get-by-name/alter/drop/rename, with `get_table`
   backed by `get_table_req`; dropping a missing table maps
   `NoSuchObjectException`.

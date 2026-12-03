@@ -53,6 +53,9 @@ optional `hive_metastore_kerberos` companion crate.
 - Models use `std::collections::{BTreeMap, BTreeSet}` and Thrift `binary`
   fields use `Vec<u8>`; `serde` follows the modelled Rust representation rather
   than the Thrift wire form.
+- `Database.location_uri` is `Option<String>`. `None` omits the field so HMS
+  chooses the database location, while `Some(uri)` preserves an explicit value,
+  including an explicitly empty string.
 - Catalog routing is explicit: `Client` addresses the server's default
   catalog, while `Client::catalog(name)` scopes database, table, partition,
   and statistics RPCs to one catalog. An omitted catalog and an explicit

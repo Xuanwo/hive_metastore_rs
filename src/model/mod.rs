@@ -38,6 +38,10 @@
 //! during a parameter-only edit. Fields that HMS always populates and requires
 //! semantically still decode to their default value when absent.
 //!
+//! [`Database::location_uri`] is also `Option` because default requiredness
+//! allows it to be absent. `None` omits the field and lets the server or catalog
+//! choose the database location; `Some("")` remains an explicit empty value.
+//!
 //! Models are `#[non_exhaustive]`, so downstream code constructs them through
 //! `Default` or the `builder()` helpers on [`Catalog`], [`Database`], [`Table`],
 //! [`StorageDescriptor`], [`Partition`], and [`AlterTableRequest`], then mutates

@@ -179,6 +179,112 @@ async fn database_crud_against_real_hms() {
     );
 }
 
+/// Hive 3.1.3 and 4.0.0 choose a database location when field 3 is omitted.
+/// An explicit URI is preserved across create, read, and alter.
+#[tokio::test]
+async fn database_location_uri_is_optional_against_real_hms() {
+    let Some(config) = Config::from_env() else {
+        return;
+    };
+    if !config.supports_catalogs() {
+        return;
+    }
+    if !config.require_capability("database_crud") {
+        return;
+    }
+
+    let client = config.client();
+
+    let default_name = unique_name("db_location_default");
+    let default_database = Database::builder(default_name.clone())
+        .description("location omitted")
+        .parameter("hmrs.location", "omitted")
+        .build();
+    assert_eq!(default_database.location_uri, None);
+    client
+        .create_database(&default_database)
+        .await
+        .expect("create database without a location");
+    let read = client
+        .get_database(&default_name)
+        .await
+        .expect("read database without a location");
+    let selected_location = read
+        .location_uri
+        .clone()
+        .expect("HMS must select a location when field 3 is omitted");
+    assert!(!selected_location.is_empty());
+
+    let mut mutated = read;
+    mutated
+        .parameters
+        .insert("hmrs.mutated".to_owned(), "yes".to_owned());
+    client
+        .alter_database(&default_name, &mutated)
+        .await
+        .expect("alter database without a location");
+    let altered = client
+        .get_database(&default_name)
+        .await
+        .expect("read altered database without a location");
+    assert_eq!(
+        altered.location_uri.as_deref(),
+        Some(selected_location.as_str())
+    );
+    assert_eq!(
+        altered.parameters.get("hmrs.mutated"),
+        Some(&"yes".to_owned())
+    );
+    client
+        .drop_database(&default_name, false, true)
+        .await
+        .expect("drop database without a location");
+
+    let explicit_name = unique_name("db_location_explicit");
+    let explicit_location = format!("file:/tmp/hive_metastore_rs/{explicit_name}");
+    let explicit_database = Database::builder(explicit_name.clone())
+        .description("location explicit")
+        .location_uri(explicit_location.clone())
+        .build();
+    client
+        .create_database(&explicit_database)
+        .await
+        .expect("create database with an explicit location");
+    let read = client
+        .get_database(&explicit_name)
+        .await
+        .expect("read database with an explicit location");
+    assert_eq!(
+        read.location_uri.as_deref(),
+        Some(explicit_location.as_str())
+    );
+
+    let mut mutated = read;
+    mutated
+        .parameters
+        .insert("hmrs.mutated".to_owned(), "yes".to_owned());
+    client
+        .alter_database(&explicit_name, &mutated)
+        .await
+        .expect("alter database with an explicit location");
+    let altered = client
+        .get_database(&explicit_name)
+        .await
+        .expect("read altered database with an explicit location");
+    assert_eq!(
+        altered.location_uri.as_deref(),
+        Some(explicit_location.as_str())
+    );
+    assert_eq!(
+        altered.parameters.get("hmrs.mutated"),
+        Some(&"yes".to_owned())
+    );
+    client
+        .drop_database(&explicit_name, false, true)
+        .await
+        .expect("drop database with an explicit location");
+}
+
 async fn table_crud_workflow(config: Config) {
     let database = TestDatabase::create(&config, "table")
         .await

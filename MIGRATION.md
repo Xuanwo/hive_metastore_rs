@@ -88,6 +88,10 @@ list, and `uris` appends an iterator of those strings. `endpoint` and
 `endpoints` accept already-parsed `Endpoint` values. Endpoints are tried in
 the order supplied; a clone shares the same endpoints and pool.
 
+The transport builder follows the same naming rule: `TransportConfig::builder()`
+returns a `TransportConfigBuilder`. Code that names the builder type explicitly
+uses that name.
+
 The 0.3 builder took a `SocketAddr`, so configuration often stored a bare
 `host:port`. Prefix the scheme while normalizing, keep the configured order,
 and do not sort the list. The client removes duplicate endpoints while keeping
@@ -156,6 +160,20 @@ Fields defined by the pinned IDL but not modelled by this client are retained
 as exact wire bytes. An edit therefore does not drop metadata written by a
 newer Hive release. Known optional fields distinguish absent from explicitly
 encoded default values.
+
+### Builder conventions
+
+Every public builder is `Clone` and named `<Model>Builder`. Optional fields
+use one convention: a setter takes the value and stores it, and a matching
+`clear_<field>` method removes it. `AlterTableRequestBuilder` follows the same
+rule; the affected setters changed from `impl Into<Option<T>>` to `impl
+Into<T>`:
+
+| Builder method | 0.4 setter | Clear with |
+| --- | --- | --- |
+| `cat_name` | `cat_name(impl Into<String>)` | `clear_cat_name()` |
+| `environment_context` | `environment_context(impl Into<EnvironmentContext>)` | `clear_environment_context()` |
+| `processor_capabilities` | `processor_capabilities(impl Into<Vec<String>>)` | `clear_processor_capabilities()` |
 
 ### Database location is required
 
@@ -255,7 +273,10 @@ dialing instead of deferring to the first RPC: a transport that selects
 `ConfigError::SaslWithFramedTransport`, zero SASL limits fail with
 `ConfigError::ZeroMaxFrameSize`, `set_ugi` with SASL fails with
 `ConfigError::UgiWithSasl`, and a mechanism that requires TLS without a TLS
-transport fails with `ConfigError::SaslRequiresTls`.
+transport fails with `ConfigError::SaslRequiresTls`. Invalid TLS roots, PLAIN
+credentials, and SASL mechanism names are also rejected before dialing instead
+of on the first RPC. `Transport` and `SaslTransport` apply the same static
+checks when used directly.
 
 Per-message wire resource budgets are configurable through
 `ClientBuilder::wire_limits` and `WireLimits`; the defaults are unchanged.

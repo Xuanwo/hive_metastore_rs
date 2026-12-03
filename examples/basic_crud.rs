@@ -12,8 +12,8 @@
 //! database and table that this execution successfully created. If a create
 //! returns `AlreadyExistsException`, the example leaves the object alone. If a
 //! create returns `UncertainOutcome`, the example does not guess whether the
-//! object exists; the unconfirmed object is left for inspection. A database
-//! confirmed earlier can still be removed without cascade.
+//! object exists; the unconfirmed object is left for inspection. A native
+//! database confirmed earlier can still be removed without cascade.
 
 use std::env;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -101,8 +101,9 @@ async fn exercise(client: &Client, database_name: &str) -> Result<(), hive_metas
 /// Removes only objects this execution confirmed it created.
 ///
 /// `table_created` is false when table creation failed or never ran. In that
-/// case the database is dropped without `cascade`, so an unconfirmed table or
-/// another actor's object is never deleted. A failed cleanup is reported and
+/// case the native database is dropped without `cascade`, so an unconfirmed
+/// table or another actor's object is never deleted. The drop requests
+/// data-file cleanup under HMS rules. A failed cleanup is reported and
 /// left for the operator; it is never retried blindly.
 async fn cleanup_created(
     client: &Client,

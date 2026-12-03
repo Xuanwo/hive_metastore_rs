@@ -370,34 +370,62 @@ Methods that create or alter objects take a reference to the typed model:
 
 0.4 replaces the two adjacent positional booleans of `drop_database` with
 `DropDatabaseOptions`. Both flags default to `false`, and each setter changes
-only its own flag:
+only its own flag. Choose one of the following calls; each starts from a
+database that still exists. The first two calls require an empty native
+database; a Hive 4 `REMOTE` database follows the separate behavior described
+below.
+
+Drop an empty native database without requesting file cleanup:
 
 ```rust
 use hive_metastore::DropDatabaseOptions;
 
-// Drop an empty database and keep its data files.
 client
     .drop_database("analytics", DropDatabaseOptions::new())
     .await?;
+```
 
-// Delete the database data files without dropping tables.
+Request cleanup of the database data files under HMS rules. `delete_data(true)`
+alone still requires an empty native database; it does not remove tables:
+
+```rust
+use hive_metastore::DropDatabaseOptions;
+
 client
     .drop_database(
         "analytics",
         DropDatabaseOptions::new().delete_data(true),
     )
     .await?;
+```
 
-// Drop the remaining tables and keep the data files.
+Drop the database itself along with any remaining objects; this does not
+promise that their physical files are deleted:
+
+```rust
+use hive_metastore::DropDatabaseOptions;
+
 client
     .drop_database("analytics", DropDatabaseOptions::new().cascade(true))
     .await?;
 ```
 
-`delete_data` and `cascade` are independent. `Client::drop_database` and
-`CatalogClient::drop_database` take the same options; catalog routing is
-unchanged. `drop_table` keeps its single `delete_data` boolean because it has
-no second flag to confuse it with.
+For a native database, `delete_data` and `cascade` are independent.
+`delete_data(true)` requests data-file cleanup under HMS rules; it does not
+remove tables. `cascade(true)` lets HMS drop the remaining objects together
+with the database, without promising physical file deletion. For a native
+database without `cascade`, the database must already be empty: Hive rejects
+the drop when tables or functions remain, and Hive 4 also checks
+procedures and packages.
+`delete_data(true)` does not change that requirement. In Hive 4, a `REMOTE`
+database takes a separate path: the drop removes its local registration and
+bypasses the native contents checks and connector table enumeration and
+deletion, so `cascade` does not control that path. `delete_data` still selects
+whether HMS attempts its post-commit database directory cleanup: `false` skips
+that attempt, while `true` can trigger it after the metadata commit.
+`Client::drop_database` and `CatalogClient::drop_database` take the same
+options; catalog routing is unchanged. `drop_table` keeps its single
+`delete_data` boolean because it has no second flag to confuse it with.
 
 ## Catalog routing
 
@@ -519,12 +547,16 @@ let sasl = SaslConfig::new(
 ```
 
 `KerberosMechanism::with_qop_policy` and `KerberosMechanism::qop_policy` are not
-part of 0.4. Custom `SaslMechanismFactory` implementations now implement
+part of 0.4. Custom `SaslMechanismFactory` implementations must update existing
+`validate_config` and `create_session` overrides to the new signatures:
 `validate_config(&self, QopPolicy)` and
-`create_session(&self, &SaslSessionContext<'_>)`; the context carries the
-endpoint host and the same configured policy. PLAIN rejects a policy stronger
-than `auth` before dialing, and the Kerberos companion rejects malformed local
-service-principal and credential configuration when the client is built.
+`create_session(&self, &SaslSessionContext<'_>)`. `validate_config` has a
+default that accepts every configuration, so override it when the mechanism
+has statically checkable inputs and keep those checks before dialing. The
+context carries the endpoint host and the same configured policy. PLAIN rejects
+a policy stronger than `auth` before dialing, and the Kerberos companion
+rejects malformed local service-principal and credential configuration when
+the client is built.
 
 `set_ugi` is a client-level identity, not a per-call argument:
 

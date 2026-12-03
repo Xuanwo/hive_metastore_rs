@@ -243,6 +243,13 @@ impl Client {
 
     /// Drops a database from the server's default catalog.
     ///
+    /// For a native database, `delete_data` requests data-file cleanup under
+    /// HMS rules and does not remove tables; without `cascade`, the database
+    /// must already be empty. A Hive 4 `REMOTE` database drops its local
+    /// registration and bypasses the native contents checks and connector
+    /// table enumeration and deletion, so `cascade` does not control that path.
+    /// For `REMOTE`, `delete_data = false` skips HMS's post-commit directory
+    /// cleanup attempt, while `true` can trigger it after the metadata commit.
     /// `options` sets the independent `delete_data` and `cascade` flags; both
     /// default to `false`. See [`DropDatabaseOptions`].
     pub async fn drop_database(&self, name: &str, options: DropDatabaseOptions) -> Result<()> {
@@ -328,6 +335,13 @@ impl CatalogClient {
 
     /// Drops a database from this handle's catalog.
     ///
+    /// For a native database, `delete_data` requests data-file cleanup under
+    /// HMS rules and does not remove tables; without `cascade`, the database
+    /// must already be empty. A Hive 4 `REMOTE` database drops its local
+    /// registration and bypasses the native contents checks and connector
+    /// table enumeration and deletion, so `cascade` does not control that path.
+    /// For `REMOTE`, `delete_data = false` skips HMS's post-commit directory
+    /// cleanup attempt, while `true` can trigger it after the metadata commit.
     /// `options` sets the independent `delete_data` and `cascade` flags; both
     /// default to `false`. See [`DropDatabaseOptions`].
     pub async fn drop_database(&self, name: &str, options: DropDatabaseOptions) -> Result<()> {

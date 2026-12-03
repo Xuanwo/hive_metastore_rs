@@ -169,6 +169,32 @@ local_archive="$work/${name}-${version}.crate"
 make_archive "$local_archive" "$tag_sha" false
 local_sha="$(sha256sum "$local_archive" | awk '{print $1}')"
 
+companion="hive_metastore_kerberos"
+companion_archive="$work/${companion}-${version}.crate"
+make_companion_archive() {
+    local path=$1 sha=$2 dirty=$3 lock=${4:-"companion lock"}
+    local dir="$work/companion-work/${companion}-${version}"
+    rm -rf "$work/companion-work"
+    mkdir -p "$dir/src"
+    printf '{"git":{"sha1":"%s","dirty":%s},"pkg":{"name":"%s"},"path_in_vcs":""}\n' \
+        "$sha" "$dirty" "$companion" >"$dir/.cargo_vcs_info.json"
+    printf '[package]\nname = "%s"\nversion = "%s"\n' "$companion" "$version" \
+        >"$dir/Cargo.toml"
+    cp "$root/hive_metastore_kerberos/Cargo.toml" "$dir/Cargo.toml.orig"
+    cp "$root/hive_metastore_kerberos/README.md" "$dir/README.md"
+    cp "$root/hive_metastore_kerberos/src/lib.rs" "$dir/src/lib.rs"
+    printf '%s\n' "$lock" >"$dir/Cargo.lock"
+    tar -czf "$path" -C "$work/companion-work" "${companion}-${version}"
+}
+make_companion_archive "$companion_archive" "$tag_sha" false
+companion_sha="$(sha256sum "$companion_archive" | awk '{print $1}')"
+companion_index_published="$work/companion-index-published"
+printf '{"name":"%s","vers":"%s","deps":[],"cksum":"%s","features":{},"yanked":false}\n' \
+    "$companion" "$version" "$companion_sha" >"$companion_index_published"
+companion_index_other="$work/companion-index-other"
+printf '{"name":"%s","vers":"0.3.0","deps":[],"cksum":"00","features":{},"yanked":false}\n' \
+    "$companion" >"$companion_index_other"
+
 index_published="$work/index-published"
 printf '{"name":"%s","vers":"%s","deps":[],"cksum":"%s","features":{},"yanked":false}\n' \
     "$name" "$version" "$local_sha" >"$index_published"
@@ -245,22 +271,23 @@ test_require_crate() {
 test_preflight_companion() {
     local rc=0
     set +e
-    ( FAKE_INDEX_STATUS=404 preflight_companion ) 2>"$work/preflight.err"
+    ( FAKE_INDEX_STATUS=404 preflight_companion "$version" ) 2>"$work/preflight.err"
     rc=$?
     set -e
     [ "$rc" -eq 1 ] || fail "missing companion preflight returned $rc, expected 1"
-    assert_contains "$(cat "$work/preflight.err")" "stopping before any core upload"
-    assert_contains "$(cat "$work/preflight.err")" "hive_metastore before hive_metastore_kerberos"
+    assert_contains "$(cat "$work/preflight.err")" "hive_metastore ${version} is published"
+    assert_contains "$(cat "$work/preflight.err")" "stopping before companion OIDC"
+    assert_contains "$(cat "$work/preflight.err")" "outside this workflow"
 
     rc=0
     set +e
-    ( FAKE_INDEX_STATUS=503 preflight_companion ) 2>"$work/preflight-transient.err"
+    ( FAKE_INDEX_STATUS=503 preflight_companion "$version" ) 2>"$work/preflight-transient.err"
     rc=$?
     set -e
     [ "$rc" -eq 1 ] || fail "transient companion preflight returned $rc, expected 1"
-    assert_contains "$(cat "$work/preflight-transient.err")" "refusing to publish the core crate"
+    assert_contains "$(cat "$work/preflight-transient.err")" "refusing to continue to companion OIDC"
 
-    ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" preflight_companion )
+    ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" preflight_companion "$version" )
 }
 
 test_decide() {
@@ -420,17 +447,14 @@ test_await_index() {
 }
 
 test_workflow_order() {
-    local block preflight publish
+    local block wait_line guard_line publish_line release_verify release_publish
     block="$(awk '
         /^  publish-core:/ { inside=1; next }
         /^  [A-Za-z0-9_-]+:/ { if (inside) exit }
         inside { print }
     ' "$root/.github/workflows/publish.yml")"
-    preflight="$(grep -n 'Require the companion to be bootstrapped before any core upload' \
-        <<<"$block" | cut -d: -f1 || true)"
-    publish="$(grep -n 'Publish hive_metastore$' <<<"$block" | cut -d: -f1 || true)"
-    [ -n "$preflight" ] && [ -n "$publish" ] && [ "$preflight" -lt "$publish" ] || \
-        fail "companion preflight does not precede the core publish"
+    ! grep -q 'preflight-companion' <<<"$block" || \
+        fail "core job still blocks on the companion before core upload"
     grep -q "if: steps.core.outputs.state == 'absent'" <<<"$block" || \
         fail "core publish is not gated on the absent state"
 
@@ -439,11 +463,26 @@ test_workflow_order() {
         /^  [A-Za-z0-9_-]+:/ { if (inside) exit }
         inside { print }
     ' "$root/.github/workflows/publish.yml")"
+    wait_line="$(grep -n 'Wait for the exact core version' <<<"$block" | cut -d: -f1 || true)"
+    guard_line="$(grep -n 'Require the companion to be bootstrapped before companion OIDC' \
+        <<<"$block" | cut -d: -f1 || true)"
+    publish_line="$(grep -n 'Publish hive_metastore_kerberos' <<<"$block" | cut -d: -f1 || true)"
+    [ -n "$wait_line" ] && [ -n "$guard_line" ] && [ -n "$publish_line" ] && \
+        [ "$wait_line" -lt "$guard_line" ] && [ "$guard_line" -lt "$publish_line" ] || \
+        fail "companion guard is not between the core index wait and companion publish"
     grep -q "if: steps.companion.outputs.state == 'absent'" <<<"$block" || \
         fail "companion publish is not gated on the absent state"
-    grep -q 'await-index' <<<"$block" || fail "companion job does not await the index"
-    grep -q 'release.sh decide hive_metastore_kerberos' <<<"$block" || \
-        fail "companion job does not verify a published version"
+
+    block="$(awk '
+        /^  github-release:/ { inside=1; next }
+        /^  [A-Za-z0-9_-]+:/ { if (inside) exit }
+        inside { print }
+    ' "$root/.github/workflows/publish.yml")"
+    release_verify="$(grep -n 'verify-published hive_metastore' <<<"$block" | head -n1 | cut -d: -f1 || true)"
+    release_publish="$(grep -n 'Verify or publish the GitHub release' <<<"$block" | cut -d: -f1 || true)"
+    [ -n "$release_verify" ] && [ -n "$release_publish" ] && \
+        [ "$release_verify" -lt "$release_publish" ] || \
+        fail "GitHub release is not gated on verified published archives"
 
     grep -q 'cargo test --doc --workspace --all-features' "$root/.github/workflows/ci.yml" || \
         fail "CI does not run README doctests"
@@ -451,6 +490,43 @@ test_workflow_order() {
         fail "RELEASING does not document cargo package --workspace"
     grep -q 'Verify package provenance' "$root/.github/workflows/ci.yml" || \
         fail "CI does not verify package provenance"
+}
+
+test_first_publish_sequence() {
+    local state rc=0
+
+    # First tag run: core is absent and is published once; the companion is
+    # missing, so the controlled stop happens before companion OIDC.
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_absent" \
+        state="$(version_state "$name" "$version")"
+    assert_eq "$state" absent
+    set +e
+    ( FAKE_INDEX_STATUS=404 preflight_companion "$version" ) 2>"$work/first-stop.err"
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "first publish controlled stop returned $rc, expected 1"
+    assert_contains "$(cat "$work/first-stop.err")" "stopping before companion OIDC"
+
+    # Same tag after the external first companion publication: both archives
+    # verify, so a re-run skips both uploads.
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_published" \
+        state="$(decide_version "$name" "$version" "$tag_sha")"
+    assert_eq "$state" published
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$companion_index_published" \
+        FAKE_ARCHIVE="$companion_archive" \
+        state="$(decide_version "$companion" "$version" "$tag_sha")"
+    assert_eq "$state" published
+
+    # Subsequent release path: both versions are absent, the companion crate
+    # record exists, and the companion guard passes for normal OIDC publish.
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$index_absent" \
+        state="$(decide_version "$name" "$version" "$tag_sha")"
+    assert_eq "$state" absent
+    ( FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$companion_index_other" \
+        preflight_companion "$version" )
+    FAKE_INDEX_STATUS=200 FAKE_INDEX_BODY="$companion_index_other" \
+        state="$(decide_version "$companion" "$version" "$tag_sha")"
+    assert_eq "$state" absent
 }
 
 test_github_release() {
@@ -533,6 +609,7 @@ test_published_mismatch
 test_download_retry
 test_await_index
 test_workflow_order
+test_first_publish_sequence
 test_github_release
 test_check_tag
 

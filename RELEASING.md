@@ -29,24 +29,30 @@ environment. The repository-side identity is:
 
 Verify the `hive_metastore` entry under the crate's
 **Settings → Trusted Publishing** page before tagging. The
-`hive_metastore_kerberos` entry can be added only after its separate first
-publication is approved and completed. The `release` environment exists in the
+`hive_metastore_kerberos` entry can be added only after its first publication
+is completed. The `release` environment exists in the
 GitHub repository; the environment name is part of the token exchange check.
 
-## First publication is pending
+## First 0.4.0 publication sequence
 
-`hive_metastore_kerberos` has no crates.io record. crates.io requires an
-initial publication with an API token before trusted publishing can be
-configured for it. That first publication is a separate maintainer decision;
-this repository does not automate it, add a token path, or assume a local
-token.
+The approved first-release sequence is:
 
-Until that decision is made and the companion exists, the tag workflow stops
-before any core upload. Any approved bootstrap must preserve dependency order:
-`hive_metastore` must be available before `hive_metastore_kerberos`. After the
-companion exists and its trusted publisher is configured for
-`Xuanwo/hive_metastore_rs` / `publish.yml` / `release`, later releases use the
-tag workflow and its short-lived OIDC token for both crates.
+1. Push the `v0.4.0` tag. The tag workflow verifies both packages and
+   publishes `hive_metastore` with its existing trusted publisher.
+2. After the core version is visible in the crates.io index, the workflow
+   stops before companion OIDC when `hive_metastore_kerberos` has no crates.io
+   record.
+3. Publish the first `hive_metastore_kerberos 0.4.0` from the same tag outside
+   this workflow. crates.io requires this initial publication with an API
+   token before trusted publishing can be configured for the companion.
+4. Configure the companion trusted publisher for
+   `Xuanwo/hive_metastore_rs` / `publish.yml` / `release`.
+5. Re-run the same tag workflow. Both versions are already published; the
+   workflow verifies their archive identities and creates the GitHub release.
+
+Subsequent releases use the tag workflow with OIDC for both crates. No token
+fallback, repository secret, or local credential is added to the workflow; the
+first companion publication happens outside it.
 
 ## Publication order and registry propagation
 
@@ -57,10 +63,10 @@ publishing the companion. Do not use a workspace `cargo info` result as proof:
 a local path package can satisfy that lookup before the registry has the
 version.
 
-The publish job also stops before any core upload when
-`hive_metastore_kerberos` has no crates.io record. That is the first-publication
-bootstrap case above; the workflow does not add a token fallback or choose a
-bootstrap policy.
+When the companion has no crates.io record, the workflow stops after the core
+upload and index wait, before any companion OIDC request. That is the
+controlled stop for step 3 above. A true 404 produces the controlled stop; a
+transient, unreadable, or incomplete index response fails the run instead.
 
 ## Package and rerun checks
 

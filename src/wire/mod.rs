@@ -72,6 +72,7 @@ mod config;
 mod error;
 mod macros;
 mod message;
+mod raw;
 mod reader;
 mod types;
 mod unknown;

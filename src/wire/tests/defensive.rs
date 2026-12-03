@@ -470,3 +470,96 @@ fn encode_depth_budget_counts_structs_and_containers() {
     encode_error(&depth_fixture(None, Some(vec![inner])), three_scopes)
         .expect("a struct, its list, and an element fit three scopes");
 }
+
+#[tokio::test]
+async fn composite_field_span_respects_the_field_byte_budget() {
+    let inner = Inner {
+        name: "x".repeat(20),
+        value: None,
+        flag: None,
+        unknown_fields: Default::default(),
+    };
+    let outer = depth_fixture(Some(inner), None);
+    let encoded = encode(&outer);
+
+    let mut limited = config();
+    limited.max_field_bytes = 24;
+    let error = encode_error(&outer, limited).unwrap_err();
+    assert!(matches!(
+        error,
+        WireError::FieldBytesLimitExceeded { limit: 24 }
+    ));
+
+    let error = try_decode_with::<Outer>(&encoded, limited)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        WireError::FieldBytesLimitExceeded { limit: 24 }
+    ));
+
+    let mut exact = config();
+    exact.max_field_bytes = 28;
+    encode_error(&outer, exact).expect("the complete composite field fits exactly");
+}
+
+async fn preserved_value_message(ty: WireType, value: &[u8]) -> Vec<u8> {
+    let mut body = TBinaryEncoder::new(config());
+    body.field_begin(WireType::String, 1).unwrap();
+    body.write_string("outer").unwrap();
+    body.field_begin(ty, 99).unwrap();
+    body.write_bytes(value).unwrap();
+    body.field_stop().unwrap();
+    body.into_bytes()
+}
+
+#[tokio::test]
+async fn preserved_container_is_checked_when_re_encoded() {
+    let mut value = TBinaryEncoder::new(config());
+    value.list_begin(WireType::I32, 5).unwrap();
+    for item in 0..5 {
+        value.write_i32(item).unwrap();
+    }
+    value.list_end();
+    let raw = value.into_bytes();
+    let bytes = preserved_value_message(WireType::List, &raw).await;
+    let outer: Outer = decode(&bytes).await;
+
+    encode(&outer);
+
+    let mut tight = config();
+    tight.max_container_len = 2;
+    let error = encode_error(&outer, tight).unwrap_err();
+    assert!(matches!(
+        error,
+        WireError::ContainerLengthLimitExceeded { limit: 2 }
+    ));
+}
+
+#[tokio::test]
+async fn preserved_nesting_is_checked_when_re_encoded() {
+    let mut inner = TBinaryEncoder::new(config());
+    inner.field_begin(WireType::I32, 1).unwrap();
+    inner.write_i32(1).unwrap();
+    inner.field_stop().unwrap();
+    let inner = inner.into_bytes();
+
+    let mut value = TBinaryEncoder::new(config());
+    value.field_begin(WireType::Struct, 1).unwrap();
+    value.write_bytes(&inner).unwrap();
+    value.field_stop().unwrap();
+    let raw = value.into_bytes();
+    let bytes = preserved_value_message(WireType::Struct, &raw).await;
+    let outer: Outer = decode(&bytes).await;
+
+    encode(&outer);
+
+    let mut tight = config();
+    tight.max_depth = 2;
+    let error = encode_error(&outer, tight).unwrap_err();
+    assert!(matches!(error, WireError::DepthLimitExceeded { limit: 2 }));
+
+    let mut exact = config();
+    exact.max_depth = 3;
+    encode_error(&outer, exact).expect("the preserved nesting fits three scopes");
+}

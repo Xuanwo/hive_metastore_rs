@@ -367,6 +367,18 @@ pub trait SaslMechanismFactory: Send + Sync {
         Ok(())
     }
 
+    /// Returns the smallest handshake payload limit this configured mechanism
+    /// needs, when it is statically known.
+    ///
+    /// The value is a size, never payload bytes or credentials. PLAIN returns
+    /// the exact initial-response size; mechanisms that build tokens
+    /// dynamically, such as Kerberos GSSAPI, return `None` and leave the size
+    /// check to the handshake. Implementations must not perform I/O or create a
+    /// session.
+    fn required_handshake_payload(&self) -> Option<usize> {
+        None
+    }
+
     /// Creates a fresh session for one connection.
     ///
     /// `host` is the unbracketed host of the endpoint this connection is
@@ -549,9 +561,11 @@ impl SaslConfig {
     /// Sets the maximum payload of one handshake message.
     ///
     /// Values above the one MiB hard ceiling are clamped. Zero is rejected
-    /// when a client is built or a connection is opened. Handshake limits are
-    /// separate from data record limits so a small post-authentication record
-    /// cap does not reject a large Kerberos ticket or PLAIN credential.
+    /// when a client is built or a connection is opened, and a value smaller
+    /// than the mechanism name or a statically known handshake payload is
+    /// rejected at the same point. Handshake limits are separate from data
+    /// record limits so a small post-authentication record cap does not reject
+    /// a large Kerberos ticket or PLAIN credential.
     pub fn with_max_handshake_payload(mut self, max_handshake_payload: usize) -> Self {
         self.max_handshake_payload = max_handshake_payload.min(HANDSHAKE_MAX_PAYLOAD);
         self
@@ -637,7 +651,20 @@ impl SaslConfig {
         if self.limits.has_zero_limit() || self.max_handshake_payload == 0 {
             return Err(Error::from(ConfigError::ZeroMaxFrameSize));
         }
-        validate_mechanism_name(self.mechanism_name())?;
+        let mechanism = self.mechanism_name();
+        validate_mechanism_name(mechanism)?;
+        let static_payload = self
+            .factory
+            .required_handshake_payload()
+            .unwrap_or(mechanism.len());
+        let required = static_payload.max(mechanism.len());
+        if required > self.max_handshake_payload {
+            return Err(Error::from(ConfigError::SaslHandshakeLimitTooSmall {
+                mechanism: mechanism.to_owned(),
+                required,
+                limit: self.max_handshake_payload,
+            }));
+        }
         self.factory.validate_config()
     }
 }

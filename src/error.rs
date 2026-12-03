@@ -378,6 +378,18 @@ pub enum ConfigError {
     /// connection is not protected by trusted TLS and the mechanism did not
     /// explicitly opt in to plaintext credentials.
     SaslRequiresTls,
+    /// The configured SASL handshake payload limit is smaller than a payload
+    /// size that the static mechanism configuration already determines.
+    ///
+    /// The limit must fit the mechanism name in the TSASL `START` message and
+    /// any handshake payload the mechanism builds from configuration alone,
+    /// such as the built-in PLAIN initial response. Dynamic mechanism steps
+    /// are not invoked during this check.
+    SaslHandshakeLimitTooSmall {
+        mechanism: String,
+        required: usize,
+        limit: usize,
+    },
     /// No HMS endpoint was configured.
     NoEndpoints,
     /// An HMS URI could not be parsed.
@@ -459,6 +471,15 @@ impl fmt::Display for ConfigError {
                 f,
                 "the SASL mechanism requires a confidential transport; configure trusted TLS or \
                  explicitly allow plaintext credentials"
+            ),
+            Self::SaslHandshakeLimitTooSmall {
+                mechanism,
+                required,
+                limit,
+            } => write!(
+                f,
+                "the SASL handshake payload limit of {limit} bytes is smaller than the \
+                 {required} bytes required by {mechanism}"
             ),
             Self::NoEndpoints => write!(f, "at least one HMS endpoint is required"),
             Self::InvalidEndpoint { uri, reason } => {

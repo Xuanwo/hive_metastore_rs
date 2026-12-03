@@ -266,6 +266,177 @@ fn invalid_mechanism_name_fails_build() {
     );
 }
 
+#[test]
+fn plain_initial_response_is_checked_against_the_handshake_cap() {
+    let sasl = plain_with_plaintext_opt_in().with_max_handshake_payload(4);
+    let error = Client::builder()
+        .uri(URI)
+        .sasl(sasl)
+        .build()
+        .expect_err("the PLAIN initial response must fit the handshake payload cap");
+    assert!(matches!(
+        error.config_error(),
+        Some(ConfigError::SaslHandshakeLimitTooSmall {
+            mechanism,
+            required: 13,
+            limit: 4,
+        }) if mechanism == "PLAIN"
+    ));
+}
+
+#[test]
+fn mechanism_name_is_checked_against_the_handshake_cap() {
+    use crate::sasl::{SaslMechanismFactory, SaslSession};
+
+    struct Mock;
+
+    impl SaslMechanismFactory for Mock {
+        fn mechanism_name(&self) -> &str {
+            "MOCK"
+        }
+
+        fn create_session(&self, _host: &str) -> Result<Box<dyn SaslSession>, Error> {
+            unreachable!("the static handshake size is checked before session creation")
+        }
+    }
+
+    let error = Client::builder()
+        .uri(URI)
+        .sasl(SaslConfig::new(Mock).with_max_handshake_payload(3))
+        .build()
+        .expect_err("the mechanism name must fit the handshake payload cap");
+    assert!(matches!(
+        error.config_error(),
+        Some(ConfigError::SaslHandshakeLimitTooSmall {
+            mechanism,
+            required: 4,
+            limit: 3,
+        }) if mechanism == "MOCK"
+    ));
+}
+
+#[test]
+fn dynamic_mechanism_sizes_are_not_checked_at_build() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::sasl::{SaslMechanismFactory, SaslSession};
+
+    struct Dynamic {
+        sessions: Arc<AtomicUsize>,
+    }
+
+    impl SaslMechanismFactory for Dynamic {
+        fn mechanism_name(&self) -> &str {
+            "MOCK"
+        }
+
+        fn create_session(&self, _host: &str) -> Result<Box<dyn SaslSession>, Error> {
+            self.sessions.fetch_add(1, Ordering::SeqCst);
+            unreachable!("a dynamic mechanism must not be invoked at build time")
+        }
+    }
+
+    let sessions = Arc::new(AtomicUsize::new(0));
+    Client::builder()
+        .uri(URI)
+        .sasl(
+            SaslConfig::new(Dynamic {
+                sessions: sessions.clone(),
+            })
+            .with_max_handshake_payload(4),
+        )
+        .build()
+        .expect("a mechanism without a static payload size defers the size check");
+    assert_eq!(sessions.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(feature = "tls")]
+fn client_identity() -> (
+    rustls::pki_types::CertificateDer<'static>,
+    rustls::pki_types::PrivateKeyDer<'static>,
+) {
+    let key = rcgen::KeyPair::generate().expect("client key");
+    let params = rcgen::CertificateParams::new(vec!["client.example".to_owned()])
+        .expect("client certificate parameters");
+    let certificate = params.self_signed(&key).expect("client certificate");
+    (
+        certificate.der().clone(),
+        rustls::pki_types::PrivateKeyDer::from(rustls::pki_types::PrivatePkcs8KeyDer::from(
+            key.serialize_der(),
+        )),
+    )
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn mtls_identity_without_a_determined_provider_builds() {
+    use rustls::pki_types::CertificateDer;
+
+    use crate::transport::{ClientIdentity, TlsConfig};
+
+    let root = rcgen::generate_simple_self_signed(["localhost".to_owned()])
+        .expect("self-signed test certificate");
+    let (certificate, key) = client_identity();
+    let tls = TlsConfig::new()
+        .with_root_certificate(CertificateDer::from(root.cert.der().to_vec()))
+        .with_client_identity(ClientIdentity::new(vec![certificate], key));
+    TransportConfig::builder()
+        .tls(tls)
+        .build()
+        .expect("provider-dependent checks stay deferred until a provider is determined");
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn mtls_identity_is_validated_when_a_provider_is_determined() {
+    use std::sync::Arc;
+
+    use rustls::pki_types::CertificateDer;
+
+    use crate::transport::{ClientIdentity, TlsConfig};
+
+    let root = rcgen::generate_simple_self_signed(["localhost".to_owned()])
+        .expect("self-signed test certificate");
+    let (certificate, key) = client_identity();
+    let tls = TlsConfig::new()
+        .with_root_certificate(CertificateDer::from(root.cert.der().to_vec()))
+        .with_client_identity(ClientIdentity::new(vec![certificate], key))
+        .with_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()));
+    TransportConfig::builder()
+        .tls(tls)
+        .build()
+        .expect("a matching mTLS certificate and key are valid");
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn mtls_identity_mismatch_fails_when_a_provider_is_determined() {
+    use std::sync::Arc;
+
+    use rustls::pki_types::CertificateDer;
+
+    use crate::error::TlsErrorKind;
+    use crate::transport::{ClientIdentity, TlsConfig};
+
+    let root = rcgen::generate_simple_self_signed(["localhost".to_owned()])
+        .expect("self-signed test certificate");
+    let (certificate, _key) = client_identity();
+    let (_other_certificate, other_key) = client_identity();
+    let tls = TlsConfig::new()
+        .with_root_certificate(CertificateDer::from(root.cert.der().to_vec()))
+        .with_client_identity(ClientIdentity::new(vec![certificate], other_key))
+        .with_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()));
+    let error = TransportConfig::builder()
+        .tls(tls)
+        .build()
+        .expect_err("a mismatched mTLS certificate and key is a static config error");
+    assert_eq!(
+        error.tls_error().expect("TLS error").kind(),
+        TlsErrorKind::Configuration
+    );
+}
+
 #[cfg(feature = "tls")]
 #[test]
 fn malformed_tls_root_fails_transport_validation() {

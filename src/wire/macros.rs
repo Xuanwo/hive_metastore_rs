@@ -306,7 +306,9 @@ macro_rules! thrift_union {
                             <$ty as $crate::wire::ThriftValue>::WIRE_TYPE,
                             $id,
                         )?;
+                        let field_start = encoder.field_value_begin();
                         value.encode(encoder)?;
+                        encoder.field_value_end(field_start)?;
                     }
                 )*
                 encoder.field_stop()?;
@@ -506,7 +508,9 @@ macro_rules! thrift_result {
                             <$success as $crate::wire::ThriftValue>::WIRE_TYPE,
                             0,
                         )?;
+                        let field_start = encoder.field_value_begin();
                         value.encode(encoder)?;
+                        encoder.field_value_end(field_start)?;
                     }
                 )?
                 if let Some(exception) = &self.exception {
@@ -518,7 +522,9 @@ macro_rules! thrift_result {
                                     <$exception as $crate::wire::ThriftValue>::WIRE_TYPE,
                                     $id,
                                 )?;
+                                let field_start = encoder.field_value_begin();
                                 value.encode(encoder)?;
+                                encoder.field_value_end(field_start)?;
                             }
                         )*
                         #[allow(unreachable_patterns)]
@@ -713,34 +719,46 @@ macro_rules! __thrift_encode_field {
     (optional_binary $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
         if let Some(value) = &$self.$field {
             $encoder.field_begin($crate::wire::WireType::String, $id)?;
+            let field_start = $encoder.field_value_begin();
             $encoder.write_binary(value)?;
+            $encoder.field_value_end(field_start)?;
         } else {
             $self.unknown_fields.encode_at($id, $encoder)?;
         }
     };
     (required_binary $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
         $encoder.field_begin($crate::wire::WireType::String, $id)?;
+        let field_start = $encoder.field_value_begin();
         $encoder.write_binary(&$self.$field)?;
+        $encoder.field_value_end(field_start)?;
     };
     (default_binary $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
         $encoder.field_begin($crate::wire::WireType::String, $id)?;
+        let field_start = $encoder.field_value_begin();
         $encoder.write_binary(&$self.$field)?;
+        $encoder.field_value_end(field_start)?;
     };
     (optional $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
         if let Some(value) = &$self.$field {
             $encoder.field_begin(<$ty as $crate::wire::ThriftValue>::WIRE_TYPE, $id)?;
+            let field_start = $encoder.field_value_begin();
             value.encode($encoder)?;
+            $encoder.field_value_end(field_start)?;
         } else {
             $self.unknown_fields.encode_at($id, $encoder)?;
         }
     };
     (required $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
         $encoder.field_begin(<$ty as $crate::wire::ThriftValue>::WIRE_TYPE, $id)?;
+        let field_start = $encoder.field_value_begin();
         $self.$field.encode($encoder)?;
+        $encoder.field_value_end(field_start)?;
     };
     (default $field:ident, $ty:ty, $id:ident, $self:ident, $encoder:ident) => {
         $encoder.field_begin(<$ty as $crate::wire::ThriftValue>::WIRE_TYPE, $id)?;
+        let field_start = $encoder.field_value_begin();
         $self.$field.encode($encoder)?;
+        $encoder.field_value_end(field_start)?;
     };
 }
 

@@ -164,9 +164,15 @@ impl TlsConfig {
     ///
     /// This checks every value that can be verified locally: at least one root
     /// certificate, a parsable trust anchor for each root, and a non-empty
-    /// client certificate chain when mTLS is configured. Server certificate
-    /// verification remains part of the TLS handshake, where the peer and the
-    /// endpoint host are known.
+    /// client certificate chain when mTLS is configured. When a crypto provider
+    /// is already determined, either explicitly or through the process
+    /// default, the complete local client configuration is built once so a
+    /// client certificate and key rejected by rustls fail at build time. If no
+    /// provider is available yet, that provider-dependent check stays deferred
+    /// to the first connection.
+    ///
+    /// Server certificate verification remains part of the TLS handshake, where
+    /// the peer and the endpoint host are known.
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if self.roots.is_empty() {
             return Err(Error::from(ConfigError::MissingTlsRoots));
@@ -180,6 +186,12 @@ impl TlsConfig {
         // build time instead of the first RPC. The parsed store is discarded;
         // the handshake still builds its own store from the configured roots.
         self.root_store()?;
+        if let Some(provider) = self.configured_crypto_provider() {
+            // The provider is determined, so the mTLS certificate/key pair can
+            // be checked locally. The built configuration is discarded; the
+            // handshake still verifies the server and owns the live session.
+            self.build_client_config(provider)?;
+        }
         Ok(())
     }
 
@@ -201,6 +213,13 @@ impl TlsConfig {
 
     pub(crate) fn client_config(&self) -> Result<Arc<ClientConfig>, Error> {
         let provider = self.crypto_provider()?;
+        self.build_client_config(provider)
+    }
+
+    fn build_client_config(
+        &self,
+        provider: Arc<CryptoProvider>,
+    ) -> Result<Arc<ClientConfig>, Error> {
         let roots = self.root_store()?;
 
         let builder = ClientConfig::builder_with_provider(provider)
@@ -247,19 +266,21 @@ impl TlsConfig {
         })
     }
 
+    fn configured_crypto_provider(&self) -> Option<Arc<CryptoProvider>> {
+        self.crypto_provider
+            .clone()
+            .or_else(|| CryptoProvider::get_default().cloned())
+    }
+
     fn crypto_provider(&self) -> Result<Arc<CryptoProvider>, Error> {
-        if let Some(provider) = &self.crypto_provider {
-            return Ok(provider.clone());
-        }
-        if let Some(provider) = CryptoProvider::get_default() {
-            return Ok(provider.clone());
-        }
-        Err(Error::from(TlsError::new(
-            TlsErrorKind::NoCryptoProvider,
-            "no rustls CryptoProvider is configured; set one with \
-             TlsConfig::with_crypto_provider or install a process default with \
-             rustls::crypto::CryptoProvider::install_default",
-        )))
+        self.configured_crypto_provider().ok_or_else(|| {
+            Error::from(TlsError::new(
+                TlsErrorKind::NoCryptoProvider,
+                "no rustls CryptoProvider is configured; set one with \
+                 TlsConfig::with_crypto_provider or install a process default with \
+                 rustls::crypto::CryptoProvider::install_default",
+            ))
+        })
     }
 }
 

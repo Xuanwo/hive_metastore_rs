@@ -142,9 +142,35 @@ impl TBinaryEncoder {
         self.write_bytes(value)
     }
 
-    /// Append a complete, already-encoded field value.
-    pub(crate) fn write_raw(&mut self, value: &[u8]) -> Result<(), WireError> {
+    /// Returns the current encoded length before a field value is written.
+    ///
+    /// Pair this with [`Self::field_value_end`] around a complete known field
+    /// value to apply the documented field byte limit to composite values, not
+    /// only to their inner strings and binaries.
+    pub(crate) fn field_value_begin(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// Checks one complete known field value against the field byte limit.
+    pub(crate) fn field_value_end(&self, start: usize) -> Result<(), WireError> {
+        let len = self.buf.len().saturating_sub(start);
+        if len > self.config.max_field_bytes {
+            return Err(WireError::FieldBytesLimitExceeded {
+                limit: self.config.max_field_bytes,
+            });
+        }
+        Ok(())
+    }
+
+    /// Appends a complete, already-encoded field value.
+    ///
+    /// Retained values are checked against the field byte limit and the active
+    /// container and nesting budgets before they are written, so a value
+    /// preserved under a larger decode configuration cannot bypass the limits
+    /// of the client that writes it back.
+    pub(crate) fn write_raw(&mut self, ty: WireType, value: &[u8]) -> Result<(), WireError> {
         self.check_field_len(value.len())?;
+        super::raw::check_preserved_value(ty, value, self.config, self.depth)?;
         self.write_bytes(value)
     }
 

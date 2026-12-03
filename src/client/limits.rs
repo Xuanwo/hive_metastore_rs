@@ -87,9 +87,9 @@ impl WireLimits {
     /// Sets the maximum encoded size of one field, string, binary value, or
     /// retained unknown field.
     ///
-    /// Applies in both directions: the decoder bounds each field value and the
-    /// encoder rejects an oversized string, binary value, or retained raw
-    /// field.
+    /// Applies in both directions: the decoder bounds each field span and the
+    /// encoder measures complete known composite field values as a whole, as
+    /// well as strings, binary values, and retained raw fields.
     pub fn with_max_field_bytes(mut self, max_field_bytes: usize) -> Self {
         self.max_field_bytes = max_field_bytes;
         self
@@ -104,7 +104,8 @@ impl WireLimits {
     ///
     /// Applies in both directions: the decoder rejects an oversized wire
     /// length and the encoder rejects an oversized container before writing
-    /// its header.
+    /// its header. Preserved unknown values are rechecked when a model is
+    /// written back.
     pub fn with_max_container_len(mut self, max_container_len: usize) -> Self {
         self.max_container_len = max_container_len;
         self
@@ -119,6 +120,7 @@ impl WireLimits {
     ///
     /// Applies in both directions: the decoder rejects a message that nests
     /// deeper than this, and the encoder rejects a request that would.
+    /// Preserved unknown values are rechecked when a model is written back.
     pub fn with_max_depth(mut self, max_depth: usize) -> Self {
         self.max_depth = max_depth;
         self
